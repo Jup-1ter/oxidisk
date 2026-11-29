@@ -12,9 +12,13 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-# Internal crates are added here when the first crate depends on them.
+disk-core = { path = "crates/disk-core" }
 thiserror = "2"
 anyhow = "1"
+rayon = "1"
+proptest = "1"
+# 0.8 pulls `alloca`, whose C build script breaks the aarch64-apple-darwin cross lint.
+criterion = { version = "0.7", default-features = false }
 
 [workspace.lints.rust]
 # Platform crates opt out per item with `#[expect(unsafe_code, reason = "...")]`.

@@ -7,8 +7,24 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Dependencies (architecture §2) are added with the first code that uses them.
+[features]
+# In-memory fake filesystem (`disk_scan::fake`) for tests of other crates.
+fake-fs = []
+
 [dependencies]
+disk-core.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+# Enables the `fake-fs` feature for integration tests and benchmarks.
+disk-scan = { path = ".", features = ["fake-fs"] }
+
+[[bench]]
+name = "scan_fake"
+harness = false
 
 [lints]
 workspace = true
