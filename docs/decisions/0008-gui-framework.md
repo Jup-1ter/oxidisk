@@ -1,6 +1,6 @@
 # 0008 — GUI framework
 
-- Status: proposed (acceptance needs the developer's runs on a Linux desktop and on the Mac, see Verification)
+- Status: accepted (developer decision, 2026-11-29)
 - Date: 2026-11-29
 - Requirements: GUI-001, GUI-002, TREE-003, MAP-006, MAP-007, PERF-002, MEM-002, UX-001, MAC-007, LIC-003
 - Supersedes / superseded by: -
@@ -37,7 +37,7 @@ Round 2 results (ms, median of 3 runs; run-to-run p50 spread < 3%):
 | Dependency count (cargo tree lines) | 321 | 314 | 480 | 675 |
 | API stability / docs | frequent renames; examples lag | breaking between releases | stable 1.x, good docs | young, tracks Zed |
 
-## Proposed decision
+## Decision
 
 **egui/eframe**, with the reasons:
 
@@ -64,3 +64,5 @@ Required before acceptance (developer):
 1. Linux desktop (Wayland/Hyprland): run egui and Slint prototypes (commands in their reports), judge feel, text quality, input latency; run `--bench` on both and record the JSON.
 2. Mac: `cd spikes/egui && cargo run --release` and the same for Slint; check Retina rendering, Cmd shortcuts, directory chooser; run `--bench`.
 3. Optionally the same for iced and GPUI, to confirm the rejection.
+
+Accepted by the developer on 2026-11-29: egui/eframe. Real-hardware runs (Linux desktop, Mac) are still recommended during M4 to choose the renderer (wgpu vs glow) and to check feel; they no longer block the decision.

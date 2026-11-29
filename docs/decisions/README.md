@@ -17,7 +17,7 @@ Status values: `proposed` → `accepted` | `rejected` | `superseded by NNNN`.
 | 0005 | Snapshot layout and metric semantics | M2 | **Accepted:** compact preorder `Snapshot` in `disk-core`, 56-byte record, dir own size counted, own sizes derived ([0005](0005-snapshot-layout.md)). |
 | 0006 | Hard-link attribution | M1 | **Accepted:** smallest path canonical, finalize-time dedup in M1 ([0006](0006-hard-link-attribution.md)). |
 | 0007 | Age model | M2 | **Accepted:** mtime, 9 fixed buckets + unknown, additive `AgeHist` with exact weighted sum ([0007](0007-age-model.md)). |
-| 0008 | GUI framework | M0 | **Proposed:** egui/eframe; Slint runner-up ([0008](0008-gui-framework.md)). Needs developer runs on Linux desktop and Mac. |
+| 0008 | GUI framework | M0 | **Accepted:** egui/eframe; Slint runner-up ([0008](0008-gui-framework.md)). Needs developer runs on Linux desktop and Mac. |
 | 0009 | Trash backend | M5 | **Accepted (Linux), proposed (macOS):** in-house freedesktop (rename only, never copy); `NSFileManager` via `objc2` ([0009](0009-trash-backend.md)). |
 | 0010 | Safe recursive removal | M5 | **Accepted:** one `rustix` implementation in `disk-platform-unix`, `O_NOFOLLOW` anchored walk, `st_dev` fence, stop at first failure ([0010](0010-safe-removal.md)). |
 | 0011 | Managed region detection | M5 | **Accepted:** data in `disk-core`, built-in sets per platform, user additions ([0011](0011-managed-regions.md)). |

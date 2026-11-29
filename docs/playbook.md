@@ -12,7 +12,7 @@ Breaking one of these is worse than not finishing a task.
 4. **Commands** run from the repository root inside the dev shell: `nix develop -c <cmd>`. Never use rustup, `cargo install`, `nix profile`, or tools outside the dev shell; use `nix shell nixpkgs#<pkg> -c <cmd>` for one-off tools (python3, coreutils).
 5. **Long commands** (release builds, full test runs, `scripts/check.sh`, benchmarks, `nix flake check`) run in the background (`run_in_background`), then wait for the completion notification. Never write `while pgrep -f ...` loops: the loop matches its own command line and never ends. Use the notification, or `kill -0 "$pid"`.
 6. **Checks:** before every commit run `nix develop -c scripts/check.sh --quick`; before the last commit of a milestone run the full `nix develop -c scripts/check.sh` (includes `cargo deny` and `nix flake check`). Read the exit code from the script's own output (`All checks passed` or an error), not from a wrapper. A red check is never committed.
-7. **Git:** work on `main`, one commit per card (or per sub-step if a card says so), Conventional Commits, message body names the requirement IDs, last line `Co-Authored-By: <your model name> <noreply@anthropic.com>`. Never push, never `git reset --hard`, `git clean`, `git restore`, `git checkout -- <path>`, never delete branches or stashes, never touch `.git/hooks` or `.git/config`, never edit `flake.nix`, `.envrc`, `.cargo/`, `.claude/`. If you need one of these, stop and ask.
+7. **Git:** work on the branch the developer named for this run (for example `exp/<model>`), never on `main` and never merge into it yourself; one commit per card (or per sub-step if a card says so), Conventional Commits, message body names the requirement IDs, last line `Co-Authored-By: <your model name> <noreply@anthropic.com>`. Never push, never `git reset --hard`, `git clean`, `git restore`, `git checkout -- <path>`, never delete branches or stashes, never touch `.git/hooks` or `.git/config`, never edit `flake.nix`, `.envrc`, `.cargo/`, `.claude/`. If you need one of these, stop and ask.
 8. **No deletion outside temp dirs.** Tests that create, change or delete files use `tempfile::TempDir`. Cleanup code (M5) is never run against a real path, not even "just to try".
 9. **macOS:** you cannot run macOS code. Cross clippy (`check.sh` does it) is the only check you have. Write macOS tests under `#[cfg(target_os = "macos")]`, add the manual steps to `docs/testing.md` §9, and say "pending Mac check" everywhere. Never write that macOS behaviour is verified.
 10. **No copying** from other disk analyzers (QDirStat, ncdu, dust, …) or from `spikes/` without adapting it to the product rules (lints, error handling, docs). Framework docs and examples are fine.
@@ -48,7 +48,7 @@ Stop (finish the current commit only if checks are green, otherwise leave the wo
 
 | Gate | Before | What the developer does |
 |---|---|---|
-| G1 | M4 GUI cards (T4.6+) | Accepts ADR-0008 after running the egui (and Slint) spikes on the Linux desktop and the Mac |
+| G1 | — | Done: ADR-0008 accepted (egui), 2026-11-29 |
 | G2 | M1 exit | Runs testing.md §9 on the Mac (platform crates, oracle on APFS), decides the ADR-0003 amendment |
 | G3 | merging any M5 card | A stronger reviewer (developer or a stronger model) reviews the diff of `disk-cleanup`, `Remover`, `TrashBackend` (AGENTS.md "Safety-critical code") |
 | G4 | each milestone exit | Mac run of that milestone's checks (testing.md §9) |
@@ -109,7 +109,7 @@ Do the cards in order; each is one commit.
 
 ### M4 — explorer GUI (read-only)
 
-T4.1–T4.5 are headless (`disk-app`) and need no gate. T4.6+ need gate G1.
+T4.1–T4.5 are headless (`disk-app`); T4.6+ build the egui GUI (ADR-0008 accepted).
 
 **T4.1 `disk-app` skeleton.** Read: ADR-0015 (all), architecture §7, testing.md §5. Do: new crate `crates/disk-app` (deps: `disk-core`, `disk-scan`, `disk-treemap`, `tracing`); `App`, `AppState`, `Command`, `Platform`, `ScanBackend`, `Waker`, `text::Msg` + `en()`. Approved port change: add `Send + Sync` bounds where ADR-0015 needs them. Scan flow: `StartScan` spawns the thread, progress via `poll`, `CancelScan`, completion swaps `snapshot`, resets `view_root`, re-resolves selection. Tests (fake `ScanBackend` on `disk_scan::fake`): scan completes; cancel yields no snapshot (SCAN-021); a second `StartScan` cancels the first; progress events ≤ 20/s are passed through (count in a 1 s window with a slow fake). (SCAN-021, GUI-002)
 
@@ -121,7 +121,7 @@ T4.1–T4.5 are headless (`disk-app`) and need no gate. T4.6+ need gate G1.
 
 **T4.5 Details, search, filter, fs stats, settings.** Do: `RequestDetails` runs an on-demand `lstat` through a new small port method only if one exists; otherwise add `ports::MetadataReader { fn details(&self, path) -> io::Result<Details> }` (approved port addition) implemented in both platform crates (mode, uid, gid, link count, ctime, birth time, symlink target, inode, device). Stale detection: kind, size, mtime or identity differ → `stale` flag (INFO-002, REL-003). Search/min-size through `disk_core::find` with results list and `ancestors_of_matches`. FS stats via `FsStats` per selected node's filesystem (FS-001, label free vs available). Settings TOML per ADR-0015. Tests: stale cases with a temp file modified after scan; settings round-trip and unknown-key notice; search results update on snapshot replacement. (INFO-001, INFO-002, FIND-001…003, FS-001, CFG-001)
 
-**Gate G1** (ADR-0008 accepted). Then:
+Then:
 
 **T4.6 `disk-gui` shell.** Read: ADR-0008, ADR-0015 "GUI crate", `spikes/egui/` (reference only), `spikes/PARITY.md`. Do: crate `crates/disk-gui`, binary `disk-analyzer`, deps `eframe` (wgpu), `egui_extras`, `rfd`, `muda` (macOS menu; on Linux the same actions are toolbar buttons and Ctrl shortcuts). Layout: toolbar (Choose directory, Scan/Cancel, breadcrumbs, metric and colour pickers, search box), left tree pane, right treemap, bottom status (progress, errors count, fs stats), right-side details panel toggle. Composition root picks the platform with one `cfg`. `deny.toml`: add the font license exception exactly as ADR-0008 Consequences says. Tests: `cargo build`; a headless smoke test is optional (egui `egui_kittest` only if it needs no new system libraries; otherwise skip and say so). Run under `xvfb-run` from `nix develop .#spike` for a screenshot check like the spikes did (do not edit `flake.nix`; if the default shell lacks a library, stop and report).
 
@@ -135,7 +135,7 @@ T4.1–T4.5 are headless (`disk-app`) and need no gate. T4.6+ need gate G1.
 
 ### M5 — cleanup (safety-critical; gate G3 before merging each card)
 
-Every card in M5 ends with: commit on a branch `m5-<card>` (not `main`), report, **stop for gate G3**. Only after the review the developer merges. Read AGENTS.md "Safety-critical code" and testing.md §6 before each card.
+Every card in M5 ends with: commit on a separate branch `<run branch>-m5-<card>` created from the run branch, report, **stop for gate G3**. Only after the review the developer merges it into the run branch. Read AGENTS.md "Safety-critical code" and testing.md §6 before each card.
 
 **T5.1 Managed regions.** Read: ADR-0011. Do: `disk_core::managed` types and matching; `builtin_managed_regions()` in both platform crates (detection with a root-path parameter for tests); config additions in settings. Tests per ADR-0011 Consequences. (CLEAN-043, MAC-005)
 
