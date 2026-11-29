@@ -42,8 +42,8 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 **Goal:** a correct, parallel, cancellable scanner proven against an oracle.
 
 - [ ] `DirReader` fake (in-memory FS) for tests
-- [ ] `disk-platform-unix`: fd-relative readdir/fstatat helpers
-- [ ] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts)
+- [x] `disk-platform-unix`: fd-relative readdir/fstatat helpers (`OpenDir`, `lstat_at`, `read_link_at`, `target_exists_at`, errno classification, `statvfs`); macOS check pending (testing.md §9)
+- [~] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts): `LinuxDirReader`, `LinuxMountTable` (mountinfo classes), `LinuxFsStats` done; automount trigger and bind/Btrfs/tmpfs mount fixtures need the privileged VM layer (ADR-0003 verification)
 - [ ] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint)
 - [ ] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries
 - [ ] Error classification, completeness flags

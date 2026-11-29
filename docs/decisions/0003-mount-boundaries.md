@@ -35,3 +35,15 @@ Facts below are from memory and unverified unless marked otherwise.
 
 - Linux: bind mount and Btrfs subvolume fixtures (privileged layer, NixOS VM test); tmpfs mount inside the scan root.
 - macOS: scan `/` and the home directory on the Mac, compare with `du -x`; attach a disk image with `hdiutil` inside the scan root and check it is not crossed by default.
+
+### Sandbox observations (Linux, implementation of M1 platform layer)
+
+Observed in the agent sandbox (bubblewrap, unprivileged uid 1000, not a privileged or VM test), kernel `6.18.63` (`uname -r`). Not a substitute for the fixtures above.
+
+- `statx` with `STATX_MNT_ID` returns the mask bit: yes (`LinuxDirReader::capabilities().mount_identity == true`). Cross-check by test `mount_table_agrees_with_statx_for_the_temp_directory`: the `mnt_id` of the temp directory equals the mount id of the containing entry of `/proc/self/mountinfo`, and `major:minor` of that entry equals `st_dev`.
+- `STATX_BTIME`: returned on `/` (tmpfs), `/tmp` (tmpfs) and on btrfs (`stat -c %w` shows a birth time there); not returned for `/proc`.
+- `STATX_ATTR_MOUNT_ROOT` is reported for `/proc` (used for the root entry's `mount_point` flag).
+- The sandbox mount table has 31 lines (btrfs 18, devtmpfs 6, tmpfs 4, devpts 2, proc 1), including file bind mounts (`/etc/resolv.conf`), btrfs subvolume bind mounts of one filesystem (`0:32`, `subvol=/@nix`, `/@home`) and `devtmpfs` sub-paths (`root=/null`). The parser handles every line.
+- Not observed (no privileges): a real systemd automount point, a bind mount of a Btrfs subvolume created by the test, a nested tmpfs mount. The `automount` flag and the `autofs` class are covered only by unit tests on synthetic `statx` facts and mountinfo samples.
+- Pseudo list: the proposed list is implemented as written. `nsfs`, `rpc_pipefs` and `selinuxfs` are not in it and none occurs in this sandbox (from memory, they exist on desktop systems; unverified). Whether to add them is an open question for acceptance.
+- Mount ids from `STATX_MNT_ID` are not unique over time (reused after unmount); `STATX_MNT_ID_UNIQUE` (kernel 6.8) is not requested because `rustix` 1.1.6 exposes only `STATX_MNT_ID`. Tokens are compared only within one scan.
