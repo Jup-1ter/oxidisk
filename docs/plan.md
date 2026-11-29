@@ -24,15 +24,15 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 
 **Goal:** a buildable, linted, tested workspace and the decisions that block everything else.
 
-- [ ] Rust workspace, toolchain pin (`rust-toolchain.toml`; used by the Nix flake through `rust-overlay`'s `fromRustupToolchainFile`, which also serves contributors without Nix — to verify)
-- [ ] Nix flake for `x86_64-linux` and `aarch64-darwin`: devShell, `packages.default` stub, `nix flake check`
-- [ ] Cross-target lint from Linux: `cargo clippy --target aarch64-apple-darwin` (catches `cfg` and API mistakes without a Mac)
-- [ ] `[workspace.lints]` (clippy strict, `unwrap_used`/`expect_used` denied outside tests, `unsafe_code` forbidden except platform crates)
-- [ ] Local check script (`scripts/check.sh`) running the required checks; CI later (no CI service chosen yet)
+- [x] Rust workspace, toolchain pin (`rust-toolchain.toml`, Rust 1.100.1; used by the Nix flake through `rust-overlay`'s `fromRustupToolchainFile`; rustup reads the same file for contributors without Nix)
+- [~] Nix flake for `x86_64-linux` and `aarch64-darwin`: devShells `default` and `spike`, `packages.default` stub, `nix flake check` (Linux done; darwin evaluation pending the Mac run)
+- [x] Cross-target lint from Linux: `cargo clippy --target aarch64-apple-darwin` (catches `cfg` and API mistakes without a Mac)
+- [x] `[workspace.lints]` (clippy all/pedantic/nursery/cargo + selected restriction lints, `unwrap_used`/`expect_used` denied outside tests, `unsafe_code` denied; platform crates use item-level `#[expect(unsafe_code, reason = …)]`)
+- [x] Local check script (`scripts/check.sh`) running the required checks; CI later (no CI service chosen yet)
 - [x] `AGENTS.md`, `CLAUDE.md`, ADR template, `docs/` in place
-- [x] ADR-0001 license: `MIT OR Apache-2.0` (license check via `cargo-deny` follows)
+- [x] ADR-0001 license: `MIT OR Apache-2.0`; license files; `cargo-deny` config (`deny.toml`)
 - [ ] ADR-0008 GUI framework via spike on Linux and macOS (architecture §10; candidates GPUI, egui, iced, Slint)
-- [ ] Port traits skeleton in `disk-core::ports` (sketch from architecture §3)
+- [x] Port traits skeleton in `disk-core::ports` (status `proposed` until each port's first implementation)
 
 **Covers:** PLAT-001/002/005/006, GUI-001/002, PKG-001/003, LIC-001/002/003.
 **Exit:** checks green on an empty-but-complete workspace on Linux and macOS; ADR-0001 and ADR-0008 accepted; the spike scenario runs for every shortlisted candidate and results are recorded.
@@ -47,7 +47,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [ ] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint)
 - [ ] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries
 - [ ] Error classification, completeness flags
-- [ ] Hard-link recording (finalize-time dedup arrives with M2, ADR-0006)
+- [ ] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
 - [ ] Worker pool, bounded parallelism, cancellation, coalesced progress
 - [ ] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors
 - [ ] Benchmark harness and synthetic corpus generator
@@ -61,7 +61,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 **Goal:** the compact immutable model with all aggregates.
 
 - [ ] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
-- [ ] Deterministic hard-link dedup, external-link flag
+- [ ] External-link flag and name/inode/byte metrics (METR-012) on the compact snapshot
 - [ ] Dataless flag (MAC-003)
 - [ ] Aggregates: sizes, counts, completeness, per-directory age histogram
 - [ ] Derived age values (weighted mean, approximate median, bytes older than T)

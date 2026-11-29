@@ -11,11 +11,11 @@ Status values: `proposed` → `accepted` | `rejected` | `superseded by NNNN`.
 | # | Decision | Needed by | Leaning / notes |
 |---|---|---|---|
 | 0001 | Project license | M0 | **Accepted:** `MIT OR Apache-2.0` ([0001](0001-license.md)). |
-| 0002 | Scan concurrency model | M1 | OS threads / rayon over a directory queue; no async runtime needed. |
+| 0002 | Scan concurrency model | M1 | **Accepted:** dedicated rayon pool, task per directory ([0002](0002-scan-concurrency.md)). |
 | 0003 | Mount and filesystem boundary detection | M1 | Linux: `statx` mount id (kernel ≥ 5.8) + mountinfo; verify Btrfs subvolumes and bind mounts. macOS: `st_dev` + `getfsstat`, firmlinks, autofs; verify on the Mac. |
-| 0004 | Name and path representation | M1 | `OsString`/`PathBuf` at API edges; byte arena in the snapshot. |
+| 0004 | Name and path representation | M1 | **Accepted:** `OsString` at edges, encoded-bytes arena inside ([0004](0004-names-and-paths.md)). |
 | 0005 | Snapshot layout and metric semantics | M2 | Preorder arena (architecture §4); decide directory own sizes, `self` vs `total`, counter widths. |
-| 0006 | Hard-link attribution | M1 | Smallest path as canonical, finalize-time dedup. Alternatives: proportional sharing, first-seen. |
+| 0006 | Hard-link attribution | M1 | **Accepted:** smallest path canonical, finalize-time dedup in M1 ([0006](0006-hard-link-attribution.md)). |
 | 0007 | Age model | M2 | Fixed-bucket histogram per directory; mtime default. |
 | 0008 | GUI framework | M0 | Decided by spike on Linux and macOS (architecture §10): GPUI, egui, iced, Slint. |
 | 0009 | Trash backend | M5 | Linux: in-house freedesktop vs crate. macOS: system API via `objc2`, never Finder scripting. Per-path probe either way. |

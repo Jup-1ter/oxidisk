@@ -46,7 +46,7 @@ Benchmarks (`cargo bench -p <crate>`) must be run for changes that touch scannin
 - Code, comments, identifiers, commit messages in English. Commits follow Conventional Commits.
 - Lints are set in the root `Cargo.toml` (`[workspace.lints]`). Do not weaken or `#[allow]` them without a comment explaining why.
 - No `unwrap()`/`expect()` outside tests. `thiserror` in libraries, `anyhow` only in binaries.
-- `unsafe` is forbidden outside `disk-platform-*`; each use there needs a `// SAFETY:` comment. Prefer safe wrappers.
+- `unsafe` is forbidden outside `disk-platform-*`; each use there needs a `// SAFETY:` comment. Prefer safe wrappers. Single exception: the name-arena helper in `disk-core` (ADR-0004).
 - Add a dependency only when needed; state why in the change description. License compatibility matters (spec LIC-003).
 - Public APIs are documented. Unknown values are modeled explicitly (`Option`/enum), never as `0` or a placeholder (spec SCAN-031).
 

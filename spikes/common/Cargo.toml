@@ -1,0 +1,13 @@
+[package]
+name = "spike-common"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Framework-independent core shared by the GUI framework spikes (throwaway)"
+
+[lib]
+name = "common"
+path = "src/lib.rs"
+
+# Standalone package: not part of the product workspace.
+[workspace]

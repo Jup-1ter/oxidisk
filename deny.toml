@@ -1,0 +1,36 @@
+# cargo-deny configuration (spec LIC-003, ADR-0001).
+
+[graph]
+all-features = true
+
+[licenses]
+# Permissive licenses compatible with distribution under MIT OR Apache-2.0.
+# Adding a copyleft license here requires an ADR.
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Workspace crates are unpublished; they carry the project license.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+# Needs network access to the advisory database (github.com).
+yanked = "deny"

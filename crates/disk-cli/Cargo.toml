@@ -1,0 +1,15 @@
+[package]
+name = "disk-cli"
+description = "Command-line front end"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Workspace crates (disk-scan, platform crates per target) are added with M1 code.
+[dependencies]
+anyhow.workspace = true
+
+[lints]
+workspace = true
