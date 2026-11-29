@@ -53,6 +53,14 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] `du` oracle on Linux (`crates/disk-cli/tests/oracle.rs`, deviations in testing.md §3) and one large real tree (`/nix/store`, PERF-001 sandbox numbers below); macOS oracle pending the macOS `DirReader` and the manual Mac run (testing.md §9)
 - [x] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench; real-tree corpus `/nix/store` and `du` comparison measured below)
 
+**Open items (2026-11-29):**
+- `disk-cli scan` on macOS: wire `MacDirReader`/`MacMountTable` (currently "unsupported yet", exit 2).
+- ADR-0003 proposed amendment (merge the APFS data volume's `st_dev` into the system volume's token so firmlinked `/Users` etc. are not skipped) needs the developer's approval and the Mac run.
+- Port gaps found by the macOS reader, not changed: no "do not enter" signal for dataless directories; `FsSpace` cannot express APFS shared container / purgeable space (M4).
+- `ScanSummary::elapsed` is taken before `finalize` (2–3 s low on `/nix/store`).
+- 16 workers slower than 4 on `/nix/store` under host load; not investigated (ADR-0002 default).
+- Broken pipe on stdout (`| head`) exits 1 with a message; should exit quietly.
+
 **ADRs due:** 0002 (concurrency), 0003 (mount boundaries, both platforms), 0004 (names/paths), 0006 (hard-link policy), 0014 (macOS enumeration; may stay `proposed` until benchmarks).
 **Covers:** SCAN-001, 010–017, 020, 022, 030, 031, 033; MAC-001, MAC-002 (classification); METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
 **Exit:** CLI totals equal `du` (apparent and allocated) on fixture trees and on a large real tree within documented deviations, on Linux and on APFS; scanning `/` on macOS does not double-count the data volume; test matrix in testing.md §3 passes; cancel works; PERF-001 measured and recorded.
