@@ -9,6 +9,14 @@ publish.workspace = true
 
 [dependencies]
 
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "layout"
+harness = false
+
 
 [lints]
 workspace = true

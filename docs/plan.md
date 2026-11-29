@@ -77,14 +77,16 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 
 **Goal:** a GUI-independent layout library.
 
-- [ ] Squarified layout, hierarchical placement, zero/tiny weights
-- [ ] LOD (depth, min cell px) with merged "other" cells
-- [ ] Hit testing and navigation coordinates
-- [ ] Layout cache keyed by `(root, bounds, metric, lod)`
-- [ ] Property tests and benchmark at 10k visible cells
+- [x] Squarified layout, hierarchical placement, zero/tiny weights
+- [x] LOD (depth, min cell px) with merged "other" cells
+- [x] Hit testing and navigation coordinates (`hit_test`, `rect_of`, `ancestors`)
+- [x] Layout cache keyed by `(root, bounds rounded to pixels, metric tag, lod)`
+- [x] Property tests and benchmark at 10k visible cells
 
 **Covers:** MAP-004, MAP-005; PERF-004.
 **Exit:** geometry properties hold under proptest; PERF-004 met; no dependency on `disk-core`.
+
+**Measured** (`cargo bench -p disk-treemap`, release profile, criterion 0.7; synthetic 10-ary tree, 1 111 111 nodes, default padding/header, `min_cell_px` 8): 1920×1080 relayout producing 9 557 cells takes 0.75 ms (median 749 µs); a 24-step resize sequence takes 5.7 ms in total (about 0.24 ms per layout); 1 000 hit tests take 16 µs; a cache hit takes about 23 ns. PERF-004 (≤ 50 ms for ≤ 10 000 visible cells) is met with a wide margin. Numbers are from the developer's machine and are not a CI gate yet.
 
 ## M4 — Explorer GUI (read-only) → release 0.1
 
