@@ -1,0 +1,165 @@
+# Disk Analyzer — Implementation Plan
+
+Status: draft v0.2 · Progress is tracked here; requirements live in [spec.md](spec.md), design in [architecture.md](architecture.md).
+
+## How progress is measured
+
+- Work is organized in **milestones**, not in an MVP. A milestone is done when its **exit criteria** pass. Release numbers are cut at chosen milestones, not by every milestone.
+- Each milestone lists spec IDs. A task is done when it satisfies [AGENTS.md](../AGENTS.md) Definition of Done and the referenced requirements are covered by tests.
+- Milestones are **vertical**: a user-visible or tool-visible result at the end of each, not a layer finished in isolation.
+- Status marks: `[ ]` todo · `[~]` in progress · `[x]` done. Update this file in the same change that moves the work.
+
+```text
+M0 ─ M1 ─ M2 ─┬─ M4 ─ M5 ─ M6 ─ M7 ─ M8 ─ M9
+              │
+ M3 (parallel, after M0, needed by M4)
+```
+
+Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cleanup), later releases at M6/M8.
+
+---
+
+## M0 — Foundations and first decisions
+
+**Goal:** a buildable, linted, tested workspace and the decisions that block everything else.
+
+- [ ] Rust workspace, toolchain pin (`rust-toolchain.toml`; used by the Nix flake through `rust-overlay`'s `fromRustupToolchainFile`, which also serves contributors without Nix — to verify)
+- [ ] Nix flake: devShell, `packages.default` stub, `nix flake check`
+- [ ] `[workspace.lints]` (clippy strict, `unwrap_used`/`expect_used` denied outside tests, `unsafe_code` forbidden except platform crates)
+- [ ] CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `nix flake check`
+- [ ] `AGENTS.md`, `CLAUDE.md`, ADR template, `docs/` in place
+- [ ] ADR-0001 license (CI license check follows)
+- [ ] ADR-0008 GUI framework via spike (architecture §10)
+- [ ] Port traits skeleton in `disk-core::ports` (sketch from architecture §3)
+
+**Covers:** PLAT-001/002/005, GUI-001/002, PKG-001/003, LIC-001/002/003.
+**Exit:** CI green on an empty-but-complete workspace; ADR-0001 and ADR-0008 accepted; the spike scenario runs for every shortlisted candidate and results are recorded.
+
+## M1 — Scanner (CLI)
+
+**Goal:** a correct, parallel, cancellable scanner proven against an oracle.
+
+- [ ] `DirReader` fake (in-memory FS) for tests
+- [ ] Linux `DirReader` (statx, mount token, pseudo-fs exclusion)
+- [ ] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries
+- [ ] Error classification, completeness flags
+- [ ] Hard-link recording (finalize-time dedup arrives with M2, ADR-0006)
+- [ ] Worker pool, bounded parallelism, cancellation, coalesced progress
+- [ ] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors
+- [ ] Benchmark harness and synthetic corpus generator
+
+**ADRs due:** 0002 (concurrency), 0003 (mount boundaries), 0004 (names/paths), 0006 (hard-link policy).
+**Covers:** SCAN-001, 010–016, 020, 022, 030, 031, 033; METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
+**Exit:** CLI totals equal `du` (apparent and allocated) on fixture trees and on a large real tree within documented deviations; test matrix in testing.md §3 passes; cancel works; PERF-001 measured and recorded.
+
+## M2 — Snapshot and aggregation
+
+**Goal:** the compact immutable model with all aggregates.
+
+- [ ] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
+- [ ] Deterministic hard-link dedup, external-link flag
+- [ ] Aggregates: sizes, counts, completeness, per-directory age histogram
+- [ ] Derived age values (weighted mean, approximate median, bytes older than T)
+- [ ] Search and filter engine over snapshots
+- [ ] Selection and mark normalization primitives
+- [ ] Memory benchmark (MEM-001) at 100k and 1M nodes
+
+**ADRs due:** 0005 (layout and metric semantics), 0007 (age model).
+**Covers:** METR-003/004/012/030–033; SCAN-032; PERF-006; MEM-001.
+**Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
+
+## M3 — Treemap engine (parallel track)
+
+**Goal:** a GUI-independent layout library.
+
+- [ ] Squarified layout, hierarchical placement, zero/tiny weights
+- [ ] LOD (depth, min cell px) with merged "other" cells
+- [ ] Hit testing and navigation coordinates
+- [ ] Layout cache keyed by `(root, bounds, metric, lod)`
+- [ ] Property tests and benchmark at 10k visible cells
+
+**Covers:** MAP-004, MAP-005; PERF-004.
+**Exit:** geometry properties hold under proptest; PERF-004 met; no dependency on `disk-core`.
+
+## M4 — Explorer GUI (read-only) → release 0.1
+
+**Goal:** scan a directory and explore it.
+
+- [ ] `disk-app`: state, commands, events, navigation history, selection
+- [ ] `disk-gui` on the framework chosen in ADR-0008: main layout, toolbar, breadcrumbs
+- [ ] Scan from the UI: progress, cancel
+- [ ] Virtualized Tree View; Treemap rendering with area metric and colour scheme (independent)
+- [ ] Shared selection, zoom, history, keyboard operation
+- [ ] Details panel with on-demand fields and stale detection
+- [ ] Search by name, minimum-size filter
+- [ ] Filesystem statistics for the selected object
+- [ ] Settings storage, light/dark theme, HiDPI
+
+**Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
+**Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1.
+
+## M5 — Cleanup → release 0.2
+
+**Goal:** safe deletion with review.
+
+- [ ] Marks in app state, normalization, Review screen
+- [ ] Estimates per method with warnings (METR-020/021)
+- [ ] Guards: scan root, fs root, mount points, outside-tree, managed regions (built-in set)
+- [ ] `TrashBackend` (Linux) with per-path probe; option hidden or disabled as specified
+- [ ] `Remover` (Linux): directory-relative removal, no symlink following, mount-safe
+- [ ] Identity revalidation, confirmations, progress, per-item report
+- [ ] Partial rescan and snapshot replacement; free-space delta display
+
+**ADRs due:** 0009 (trash), 0010 (safe removal), 0011 (managed regions).
+**Covers:** CLEAN-002, 010, 011, 030–033, 040–043, 050; METR-020/021; REL-002; UX-002.
+**Exit:** all deletion goes through Review; nested marks are not double-counted; symlinks are never followed; scan root and out-of-tree targets are refused; managed regions are not markable; integration tests (testing.md §6) run destructive operations only inside temporary directories; tree and statistics update after cleanup.
+
+## M6 — Analytics and filesystem insight
+
+- [ ] Largest files/directories; extension and category stats; size distribution; age stats
+- [ ] Unaccounted space (FS-002)
+- [ ] Full filters and path/extension search; column reordering
+- [ ] Optional "bytes older than T" area metric
+
+**Covers:** STAT-001…004, FS-002, FIND-001/002 (full), TREE-004, MAP-003.
+**Exit:** every view works from one snapshot and navigates to the object in the main UI.
+
+## M7 — Catalog and hand-off
+
+- [ ] Rule format and matcher over snapshots (ADR-0013)
+- [ ] Built-in rules (build outputs, dependency caches, user caches); user-defined rules
+- [ ] Hand-off actions for managed regions with exact-command confirmation
+- [ ] Verify before writing: how Nix treats leftover build directories under `/nix/var/nix/builds` (CAT-003)
+
+**Covers:** CAT-001/002, PKG-002 (CAT-003 when verified).
+**Exit:** the catalog highlights reclaimable locations in the UI; a managed-region item shows its owner and a working, confirmed hand-off command.
+
+## M8 — Persistence, export, comparison
+
+- [ ] Versioned save/load (ADR-0012); CSV/JSON export; snapshot comparison
+
+**Covers:** SAVE-001/002, DIFF-001.
+
+## M9 — Packaging and desktop integration
+
+- [ ] Nix package (`packages.default`) and NixOS module/example; desktop entry, icon
+- [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions
+- [ ] Packaging for non-Nix distributions as demand appears
+
+## Backlog (unscheduled)
+
+Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · remote scan (REMOTE-001) · Empty Trash action (decide after M5 feedback) · macOS/Windows/FreeBSD backends · Nix-specific catalog entries (CAT-003).
+
+---
+
+## Risk register
+
+| Risk | Why it matters | Mitigation | When |
+|---|---|---|---|
+| Mount/Btrfs boundary detection wrong | Double counting, skipped data | ADR-0003 with fixtures on real mounts and Btrfs subvolumes | M1 |
+| Memory per node too high | 1M-file target fails | Compact arena (architecture §4), MEM-001 gate | M2 |
+| GUI framework can't draw/handle large data | Rewrite of the GUI | Spike on the real scenarios; headless app crate | M0 |
+| Treemap work scales with tree size | Sluggish UI | LOD + cache (architecture §6), PERF-004 | M3 |
+| Deletion bug destroys user data | Worst possible outcome | Guards, revalidation, `allowed_root`, destructive tests only in temp dirs, extra review for `disk-cleanup` and `Remover` | M5 |
+| Framework license vs project license | Blocks release | ADR-0001 before ADR-0008 is final (LIC-003) | M0 |
+| Spec/plan drift | Agents build the wrong thing | IDs in tasks and tests; plan updated with the change | always |
