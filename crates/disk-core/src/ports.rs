@@ -119,6 +119,19 @@ pub struct RawMeta {
     pub mount: MountToken,
     /// Additional platform facts.
     pub flags: EntryFlags,
+    /// Symbolic link details; `Some` exactly for [`EntryKind::Symlink`]
+    /// (spec SCAN-011).
+    pub symlink: Option<SymlinkInfo>,
+}
+
+/// Target of a symbolic link. The link itself is never followed for
+/// traversal; the target is only inspected to detect broken links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymlinkInfo {
+    /// Link target as stored in the link, or why it could not be read.
+    pub target: Result<PathBuf, EntryError>,
+    /// Whether the target exists; `None` if this could not be determined.
+    pub target_exists: Option<bool>,
 }
 
 /// Hint attached to a permission failure (spec MAC-002).
@@ -188,6 +201,10 @@ pub trait DirReader: Sync {
     fn root(&self, path: &Path) -> Result<(RawEntry, Option<Self::Dir>), EntryError>;
 
     /// Lists a directory with metadata for each entry.
+    ///
+    /// Implementations MUST NOT trigger automounts while inspecting entries
+    /// (spec SCAN-017; e.g. `AT_NO_AUTOMOUNT` on Linux) and MUST open the
+    /// directory only for the duration of the call (ADR-0002).
     ///
     /// # Errors
     /// Returns an [`EntryError`] if the directory cannot be listed at all.
