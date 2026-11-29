@@ -15,6 +15,7 @@ You build one throwaway prototype for one GUI framework, per `spikes/README.md` 
 - Linux sandbox, no display, no macOS. Network: crates.io, docs.rs, github.com (git clone), raw.githubusercontent.com only. If something you need is blocked, stop that item and report it; do not look for workarounds.
 - Shell: from the repository root `/home/u/sync/dev/rs/disk-analyzer`, run tools as `nix develop .#spike -c bash -c 'cd spikes/<framework> && <cmd>'`. It provides the Rust toolchain, pkg-config, Wayland/X11/Vulkan/GL/fontconfig libraries (`LD_LIBRARY_PATH` set), `xvfb-run`, Mesa (llvmpipe/lavapipe software rendering), `xdotool`, ImageMagick (`import`).
 - Long commands (clean builds, bench runs) MUST be run in the background (`run_in_background`), not as foreground waits of minutes. Short commands in the foreground are fine.
+- Never wait with `while pgrep -f '<pattern>'`: the waiting shell's own command line contains the pattern, so the loop never ends. Wait on the background task's completion notification, or use `pgrep -x <exact process name>`, or record the PID and use `while kill -0 "$pid"`.
 - If a system library is missing from the dev shell, try `nix shell nixpkgs#<pkg>` for a one-off check, and list the exact nixpkgs attribute needed in the report. Do not edit `flake.nix`.
 
 ## Steps

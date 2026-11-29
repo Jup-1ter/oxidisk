@@ -5,7 +5,10 @@
 //! hover highlight, the selection outline and the tooltip.
 
 use crate::{App, Msg};
-use common::{Layout, format_size};
+use common::{
+    Layout, PROTOCOL_LABEL_FONT_PX, Rect as CRect, format_size, protocol_label_text,
+    protocol_labels,
+};
 use iced::advanced::mouse::click::{self, Click};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Stroke, Text};
@@ -23,8 +26,6 @@ pub struct Local {
     last_click: Option<Click>,
     inside: bool,
 }
-
-const MAX_LABELS: usize = 600;
 
 fn rgb(c: [u8; 4]) -> Color {
     Color::from_rgb8(c[0], c[1], c[2])
@@ -72,7 +73,10 @@ impl canvas::Program<Msg> for MapView<'_> {
                 // knows. Report it when it differs from what the app assumed.
                 let size = bounds.size();
                 if (size.width.round(), size.height.round())
-                    != (self.app.map_size.width.round(), self.app.map_size.height.round())
+                    != (
+                        self.app.map_size.width.round(),
+                        self.app.map_size.height.round(),
+                    )
                 {
                     return Some(canvas::Action::publish(Msg::MapBounds(size)));
                 }
@@ -98,7 +102,19 @@ impl canvas::Program<Msg> for MapView<'_> {
         if self.overlay {
             let mut overlay = Frame::new(renderer, bounds.size());
             paint_overlay(&mut overlay, app);
-            return vec![overlay.into_geometry()];
+            let geometry = overlay.into_geometry();
+            // Frame-end hook: this canvas is the last widget drawn in
+            // `interface.draw`; `renderer.present` follows (see PARITY.md).
+            let now = std::time::Instant::now();
+            if let Some(s) = app.seg_open.take() {
+                app.work_acc
+                    .set(app.work_acc.get() + now.saturating_duration_since(s));
+            }
+            app.draw_end.set(Some(now));
+            return vec![geometry];
+        }
+        if app.seg_open.get().is_none() {
+            app.seg_open.set(Some(std::time::Instant::now()));
         }
         vec![
             app.cells_cache
@@ -112,34 +128,30 @@ fn paint_cells(frame: &mut Frame, app: &App) {
         return;
     };
     let tree = &app.s.tree;
-    let mut labels = 0;
     for cell in &layout.cells {
-        let r = cell.rect;
+        let mut r = cell.rect;
+        // Same border rule as the other prototypes: leaves are inset by
+        // 0.5 px per side so the darker parent shows as a 1 px line.
+        if !cell.is_dir && r.w > 3.0 && r.h > 3.0 {
+            r = CRect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
+        }
         frame.fill_rectangle(
             Point::new(r.x, r.y),
             Size::new(r.w, r.h),
             rgb(common::cell_color(tree, cell, false, false)),
         );
     }
-    // Labels on directory headers, drawn after the fills of their parents.
-    for cell in &layout.cells {
-        if labels >= MAX_LABELS {
-            break;
-        }
-        let r = cell.rect;
+    // Labels on directory headers (shared selection rule, at most 250).
+    for i in protocol_labels(layout) {
+        let cell = &layout.cells[i];
         let Some(node) = cell.node else { continue };
-        if cell.header_h > 0.0 && r.w >= 48.0 {
-            let max_chars = ((r.w - 4.0) / 4.6) as usize;
-            let name: String = tree.name(node).chars().take(max_chars).collect();
-            frame.fill_text(Text {
-                content: name,
-                position: Point::new(r.x + 2.0, r.y),
-                color: Color::from_rgb8(225, 230, 240),
-                size: Pixels(8.0),
-                ..Text::default()
-            });
-            labels += 1;
-        }
+        frame.fill_text(Text {
+            content: protocol_label_text(&app.s, node, cell.rect.w),
+            position: Point::new(cell.rect.x + 2.0, cell.rect.y),
+            color: Color::from_rgb8(225, 230, 240),
+            size: Pixels(PROTOCOL_LABEL_FONT_PX),
+            ..Text::default()
+        });
     }
 }
 
@@ -159,7 +171,11 @@ fn paint_overlay(frame: &mut Frame, app: &App) {
     };
     if let Some(i) = app.sel_cell.filter(|&i| i < layout.cells.len()) {
         let r = highlight_rect(layout, i);
-        frame.fill_rectangle(r.position(), r.size(), Color::from_rgba8(255, 214, 64, 0.55));
+        frame.fill_rectangle(
+            r.position(),
+            r.size(),
+            Color::from_rgba8(255, 214, 64, 0.55),
+        );
         let o = layout.cells[i].rect;
         frame.stroke_rectangle(
             Point::new(o.x + 1.0, o.y + 1.0),
@@ -176,7 +192,11 @@ fn paint_overlay(frame: &mut Frame, app: &App) {
         return;
     }
     let r = highlight_rect(layout, i);
-    frame.fill_rectangle(r.position(), r.size(), Color::from_rgba8(255, 255, 255, 0.35));
+    frame.fill_rectangle(
+        r.position(),
+        r.size(),
+        Color::from_rgba8(255, 255, 255, 0.35),
+    );
     let cell = &layout.cells[i];
     let text = match cell.node {
         Some(n) => app.s.tooltip(n),
@@ -194,7 +214,11 @@ fn paint_overlay(frame: &mut Frame, app: &App) {
     if y + h > fs.height {
         y = (pt.y - h - 6.0).max(0.0);
     }
-    frame.fill_rectangle(Point::new(x, y), Size::new(w, h), Color::from_rgba8(20, 22, 28, 0.94));
+    frame.fill_rectangle(
+        Point::new(x, y),
+        Size::new(w, h),
+        Color::from_rgba8(20, 22, 28, 0.94),
+    );
     frame.stroke_rectangle(
         Point::new(x, y),
         Size::new(w, h),

@@ -1,0 +1,4 @@
+generated 1000000 nodes in 122 ms; window created at 128 ms
+Error watching for xdg desktop settings: Failed to connect to address `unix:path=/run/user/1000/bus`: No such file or directory (os error 2)
+protocol check: treemap element 1000x900 (expected 1000x900), root cells 53722, rows 21
+bench: 600 frames, first frame Some(74.476737ms) after window creation, renderer femtovg/OpenGL

@@ -77,3 +77,5 @@ cargo run --release -- --bench --frames 600 --out bench.json
 ```
 
 Screenshots: `shots/1-initial.png`, `shots/2-hover-select.png`, `shots/3-zoomed.png`, `shots/4-expand-all-end.png`.
+
+> Round 2: the measurements above are round 1 and are not comparable across frameworks. Protocol-v2 numbers and the parity audit are in `spikes/PARITY.md`.

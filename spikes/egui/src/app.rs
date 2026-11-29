@@ -1,19 +1,20 @@
 //! Application shell: toolbar, panes, keyboard handling, bench driver.
 
 use crate::tree_view::{self, ScrollTo, TREE_FOCUS_ID, TreeAction};
-use crate::treemap::{self, MapMesh};
-use common::{BenchArgs, Direction, FrameStats, NodeId, Rect as CRect, Script, SpikeState};
+use crate::treemap::{self, EndSlot, MapMesh};
+use common::{
+    BenchArgs, Direction, FrameTimer, NodeId, PROTOCOL_PANE, PROTOCOL_TREE_W, Script, SpikeState,
+    protocol_state,
+};
 use eframe::egui::{
     self, Align, Button, CentralPanel, EventFilter, Id, Key, KeyboardShortcut, Layout, MenuBar,
-    Modifiers, Panel, Popup, ViewportCommand, vec2,
+    Modifiers, Panel, Popup, ViewportCommand,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Instant;
 
-const SEED: u64 = 1;
 const PAGE_ROWS: usize = 20;
-const MIN_CELL_PX: f32 = 1.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
@@ -23,10 +24,11 @@ enum Pane {
 
 struct BenchRun {
     script: Script,
-    stats: FrameStats,
-    /// `eframe::Frame::info().cpu_usage` (app + rendering CPU time, no vsync wait).
-    cpu: FrameStats,
-    last_frame_start: Option<Instant>,
+    /// `work_ms` + `interval_ms` (protocol v2). Frame start: top of `App::ui`;
+    /// frame end: `egui_wgpu` paint callback `finish_prepare` (see `treemap.rs`).
+    timer: FrameTimer,
+    /// Written by the frame-end hook, consumed at the next frame start.
+    end_slot: EndSlot,
     /// The last scripted frame was rendered; the next call records it and exits.
     finishing: bool,
     /// Results are written; ignore any further `ui` calls while the window closes.
@@ -43,7 +45,7 @@ pub struct SpikeApp {
     dir_rx: Option<Receiver<Option<PathBuf>>>,
     tree_scroll: Option<ScrollTo>,
     map_mesh: Option<MapMesh>,
-    map_size: egui::Vec2,
+    pane_logged: bool,
     map_id: Option<Id>,
     last_pane: Pane,
 }
@@ -55,14 +57,11 @@ impl SpikeApp {
         started: Instant,
         renderer: String,
     ) -> Self {
-        let mut state = SpikeState::new(args.nodes, SEED);
-        // Default LOD gives ~34k cells on the 1040x925 pane; 1.0 px gives >50k (scenario item 3).
-        state.lod.min_cell_px = MIN_CELL_PX;
+        let state = protocol_state(args.nodes);
         let bench = args.bench.then(|| BenchRun {
             script: Script::new(args.frames),
-            stats: FrameStats::new(),
-            cpu: FrameStats::new(),
-            last_frame_start: None,
+            timer: FrameTimer::new(),
+            end_slot: EndSlot::default(),
             finishing: false,
             finished: false,
         });
@@ -78,7 +77,7 @@ impl SpikeApp {
             dir_rx: None,
             tree_scroll: None,
             map_mesh: None,
-            map_size: vec2(1000.0, 880.0),
+            pane_logged: false,
             map_id: None,
             last_pane: Pane::Tree,
         }
@@ -388,34 +387,26 @@ impl SpikeApp {
     }
 
     /// Advances the benchmark; returns false when the run is over.
-    fn bench_begin(&mut self, ctx: &egui::Context, frame: &eframe::Frame) -> bool {
+    fn bench_begin(&mut self, ctx: &egui::Context) -> bool {
         let Some(b) = &mut self.bench else {
             return true;
         };
         if b.finished {
             return false;
         }
-        let now = Instant::now();
-        if let Some(prev) = b.last_frame_start.replace(now) {
-            b.stats.record(now - prev);
-        }
-        if let Some(cpu) = frame.info().cpu_usage {
-            b.cpu.record(std::time::Duration::from_secs_f32(cpu));
+        // Close the previous frame at the time its renderer hook fired.
+        let hook = b.end_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(t) = hook {
+            b.timer.end_at(t);
         }
         if b.finishing {
             b.finished = true;
-            b.stats.observe(&self.state);
-            b.cpu.observe(&self.state);
-            let json = b.stats.to_json(&format!("egui {}", self.renderer));
+            b.timer.observe(&self.state);
+            let json = b.timer.to_json(&format!("egui {}", self.renderer));
             match &self.args.out {
                 Some(path) => {
                     if let Err(e) = std::fs::write(path, &json) {
                         eprintln!("cannot write {}: {e}", path.display());
-                    }
-                    let cpu_path = path.with_extension("cpu.json");
-                    let cpu_json = b.cpu.to_json(&format!("egui {} (cpu_usage)", self.renderer));
-                    if let Err(e) = std::fs::write(&cpu_path, cpu_json) {
-                        eprintln!("cannot write {}: {e}", cpu_path.display());
                     }
                 }
                 None => print!("{json}"),
@@ -423,8 +414,9 @@ impl SpikeApp {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return false;
         }
-        let bounds = CRect::new(0.0, 0.0, self.map_size.x, self.map_size.y);
-        let step = b.script.step(&mut self.state, bounds);
+        // Frame start: before `Script::step`.
+        b.timer.begin();
+        let step = b.script.step(&mut self.state, PROTOCOL_PANE);
         b.finishing = step.done;
         self.tree_scroll = Some((step.scroll_to_row, Some(Align::TOP)));
         ctx.request_repaint();
@@ -433,7 +425,7 @@ impl SpikeApp {
 }
 
 impl eframe::App for SpikeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.first_frame_logged {
             self.first_frame_logged = true;
@@ -445,7 +437,7 @@ impl eframe::App for SpikeApp {
             );
         }
         self.poll_directory();
-        if !self.bench_begin(&ctx, frame) {
+        if !self.bench_begin(&ctx) {
             return;
         }
         let scripted = self.bench.is_some();
@@ -458,13 +450,14 @@ impl eframe::App for SpikeApp {
         let scroll = self.tree_scroll.take();
         let hovered_before = self.state.hovered;
         let mut tree_actions = Vec::new();
+        // Fixed tree pane (protocol): 600 pt including margins.
         Panel::left("tree-pane")
-            .resizable(true)
-            .default_size(560.0)
-            .min_size(260.0)
+            .resizable(false)
+            .exact_size(PROTOCOL_TREE_W)
             .show(ui, |ui| {
                 tree_actions = tree_view::show(ui, &self.state, scroll);
             });
+        let end_slot = self.bench.as_ref().map(|b| b.end_slot.clone());
         let mut map_out = None;
         CentralPanel::no_frame().show(ui, |ui| {
             map_out = Some(treemap::show(
@@ -472,12 +465,24 @@ impl eframe::App for SpikeApp {
                 &mut self.state,
                 &mut self.map_mesh,
                 scripted,
+                end_slot.as_ref(),
             ));
         });
 
         self.apply_tree_actions(&ctx, tree_actions);
         if let Some(out) = map_out {
-            self.map_size = out.size;
+            if !self.pane_logged {
+                self.pane_logged = true;
+                eprintln!(
+                    "protocol check: treemap pane {}x{} (expected {}x{}), root cells {}, rows {}",
+                    out.size.x,
+                    out.size.y,
+                    PROTOCOL_PANE.w,
+                    PROTOCOL_PANE.h,
+                    self.state.cached_layout().map_or(0, |l| l.cells.len()),
+                    self.state.rows.len()
+                );
+            }
             self.map_id = out.id;
             if out.clicked {
                 self.focus_pane(&ctx, Pane::Map);

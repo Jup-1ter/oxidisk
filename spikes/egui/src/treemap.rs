@@ -1,17 +1,29 @@
-//! Treemap pane: one `allocate_painter` region, one cached `Mesh` for all cells.
+//! Treemap pane: one `allocate_painter` region, one cached `Mesh` for all cells,
+//! cached galleys for the directory header labels.
 
-use common::{NodeId, Rect as CRect, SpikeState, cell_color};
-use eframe::egui::{
-    self, Color32, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Tooltip, Ui, WidgetInfo,
-    Role, vec2,
+use common::{
+    NodeId, PROTOCOL_LABEL_FONT_PX, PROTOCOL_PANE, Rect as CRect, SpikeState, cell_color,
+    protocol_label_text, protocol_labels,
 };
-use std::sync::Arc;
+use eframe::egui::{
+    self, Color32, FontId, Mesh, Pos2, Rect, Role, Sense, Shape, Stroke, StrokeKind, Tooltip, Ui,
+    WidgetInfo, vec2,
+};
+use eframe::egui_wgpu;
+use eframe::wgpu;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-/// Mesh of all cells, rebuilt only when the layout or the pane origin changes.
+/// Slot the frame-end hook writes to (read by the next frame start).
+pub type EndSlot = Arc<Mutex<Option<Instant>>>;
+
+/// Mesh of all cells and the header labels, rebuilt only when the layout or
+/// the pane origin changes.
 pub struct MapMesh {
     layout_runs: u64,
     origin: Pos2,
     mesh: Arc<Mesh>,
+    labels: Vec<Shape>,
 }
 
 /// What the user did in the treemap this frame.
@@ -22,10 +34,39 @@ pub struct MapOutput {
     pub zoom_out: bool,
     /// The pane was clicked (gives it keyboard focus).
     pub clicked: bool,
-    /// Size of the pane in points (for the benchmark script).
+    /// Size of the pane in points (protocol check).
     pub size: egui::Vec2,
     /// Egui id of the pane widget (focus target).
     pub id: Option<egui::Id>,
+}
+
+/// Paint callback used as the "frame handed to the renderer" hook: egui-wgpu
+/// calls `finish_prepare` inside `Renderer::update_buffers`, after
+/// tessellation and the vertex/index upload, before the render pass is
+/// encoded and submitted.
+struct FrameEndHook(EndSlot);
+
+impl egui_wgpu::CallbackTrait for FrameEndHook {
+    fn finish_prepare(
+        &self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _encoder: &mut wgpu::CommandEncoder,
+        _resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some(Instant::now());
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        _pass: &mut wgpu::RenderPass<'static>,
+        _resources: &egui_wgpu::CallbackResources,
+    ) {
+    }
 }
 
 fn to_rect(origin: Pos2, r: CRect) -> Rect {
@@ -54,20 +95,44 @@ fn build_mesh(state: &SpikeState, origin: Pos2) -> Arc<Mesh> {
     Arc::new(mesh)
 }
 
+/// Header labels laid out once per layout as galley shapes.
+fn build_labels(state: &SpikeState, origin: Pos2, painter: &egui::Painter) -> Vec<Shape> {
+    let Some(layout) = state.cached_layout() else {
+        return Vec::new();
+    };
+    protocol_labels(layout)
+        .into_iter()
+        .filter_map(|i| {
+            let cell = &layout.cells[i];
+            let text = protocol_label_text(state, cell.node?, cell.rect.w);
+            let galley = painter.layout_no_wrap(
+                text,
+                FontId::proportional(PROTOCOL_LABEL_FONT_PX),
+                Color32::from_rgb(225, 230, 240),
+            );
+            let pos = origin + vec2(cell.rect.x + 2.0, cell.rect.y);
+            Some(Shape::galley(pos, galley, Color32::PLACEHOLDER))
+        })
+        .collect()
+}
+
 /// Draws the treemap and reports user actions. `scripted` skips pointer
-/// hover (the benchmark script sets `state.hovered` itself).
+/// hover (the benchmark script sets `state.hovered` itself). `end_slot`
+/// (bench mode) receives the frame-end timestamp.
 pub fn show(
     ui: &mut Ui,
     state: &mut SpikeState,
     cache: &mut Option<MapMesh>,
     scripted: bool,
+    end_slot: Option<&EndSlot>,
 ) -> MapOutput {
-    let size = ui.available_size();
+    // Fixed protocol pane; any extra space of the central panel stays empty.
+    let size = vec2(PROTOCOL_PANE.w, PROTOCOL_PANE.h);
     let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = response.rect;
     response.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, "Treemap"));
 
-    state.layout(CRect::new(0.0, 0.0, rect.width(), rect.height()));
+    state.layout(PROTOCOL_PANE);
 
     if !scripted {
         match response.hover_pos() {
@@ -100,10 +165,12 @@ pub fn show(
             layout_runs: state.layout_runs,
             origin: rect.min,
             mesh: build_mesh(state, rect.min),
+            labels: build_labels(state, rect.min, &painter),
         });
     }
     if let Some(c) = cache.as_ref() {
         painter.add(Shape::mesh(Arc::clone(&c.mesh)));
+        painter.extend(c.labels.iter().cloned());
     }
 
     // Hover and selection overlays.
@@ -155,6 +222,14 @@ pub fn show(
         .show(|ui| {
             ui.add(egui::Label::new(state.tooltip(h)).extend());
         });
+    }
+
+    // Frame-end hook (bench mode only).
+    if let Some(slot) = end_slot {
+        painter.add(egui_wgpu::Callback::new_paint_callback(
+            Rect::from_min_size(rect.min, vec2(1.0, 1.0)),
+            FrameEndHook(Arc::clone(slot)),
+        ));
     }
     out
 }

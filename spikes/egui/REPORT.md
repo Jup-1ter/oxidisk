@@ -40,3 +40,5 @@ glow on any display; wgpu on a real GPU and under Wayland; native directory choo
 ## Commands for the developer
 - Linux desktop: `nix develop .#spike -c bash -c 'cd spikes/egui && cargo run --release'` (add `-- --renderer glow`, `-- --nodes N`, or `-- --bench --frames 600 --out bench.json`).
 - Mac: `cd spikes/egui && cargo run --release` (wgpu/Metal) or `cargo run --release -- --renderer glow`.
+
+> Round 2: the measurements above are round 1 and are not comparable across frameworks. Protocol-v2 numbers and the parity audit are in `spikes/PARITY.md`.

@@ -1,0 +1,14 @@
+{
+  "framework": "gpui 0.2.2",
+  "protocol": "v2",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames_run": 600,
+  "warmup_dropped": 10,
+  "frames_recorded": 590,
+  "pane": [1000, 900],
+  "cell_count": 53722,
+  "row_count": 1000000,
+  "work_ms": {"mean": 8.380, "p50": 8.153, "p95": 11.970, "p99": 30.854, "max": 35.307},
+  "interval_ms": {"mean": 83.905, "p50": 95.994, "p95": 96.009, "p99": 111.999, "max": 112.014}
+}

@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::{
-    BenchArgs, Direction, FrameStats, Layout, NodeId, Rect, Script, SortKey, SpikeState,
-    format_size, parse_args,
+    BenchArgs, Direction, FrameTimer, Layout, NodeId, PROTOCOL_PANE, Script, SortKey, SpikeState,
+    format_size, parse_args, protocol_label_text, protocol_labels, protocol_state,
 };
 use slint::platform::Key;
 use slint::{
@@ -18,8 +18,6 @@ use slint::{
 };
 
 slint::include_modules!();
-
-const MAX_LABELS: usize = 250;
 
 /// Virtual tree-view model: rows are produced on demand from `RowModel`, so
 /// 1M rows cost nothing until Slint asks for a visible one.
@@ -65,7 +63,6 @@ struct View {
     prev_selected: Option<NodeId>,
     sel_key: Option<(Option<NodeId>, u64)>,
     sel_rect: Option<[f32; 4]>,
-    raster_ms: f64,
 }
 
 struct App {
@@ -116,20 +113,17 @@ fn boxed(r: [f32; 4]) -> Highlight {
 }
 
 fn build_labels(state: &SpikeState, layout: &Layout) -> Vec<MapLabel> {
-    layout
-        .cells
-        .iter()
-        .filter(|c| c.is_dir && c.header_h >= 8.0 && c.rect.w >= 50.0 && c.depth <= 3)
-        .filter_map(|c| {
-            let node = c.node?;
+    protocol_labels(layout)
+        .into_iter()
+        .filter_map(|i| {
+            let c = &layout.cells[i];
             Some(MapLabel {
                 x: c.rect.x + 2.0,
                 y: c.rect.y,
                 w: c.rect.w - 4.0,
-                text: state.tree.name(node).into(),
+                text: protocol_label_text(state, c.node?, c.rect.w).into(),
             })
         })
-        .take(MAX_LABELS)
         .collect()
 }
 
@@ -154,24 +148,20 @@ impl App {
     /// Pushes everything that changed in `SpikeState` to the UI.
     fn sync(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let (mw, mh) = (ui.get_map_width(), ui.get_map_height());
         let scale = ui.window().scale_factor();
         let mut v = self.view.borrow_mut();
         let mut p = Pending::default();
         {
             let mut guard = self.state.borrow_mut();
             let st = &mut *guard;
-            if mw >= 8.0 && mh >= 8.0 {
-                st.layout(Rect::new(0.0, 0.0, mw, mh));
-            }
+            st.layout(PROTOCOL_PANE);
 
             // Treemap image (only when the layout was recomputed).
             if st.layout_runs != v.rendered_runs
                 && let Some(layout) = st.cached_layout()
             {
-                let t = Instant::now();
-                let w = (mw.round() * scale).round().max(1.0) as u32;
-                let h = (mh.round() * scale).round().max(1.0) as u32;
+                let w = (PROTOCOL_PANE.w * scale).round().max(1.0) as u32;
+                let h = (PROTOCOL_PANE.h * scale).round().max(1.0) as u32;
                 let img = if self.use_rects {
                     slint::Image::default()
                 } else {
@@ -183,7 +173,6 @@ impl App {
                     Vec::new()
                 };
                 p.map = Some((img, build_labels(st, layout), rects));
-                v.raster_ms = t.elapsed().as_secs_f64() * 1e3;
                 v.rendered_runs = st.layout_runs;
             }
 
@@ -569,22 +558,23 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     });
 }
 
+/// Protocol v2 bench state. Frame start: the 1 ms `Timer` callback, before
+/// `Script::step`. Frame end: `RenderingState::AfterRendering` (femtovg has
+/// issued its GL commands, the buffer swap follows).
 struct Bench {
     script: Script,
-    stats: FrameStats,
+    timer: FrameTimer,
     in_flight: bool,
     done: bool,
-    frame_start: Instant,
-    last_tick: Instant,
     first_render: Option<Duration>,
     renderer: &'static str,
-    work_ms: Vec<f64>,
 }
 
-fn finish_bench(app: &App, bench: &Bench, args: &BenchArgs, version: &str) {
-    let mut stats = bench.stats.clone();
-    stats.observe(&app.state.borrow());
-    let json = stats.to_json(&format!("{version} [{}]", bench.renderer));
+fn finish_bench(app: &App, bench: &mut Bench, args: &BenchArgs, version: &str) {
+    bench.timer.observe(&app.state.borrow());
+    let json = bench
+        .timer
+        .to_json(&format!("{version} [{}]", bench.renderer));
     match &args.out {
         Some(path) => {
             if let Err(e) = std::fs::write(path, &json) {
@@ -593,24 +583,9 @@ fn finish_bench(app: &App, bench: &Bench, args: &BenchArgs, version: &str) {
         }
         None => print!("{json}"),
     }
-    let mut w = bench.work_ms.clone();
-    w.sort_by(f64::total_cmp);
-    if !w.is_empty() {
-        let q = |p: f64| w[((p / 100.0 * w.len() as f64).ceil() as usize).clamp(1, w.len()) - 1];
-        eprintln!(
-            "bench: CPU work before render (step+sync+scroll): p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms; cells {}, rows {}",
-            q(50.0),
-            q(95.0),
-            w[w.len() - 1],
-            stats.cell_count,
-            stats.row_count
-        );
-    }
     eprintln!(
-        "bench: {} frames, mean {:.2} ms, last raster {:.2} ms, first frame {:?} after window creation, renderer {}",
-        stats.frames(),
-        stats.mean(),
-        app.view.borrow().raster_ms,
+        "bench: {} frames, first frame {:?} after window creation, renderer {}",
+        bench.timer.begun(),
         bench.first_render,
         bench.renderer
     );
@@ -622,14 +597,11 @@ fn start_bench(ui: &MainWindow, app: &Rc<App>, args: BenchArgs) -> Timer {
     let version = "slint 1.19.1";
     let bench = Rc::new(RefCell::new(Bench {
         script: Script::new(args.frames),
-        stats: FrameStats::new(),
+        timer: FrameTimer::new(),
         in_flight: false,
         done: false,
-        frame_start: Instant::now(),
-        last_tick: Instant::now(),
         first_render: None,
-        work_ms: Vec::new(),
-        renderer: "software-or-unknown",
+        renderer: "unknown",
     }));
     let created = Instant::now();
 
@@ -650,61 +622,55 @@ fn start_bench(ui: &MainWindow, app: &Rc<App>, args: BenchArgs) -> Timer {
                     bb.first_render = Some(created.elapsed());
                 }
                 if bb.in_flight {
-                    let d = bb.frame_start.elapsed();
-                    bb.stats.record(d);
+                    bb.timer.end();
                     bb.in_flight = false;
                     if bb.done {
-                        finish_bench(&a, &bb, &args2, version);
+                        finish_bench(&a, &mut bb, &args2, version);
                     }
                 }
             }
             _ => {}
         });
-    let have_notifier = notifier.is_ok();
     if let Err(e) = notifier {
-        eprintln!("rendering notifier unavailable ({e}); recording tick-to-tick intervals");
-        bench.borrow_mut().renderer = "software";
+        // The software renderer has no per-frame hook; the protocol uses the GPU path.
+        eprintln!("rendering notifier unavailable ({e}); run with the femtovg (GL) renderer");
+        std::process::exit(2);
     }
 
     let timer = Timer::default();
     let weak = ui.as_weak();
     let a = app.clone();
     let b = bench;
+    let mut pane_checked = false;
     timer.start(TimerMode::Repeated, Duration::from_millis(1), move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut bb = b.borrow_mut();
         if bb.in_flight || bb.done {
             return;
         }
-        let (mw, mh) = (ui.get_map_width(), ui.get_map_height());
-        if mw < 8.0 || mh < 8.0 {
-            ui.window().request_redraw();
-            return;
-        }
-        let now = Instant::now();
-        if !have_notifier && bb.script.frame() > 0 {
-            // No per-frame hook (software renderer): tick-to-tick interval.
-            let d = now - bb.last_tick;
-            bb.stats.record(d);
-        }
-        bb.last_tick = now;
-        bb.frame_start = now;
+        // Frame start: before `Script::step`.
+        bb.timer.begin();
         let step = {
             let mut st = a.state.borrow_mut();
-            bb.script.step(&mut st, Rect::new(0.0, 0.0, mw, mh))
+            bb.script.step(&mut st, PROTOCOL_PANE)
         };
         a.sync();
-        ui.invoke_scroll_to_row(step.scroll_to_row as i32);
-        bb.work_ms.push(now.elapsed().as_secs_f64() * 1e3);
-        bb.done = step.done;
-        bb.in_flight = have_notifier;
-        if !have_notifier && step.done {
-            drop(bb);
-            let (a2, b2, args2) = (a.clone(), b.clone(), args.clone());
-            Timer::single_shot(Duration::from_millis(200), move || {
-                finish_bench(&a2, &b2.borrow(), &args2, version);
-            });
+        if !pane_checked {
+            pane_checked = true;
+            let st = a.state.borrow();
+            eprintln!(
+                "protocol check: treemap element {}x{} (expected {}x{}), root cells {}, rows {}",
+                ui.get_map_width(),
+                ui.get_map_height(),
+                PROTOCOL_PANE.w,
+                PROTOCOL_PANE.h,
+                st.cached_layout().map_or(0, |l| l.cells.len()),
+                st.rows.len()
+            );
         }
+        ui.invoke_scroll_to_row(step.scroll_to_row as i32);
+        bb.done = step.done;
+        bb.in_flight = true;
         ui.window().request_redraw();
     });
     timer
@@ -715,8 +681,8 @@ fn main() {
     let args = parse_args(std::env::args().skip(1));
     let use_rects = std::env::args().any(|a| a == "--rects");
 
-    let mut spike = SpikeState::new(args.nodes, 42);
-    spike.lod.min_cell_px = arg_f32("--min-cell").unwrap_or(1.0);
+    let spike = protocol_state(args.nodes);
+
     let state = Rc::new(RefCell::new(spike));
     let gen_ms = t0.elapsed().as_secs_f64() * 1e3;
     let rows = Rc::new(TreeRows {
@@ -752,16 +718,4 @@ fn main() {
         eprintln!("event loop failed: {e}");
         std::process::exit(1);
     }
-}
-
-/// Value of `--name X` or `--name=X` if present and numeric.
-fn arg_f32(name: &str) -> Option<f32> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter().enumerate().find_map(|(i, a)| {
-        if a == name {
-            args.get(i + 1)?.parse().ok()
-        } else {
-            a.strip_prefix(name)?.strip_prefix('=')?.parse().ok()
-        }
-    })
 }

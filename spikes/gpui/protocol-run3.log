@@ -1,0 +1,3 @@
+state generated: 1000000 nodes in 133 ms
+protocol check: treemap pane 1000x900 (expected 1000x900), root cells 53722, rows 21; first frame 220 ms after process start
+layout runs: 9, last layout 3.58 ms

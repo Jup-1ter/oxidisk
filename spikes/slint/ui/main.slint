@@ -43,7 +43,7 @@ component TreeRow inherits Rectangle {
     callback activated();
     callback toggled();
 
-    height: 22px;
+    height: 16px;
     background: d.selected ? #2d5a9b : area.has-hover ? #ffffff14 : transparent;
     accessible-role: list-item;
     accessible-label: d.name + ", " + d.size + ", " + d.files + " files";
@@ -226,7 +226,7 @@ export component MainWindow inherits Window {
     }
 
     public function scroll-to-row(row: int) {
-        list.content-y = -row * 22px;
+        list.content-y = -row * 16px;
     }
 
     public function show-row(row: int) {
@@ -293,7 +293,7 @@ export component MainWindow inherits Window {
 
         // ---- toolbar ----
         Rectangle {
-            height: 40px;
+            height: 32px;
             background: #1b2029;
             HorizontalLayout {
                 padding: 6px;
@@ -339,7 +339,7 @@ export component MainWindow inherits Window {
 
         // ---- breadcrumb + hover info ----
         Rectangle {
-            height: 28px;
+            height: 24px;
             background: #171b22;
             HorizontalLayout {
                 padding-left: 6px;
@@ -367,10 +367,12 @@ export component MainWindow inherits Window {
 
         HorizontalLayout {
             spacing: 0px;
+            alignment: start;
 
             // ---- left pane: virtualized tree view ----
             Rectangle {
-                width: 480px;
+                width: 600px;
+                height: 900px;
                 background: #161a21;
 
                 tree-scope := FocusScope {
@@ -390,7 +392,7 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         spacing: 0px;
                         Rectangle {
-                            height: 26px;
+                            height: 20px;
                             background: #1d232d;
                             HeaderCell {
                                 x: 24px;
@@ -446,7 +448,8 @@ export component MainWindow inherits Window {
 
             // ---- right pane: treemap ----
             Rectangle {
-                horizontal-stretch: 1;
+                width: 1000px;
+                height: 900px;
                 background: #0e1116;
 
                 map-scope := FocusScope {
@@ -466,10 +469,10 @@ export component MainWindow inherits Window {
                     }
 
                     map-area := Rectangle {
-                        x: 2px;
-                        y: 2px;
-                        width: parent.width - 4px;
-                        height: parent.height - 4px;
+                        x: 0px;
+                        y: 0px;
+                        width: 1000px;
+                        height: 900px;
                         clip: true;
 
                         Image {

@@ -1,0 +1,2 @@
+startup (process start to first frame, incl. 1000000 nodes generation): 182 ms, renderer Wgpu
+protocol check: treemap pane 1000x900 (expected 1000x900), root cells 53722, rows 21

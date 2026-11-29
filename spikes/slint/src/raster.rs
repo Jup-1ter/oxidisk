@@ -39,11 +39,6 @@ impl Canvas<'_> {
     }
 }
 
-fn shade(c: [u8; 4], f: f32) -> [u8; 4] {
-    let s = |v: u8| (f32::from(v) * f).clamp(0.0, 255.0) as u8;
-    [s(c[0]), s(c[1]), s(c[2]), c[3]]
-}
-
 fn lighten(c: [u8; 4], add: u8) -> [u8; 4] {
     [
         c[0].saturating_add(add),
@@ -85,8 +80,9 @@ pub fn render(
                 canvas.fill(x0, y0, x1, hy, lighten(color, 22));
             }
         } else if x1 - x0 >= 3 && y1 - y0 >= 3 {
-            // Dark 1 px edge on the right and bottom separates neighbours.
-            canvas.fill(x0, y0, x1, y1, shade(color, 0.55));
+            // Same border rule as the other prototypes: the leaf is one px
+            // smaller (right and bottom), so the darker parent shows as a
+            // 1 px line. One fill per cell.
             canvas.fill(x0, y0, x1 - 1, y1 - 1, color);
         } else {
             canvas.fill(x0, y0, x1, y1, color);

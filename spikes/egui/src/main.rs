@@ -36,13 +36,18 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Disk Analyzer spike (egui)")
             .with_app_id("disk-analyzer-spike-egui")
-            .with_inner_size([1600.0, 1000.0]),
+            .with_inner_size([common::PROTOCOL_WINDOW.0, common::PROTOCOL_WINDOW.1]),
         renderer,
         ..Default::default()
     };
     if bench_args.bench {
         // Do not let the swap interval cap the frame rate while benchmarking.
         options.glow_options.vsync = false;
+        // Same present policy as iced (`vsync: false`): no vsync wait.
+        #[cfg(feature = "wgpu")]
+        {
+            options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+        }
     }
 
     eframe::run_native(

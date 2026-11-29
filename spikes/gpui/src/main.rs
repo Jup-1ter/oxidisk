@@ -2,15 +2,17 @@
 //! state lives in `common::SpikeState`.
 
 use common::{
-    BenchArgs, FrameStats, Rect, Row, Script, SortKey, SpikeState, cell_color, format_size,
-    parse_args,
+    BenchArgs, FrameTimer, PROTOCOL_LABEL_FONT_PX, PROTOCOL_PANE, PROTOCOL_ROW_H,
+    PROTOCOL_TREE_HEADER_H, PROTOCOL_TREE_W, PROTOCOL_WINDOW, Rect, Row, Script, SortKey,
+    SpikeState, cell_color, format_size, parse_args, protocol_label_text, protocol_labels,
+    protocol_state,
 };
 use gpui::{
     App, Application, BorderStyle, Bounds, ClickEvent, Context, Div, FocusHandle, Hsla, KeyBinding,
     Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point,
-    Rgba, ScrollStrategy, SharedString, Size, Stateful, TitlebarOptions, UniformListScrollHandle,
-    Window, WindowBounds, WindowOptions, actions, canvas, div, fill, point, prelude::*, px, quad,
-    rgb, size, uniform_list,
+    Rgba, ScrollStrategy, ShapedLine, SharedString, Size, Stateful, TextRun, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, fill,
+    point, prelude::*, px, quad, rgb, size, uniform_list,
 };
 use std::ops::Range;
 use std::time::Instant;
@@ -44,10 +46,10 @@ actions!(
 
 /// Tree row height. 1M rows * 16 px = 16M px, still exactly representable in
 /// f32 (2^24 = 16.7M); larger rows lose pixel precision at the end of the list.
-const ROW_H: f32 = 16.0;
+const ROW_H: f32 = PROTOCOL_ROW_H;
 const TOOLBAR_H: f32 = 52.0;
-const LEFT_W: f32 = 620.0;
-const HEADER_H: f32 = 20.0;
+const LEFT_W: f32 = PROTOCOL_TREE_W;
+const HEADER_H: f32 = PROTOCOL_TREE_HEADER_H;
 const NAME_COL: f32 = 0.0;
 const SIZE_COL_W: f32 = 90.0;
 const FILES_COL_W: f32 = 70.0;
@@ -63,12 +65,13 @@ const FG: u32 = 0xdfe3ea;
 const FG_DIM: u32 = 0x9aa3b2;
 const ACCENT: u32 = 0xffd640;
 
+/// Protocol v2 bench state. Frame start: top of `Spike::render`, before
+/// `Script::step`. Frame end: the 1x1 `frame_end` canvas, the last element
+/// painted (before `Scene::finish` and the renderer's draw).
 struct Bench {
     script: Script,
-    wall: FrameStats,
-    cpu: FrameStats,
+    timer: FrameTimer,
     args: BenchArgs,
-    last_end: Option<Instant>,
     done: bool,
 }
 
@@ -86,7 +89,9 @@ struct Spike {
     map_focused: bool,
     status: SharedString,
     bench: Option<Bench>,
-    frame_start: Instant,
+    /// Header labels shaped once per layout run: (position in pane, line).
+    labels: Vec<(Point<Pixels>, ShapedLine)>,
+    labels_run: u64,
     process_start: Instant,
     first_frame_logged: bool,
 }
@@ -138,13 +143,12 @@ impl Spike {
             status: SharedString::default(),
             bench: bench.map(|args| Bench {
                 script: Script::new(args.frames),
-                wall: FrameStats::new(),
-                cpu: FrameStats::new(),
+                timer: FrameTimer::new(),
                 args,
-                last_end: None,
                 done: false,
             }),
-            frame_start: Instant::now(),
+            labels: Vec::new(),
+            labels_run: 0,
             process_start,
             first_frame_logged: false,
         }
@@ -309,62 +313,64 @@ impl Spike {
         self.map_origin = bounds.origin;
         self.map_size = bounds.size;
         self.map_focused = self.map_focus.is_focused(window);
-        self.s.layout(Rect::new(
-            0.0,
-            0.0,
-            f32::from(bounds.size.width),
-            f32::from(bounds.size.height),
-        ));
+        self.s.layout(PROTOCOL_PANE);
+        if self.labels_run != self.s.layout_runs || self.labels.is_empty() {
+            self.labels_run = self.s.layout_runs;
+            self.labels = self.shape_labels(window);
+        }
     }
 
-    /// Called after the last element of a frame was painted.
+    /// Shapes the header labels (shared selection rule) once per layout.
+    fn shape_labels(&self, window: &Window) -> Vec<(Point<Pixels>, ShapedLine)> {
+        let Some(layout) = self.s.cached_layout() else {
+            return Vec::new();
+        };
+        let style = window.text_style();
+        let font = style.font();
+        let color: Hsla = rgb(0xe1e6f0).into();
+        protocol_labels(layout)
+            .into_iter()
+            .filter_map(|i| {
+                let cell = &layout.cells[i];
+                let text = protocol_label_text(&self.s, cell.node?, cell.rect.w);
+                if text.is_empty() {
+                    return None;
+                }
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window.text_system().shape_line(
+                    SharedString::from(text),
+                    px(PROTOCOL_LABEL_FONT_PX),
+                    &[run],
+                    None,
+                );
+                Some((point(px(cell.rect.x + 2.0), px(cell.rect.y)), line))
+            })
+            .collect()
+    }
+
+    /// Called after the last element of a frame was painted: the hook where
+    /// the frame is handed to the renderer.
     fn frame_end(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        if !self.first_frame_logged {
-            self.first_frame_logged = true;
-            eprintln!(
-                "first frame painted {:.0} ms after process start; {} cells, {} rows, pane {:?}",
-                (now - self.process_start).as_secs_f64() * 1e3,
-                self.s.cached_layout().map_or(0, |l| l.cells.len()),
-                self.s.rows.len(),
-                self.map_size
-            );
-        }
+        self.log_first_frame();
         let Some(b) = self.bench.as_mut() else { return };
-        let cpu = now - self.frame_start;
-        if std::env::var_os("SPIKE_TRACE").is_some() {
-            eprintln!(
-                "frame {} cpu {:.2} ms interval {:.2} ms",
-                b.cpu.frames(),
-                cpu.as_secs_f64() * 1e3,
-                b.last_end.map_or(0.0, |p| (now - p).as_secs_f64() * 1e3)
-            );
-        }
-        b.cpu.record(cpu);
-        // Intervals of the first two frames include window start-up and the
-        // harness remap that starts the X11 refresh loop; they are not recorded.
-        if b.cpu.frames() >= 3 {
-            b.wall.record(b.last_end.map_or(cpu, |p| now - p));
-        }
-        b.last_end = Some(now);
+        b.timer.end();
         if !b.done {
             return;
         }
-        b.wall.observe(&self.s);
-        b.cpu.observe(&self.s);
-        let wall_json = b.wall.to_json("gpui (wall-clock frame interval)");
-        let cpu_json = b
-            .cpu
-            .to_json("gpui (CPU time: render start to end of paint)");
-        print!("{wall_json}{cpu_json}");
-        if let Some(out) = &b.args.out {
-            let cpu_path = out.with_extension("cpu.json");
-            if let Err(e) = std::fs::write(out, &wall_json) {
-                eprintln!("cannot write {}: {e}", out.display());
-            }
-            if let Err(e) = std::fs::write(&cpu_path, &cpu_json) {
-                eprintln!("cannot write {}: {e}", cpu_path.display());
-            }
+        b.timer.observe(&self.s);
+        let json = b.timer.to_json("gpui 0.2.2");
+        print!("{json}");
+        if let Some(out) = &b.args.out
+            && let Err(e) = std::fs::write(out, &json)
+        {
+            eprintln!("cannot write {}: {e}", out.display());
         }
         eprintln!(
             "layout runs: {}, last layout {:.2} ms",
@@ -372,6 +378,24 @@ impl Spike {
             self.s.last_layout_time.as_secs_f64() * 1e3
         );
         cx.quit();
+    }
+
+    /// Logged once, from the first frame: pane size, cell and row counts.
+    fn log_first_frame(&mut self) {
+        if self.first_frame_logged {
+            return;
+        }
+        self.first_frame_logged = true;
+        eprintln!(
+            "protocol check: treemap pane {}x{} (expected {}x{}), root cells {}, rows {}; first frame {:.0} ms after process start",
+            f32::from(self.map_size.width),
+            f32::from(self.map_size.height),
+            PROTOCOL_PANE.w,
+            PROTOCOL_PANE.h,
+            self.s.cached_layout().map_or(0, |l| l.cells.len()),
+            self.s.rows.len(),
+            self.process_start.elapsed().as_secs_f64() * 1e3,
+        );
     }
 
     // ---- rendering -----------------------------------------------------
@@ -620,7 +644,7 @@ impl Spike {
             .key_context("Tree")
             .track_focus(&self.tree_focus)
             .w(px(LEFT_W))
-            .h_full()
+            .h(px(PROTOCOL_PANE.h))
             .flex_none()
             .flex()
             .flex_col()
@@ -650,7 +674,7 @@ impl Spike {
                 this_prepaint.update(cx, |t, _| t.prepare_map(bounds, window));
             },
             move |bounds, (), window, cx| {
-                paint_map(this_paint.read(cx), bounds, window);
+                this_paint.update(cx, |t, cx| paint_map(t, bounds, window, cx));
             },
         )
         .size_full();
@@ -658,9 +682,9 @@ impl Spike {
             .id("map-pane")
             .key_context("Treemap")
             .track_focus(&self.map_focus)
-            .flex_1()
-            .h_full()
-            .min_w_0()
+            .w(px(PROTOCOL_PANE.w))
+            .h(px(PROTOCOL_PANE.h))
+            .flex_none()
             .bg(rgb(BG))
             .on_mouse_down(
                 MouseButton::Left,
@@ -722,17 +746,33 @@ impl Spike {
     }
 }
 
-/// Paints the treemap: one quad per cell, then hover and selection overlays.
-fn paint_map(t: &Spike, bounds: Bounds<Pixels>, window: &mut Window) {
+/// Paints the treemap: all cells in one layer (one z-order for the whole
+/// batch instead of a bounds-tree insert per quad), header labels, then
+/// hover and selection overlays.
+fn paint_map(t: &Spike, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let Some(layout) = t.s.cached_layout() else {
         return;
     };
     let o = bounds.origin;
     let cell_bounds =
         |r: &Rect| Bounds::new(point(o.x + px(r.x), o.y + px(r.y)), size(px(r.w), px(r.h)));
-    for cell in &layout.cells {
-        let c = cell_color(&t.s.tree, cell, false, false);
-        window.paint_quad(fill(cell_bounds(&cell.rect), rgba8(c)));
+    window.paint_layer(bounds, |window| {
+        for cell in &layout.cells {
+            let c = cell_color(&t.s.tree, cell, false, false);
+            let mut r = cell.rect;
+            // Same border rule as the other prototypes: leaves are inset by
+            // 0.5 px per side so the darker parent shows as a 1 px line.
+            if !cell.is_dir && r.w > 3.0 && r.h > 3.0 {
+                r = Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
+            }
+            window.paint_quad(fill(cell_bounds(&r), rgba8(c)));
+        }
+    });
+    let line_height = px(PROTOCOL_LABEL_FONT_PX + 2.0);
+    for (pos, line) in &t.labels {
+        if let Err(e) = line.paint(o + *pos, line_height, window, cx) {
+            log::warn!("label paint failed: {e}");
+        }
     }
     if let Some(i) = t.s.hovered.and_then(|h| layout.index_of(h)) {
         let white = Rgba {
@@ -769,21 +809,10 @@ fn paint_map(t: &Spike, bounds: Bounds<Pixels>, window: &mut Window) {
 
 impl Render for Spike {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frame_start = Instant::now();
         if let Some(b) = self.bench.as_mut() {
-            let (w, h) = if self.map_size.width > px(0.0) {
-                (
-                    f32::from(self.map_size.width),
-                    f32::from(self.map_size.height),
-                )
-            } else {
-                let vp = window.viewport_size();
-                (
-                    f32::from(vp.width) - LEFT_W,
-                    f32::from(vp.height) - TOOLBAR_H,
-                )
-            };
-            let step = b.script.step(&mut self.s, Rect::new(0.0, 0.0, w, h));
+            // Frame start: before `Script::step`.
+            b.timer.begin();
+            let step = b.script.step(&mut self.s, PROTOCOL_PANE);
             b.done = step.done;
             self.scroll
                 .scroll_to_item_strict(step.scroll_to_row, ScrollStrategy::Top);
@@ -867,7 +896,7 @@ fn main() {
         }
     }
     let args = parse_args(std::env::args().skip(1));
-    let state = SpikeState::new(args.nodes, 42);
+    let state = protocol_state(args.nodes);
     eprintln!(
         "state generated: {} nodes in {:.0} ms",
         state.tree.len(),
@@ -904,14 +933,8 @@ fn main() {
             name: "Disk Analyzer".into(),
             items: vec![MenuItem::action("Quit", Quit)],
         }]);
-        // SPIKE_WINDOW=WxH overrides the default 1600x1000 (used for a larger treemap pane).
-        let (win_w, win_h) = std::env::var("SPIKE_WINDOW")
-            .ok()
-            .and_then(|v| {
-                let (w, h) = v.split_once('x')?;
-                Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
-            })
-            .unwrap_or((1600.0, 1000.0));
+        // Fixed protocol window (1600x1000 logical px).
+        let (win_w, win_h) = PROTOCOL_WINDOW;
         let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
         cx.open_window(
             WindowOptions {

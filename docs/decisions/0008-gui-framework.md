@@ -9,7 +9,18 @@
 
 The spike (architecture §10) built the same scenario with four frameworks on shared synthetic data (`spikes/common`: 1M-node tree, ~55 000 treemap cells, 1M-row virtual tree). Reports: `spikes/{egui,iced,slint,gpui}/REPORT.md`.
 
-All measurements come from the agent sandbox: Xvfb with Mesa software rendering on a machine shared by several agents. Absolute frame times say nothing about real hardware; wall-time methods also differ between prototypes (GPUI is paced by a refresh timer, Slint excludes buffer swap). The CPU-side numbers and the qualitative findings are the useful part.
+Round 1 let each prototype choose its pane size, LOD, seed and timing method, so its numbers were not comparable. Round 2 (`spikes/PARITY.md`) audited all four, fixed the differences, and re-measured under protocol v2 (`spikes/README.md`): the same tree and LOD (53 722 cells in a fixed 1000×900 pane), the same 250 header labels, one `FrameTimer`, and 3 interleaved runs per framework.
+
+All measurements come from the agent sandbox: Xvfb with Mesa software rendering, host load 4–6 on 16 cores. Absolute frame times say nothing about real hardware. `work_ms` ends at a different pipeline point in each framework, so only `interval_ms` (frame start to frame start) is comparable across frameworks, and it is dominated by software rasterization.
+
+Round 2 results (ms, median of 3 runs; run-to-run p50 spread < 3%):
+
+| | work p50 / p95 | interval p50 / p95 | Caveat |
+|---|---|---|---|
+| egui | 2.55 / 3.70 | 35.9 / 56.6 | 54k triangles per frame, no vsync |
+| iced | 1.17 / 1.72 | 42.3 / 50.2 | hook before `present`; two redraws per frame after the scripted scroll |
+| Slint | 13.37 / 15.93 | 16.0 / 18.8 | one textured quad per frame (CPU raster on layout change); interval quantized at 16 ms |
+| GPUI | 8.05 / 11.74 | 96.0 / 96.0 | interval quantized at 16 ms multiples; needs `paint_layer` (without it: work 78 ms) |
 
 ## Options
 
@@ -17,7 +28,7 @@ All measurements come from the agent sandbox: Xvfb with Mesa software rendering 
 |---|---|---|---|---|
 | Builds on Linux from crates.io | yes | yes | yes | **no** (needs local xattr patch) |
 | `aarch64-apple-darwin` cross check | pass | pass | pass | fail (`ring` build script; Metal never reached) |
-| Treemap, ~55k cells | one cached mesh; ~7 ms CPU/frame | canvas with cache; wgpu p50 23 ms wall | CPU raster into image (~4–5 ms per relayout); hover cheap | one quad per cell, rebuilt each frame; ~77 ms CPU/frame |
+| Treemap, 53 722 cells (round 2) | cached mesh + galleys; interval p50 36 ms | `canvas::Cache`; interval p50 42 ms | CPU raster into one image; interval p50 16 ms (paced) | one quad per cell in one `paint_layer`; interval p50 96 ms |
 | 1M-row virtual tree | built in (`TableBuilder::rows`) | hand-made (scrollable + spacers) | built in (`ListView` + `Model`) | built in (`uniform_list`) |
 | Keyboard focus between panes | manual (default focus nav disabled) | 250-line custom focus widget | partial (Tab goes through toolbar) | built in (actions, focus handles) |
 | Native macOS menu | no (needs e.g. `muda`) | no | yes (`MenuBar`) | yes (`set_menus`) |
@@ -31,13 +42,13 @@ All measurements come from the agent sandbox: Xvfb with Mesa software rendering 
 **egui/eframe**, with the reasons:
 
 1. It is the only candidate with no blocker: it builds cleanly, passes the macOS cross check, and its license situation needs only a font exception.
-2. Lowest CPU cost for the treemap that was measured (cached mesh, ~7 ms CPU per frame for 55k cells in a release build on a shared machine), and a built-in virtual table.
+2. Under equal conditions (round 2) it has the fastest per-frame path among the frameworks that draw every cell each frame (interval p50 36 ms vs 42 ms iced and 96 ms GPUI under software rendering), with a cached mesh, cached label galleys and a built-in virtual table. Slint's 16 ms comes from drawing one pre-rasterized image, a technique egui can also use if needed.
 3. AccessKit is present, which keeps UX-001 and later accessibility work possible; iced and GPUI have none.
 4. Immediate mode fits the headless `disk-app` design (GUI-002): the GUI reads state and sends commands each frame, with no retained widget tree to sync.
 
 Known costs, accepted: native macOS menu needs a small extra crate (`muda` or equivalent, to evaluate in M4); keyboard focus between custom panes is implemented in `disk-gui`; custom-painted widgets need explicit AccessKit nodes; egui API churn is absorbed by keeping `disk-gui` thin.
 
-Runner-up: **Slint**, if the developer accepts its royalty-free license (amending ADR-0001 and `deny.toml`). It had the best native integration (menu, list accessibility). Rejected for now: **GPUI** (does not build from crates.io, highest CPU cost, no accessibility), **iced** (no accessibility, no virtual list, custom focus handling).
+Runner-up: **Slint**, if the developer accepts its royalty-free license (amending ADR-0001 and `deny.toml`). It had the best native integration (menu, list accessibility). Rejected for now: **GPUI** (does not build from crates.io, slowest interval in round 2 even with `paint_layer`, no accessibility), **iced** (no accessibility, no virtual list, custom focus handling).
 
 ## Consequences
 
@@ -47,7 +58,7 @@ Runner-up: **Slint**, if the developer accepts its royalty-free license (amendin
 
 ## Verification
 
-Done (sandbox): all four prototypes built and ran under Xvfb; screenshots in `spikes/*/shots/`; benchmarks in `spikes/*/bench*.json`.
+Done (sandbox): all four prototypes built and ran under Xvfb; screenshots in `spikes/*/shots/`; round-1 benchmarks in `spikes/*/bench*.json`; round-2 parity audit and protocol-v2 runs in `spikes/PARITY.md` and `spikes/*/protocol-run*.{json,load,log}`.
 
 Required before acceptance (developer):
 1. Linux desktop (Wayland/Hyprland): run egui and Slint prototypes (commands in their reports), judge feel, text quality, input latency; run `--bench` on both and record the JSON.

@@ -73,3 +73,5 @@ cd spikes/iced && cargo run --release
 # bench: cargo run --release -- --bench --frames 600 --out bench.json
 ```
 Shortcuts: Tab switches pane; Ctrl/Cmd+O choose directory; Ctrl/Cmd+E expand all; Ctrl/Cmd+Shift+E collapse all; Ctrl/Cmd+Q quit.
+
+> Round 2: the measurements above are round 1 and are not comparable across frameworks. Protocol-v2 numbers and the parity audit are in `spikes/PARITY.md`.

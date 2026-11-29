@@ -1,0 +1,14 @@
+{
+  "framework": "egui Wgpu",
+  "protocol": "v2",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames_run": 600,
+  "warmup_dropped": 10,
+  "frames_recorded": 590,
+  "pane": [1000, 900],
+  "cell_count": 53722,
+  "row_count": 1000000,
+  "work_ms": {"mean": 2.700, "p50": 2.587, "p95": 3.743, "p99": 8.500, "max": 17.202},
+  "interval_ms": {"mean": 38.752, "p50": 35.905, "p95": 56.565, "p99": 60.772, "max": 62.512}
+}

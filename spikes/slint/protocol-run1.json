@@ -1,0 +1,14 @@
+{
+  "framework": "slint 1.19.1 [femtovg/OpenGL]",
+  "protocol": "v2",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames_run": 600,
+  "warmup_dropped": 10,
+  "frames_recorded": 590,
+  "pane": [1000, 900],
+  "cell_count": 53722,
+  "row_count": 1000000,
+  "work_ms": {"mean": 13.414, "p50": 13.369, "p95": 16.043, "p99": 18.159, "max": 37.742},
+  "interval_ms": {"mean": 16.080, "p50": 15.990, "p95": 19.289, "p99": 22.057, "max": 40.939}
+}

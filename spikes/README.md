@@ -22,6 +22,23 @@ Window ~1600×1000, two panes plus a toolbar:
 6. **macOS conventions**: application menu with Quit (Cmd+Q); shortcuts use Cmd on macOS and Ctrl on Linux.
 7. **Bench mode** `--bench [--frames N] [--out file.json]`: drives `common::bench::Script` once per frame (hover sweep, periodic zoom in/out, tree scrolling, one expand-all), forces continuous redraw, records per-frame time, prints `common::bench::FrameStats` JSON and exits.
 
+## Fair-comparison protocol (v2)
+
+The first round let each prototype pick its own pane size, LOD and timing method, so the numbers are not comparable. Round 2 fixes them:
+
+- **Fixed treemap pane:** exactly 1000×900 logical px at scale factor 1, whatever the window size. The window is 1600×1000; the tree pane gets the rest. Nothing adapts LOD or window size at runtime.
+- **Fixed LOD:** `Lod { max_depth: 16, min_cell_px: 1.0, padding_px: 1.0, header_px: 9.0 }` from a single constant in `common::bench` (`PROTOCOL_LOD`, `PROTOCOL_PANE`). Every prototype must report the identical root cell count.
+- **One timing method, two numbers per frame:**
+  - `work_ms`: CPU time on the UI thread from the start of the frame callback (before `Script::step`) to the point where the frame is handed to the renderer (submit/present call, or the framework's end-of-frame hook). Measured with `Instant` in the prototype code; the exact hook used is named in the report.
+  - `interval_ms`: wall time between consecutive frame starts.
+  Both go through `common::bench::FrameStats` so percentiles are computed the same way. Drop the first 10 frames as warm-up.
+- **Renderer:** the framework's default GPU path on Mesa software Vulkan/GL under Xvfb, 1600×1000×24. If a framework needs a renderer override to start, the report says so.
+- **Runs:** one prototype at a time, never concurrently with builds or other benchmarks. 3 runs of 600 frames each; report each run and the median of the run p50/p95.
+  - **Load gate:** start a run when the 1-minute load average (`/proc/loadavg`) is below 6; wait at most 5 minutes, then run anyway. (The 16-core machine carries a background load of about 4 from the host outside the sandbox, so the earlier gate of 2 never opened.)
+  - **Interleaving:** run the frameworks interleaved, not 3 runs of one framework back to back, so host load drift hits every framework equally. Round 1: egui, iced, slint, gpui. Round 2: iced, slint, gpui, egui. Round 3: slint, gpui, egui, iced. `spikes/bench-protocol.sh all` implements this.
+  - **Load record:** record the 1-minute load at the start and at the end of every run, in the results and in `PARITY.md`.
+- **Same work per frame:** the treemap draws every cell of the cached layout with fill, a 1 px border where the framework supports it cheaply (otherwise none, for all), and directory header labels for at most 250 directories. Hover/selection overlays and the tooltip as in the scenario. The tree view shows only visible rows. Any deviation is listed.
+
 ## REPORT.md template
 
 ```markdown

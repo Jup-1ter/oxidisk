@@ -66,3 +66,5 @@ nix develop .#spike -c bash -c 'cd spikes/gpui && cargo build --release && ./ben
 # Mac (unverified; needs Xcode with the Metal toolchain)
 cd spikes/gpui && cargo run --release
 ```
+
+> Round 2: the measurements above are round 1 and are not comparable across frameworks. Protocol-v2 numbers and the parity audit are in `spikes/PARITY.md`.

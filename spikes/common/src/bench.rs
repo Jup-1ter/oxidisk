@@ -1,10 +1,79 @@
 //! Scripted benchmark and CLI parsing shared by all prototypes.
 
-use crate::layout::Rect;
+use crate::layout::{Layout, Lod, Rect};
 use crate::state::SpikeState;
 use crate::tree::{Kind, NodeId};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Fair-comparison protocol v2 (see `spikes/README.md`): fixed treemap pane,
+/// 1000x900 logical px at scale factor 1, whatever the window size.
+pub const PROTOCOL_PANE: Rect = Rect::new(0.0, 0.0, 1000.0, 900.0);
+/// Fixed window size of the protocol (logical px).
+pub const PROTOCOL_WINDOW: (f32, f32) = (1600.0, 1000.0);
+/// Fixed width of the tree pane (the window minus the treemap pane).
+pub const PROTOCOL_TREE_W: f32 = 600.0;
+/// Fixed level of detail of the protocol; nothing adapts it at run time.
+pub const PROTOCOL_LOD: Lod = Lod {
+    max_depth: 16,
+    min_cell_px: 1.0,
+    padding_px: 1.0,
+    header_px: 9.0,
+};
+/// Seed of the synthetic tree, so every prototype lays out the same cells.
+pub const PROTOCOL_SEED: u64 = 42;
+/// Frames dropped from the start of a run (both metrics).
+pub const PROTOCOL_WARMUP_FRAMES: usize = 10;
+/// Upper bound of directory header labels drawn per frame.
+pub const PROTOCOL_MAX_LABELS: usize = 250;
+/// Narrowest directory cell that gets a header label (logical px).
+pub const PROTOCOL_LABEL_MIN_W: f32 = 48.0;
+/// Font size of header labels (logical px).
+pub const PROTOCOL_LABEL_FONT_PX: f32 = 8.0;
+/// Tree-view row height (logical px). 1M rows x 16 px stays below 2^24.
+pub const PROTOCOL_ROW_H: f32 = 16.0;
+/// Tree-view header height (logical px).
+pub const PROTOCOL_TREE_HEADER_H: f32 = 20.0;
+
+/// Creates the state every prototype benchmarks: the seeded tree of
+/// `node_count` nodes with [`PROTOCOL_LOD`].
+pub fn protocol_state(node_count: usize) -> SpikeState {
+    let mut s = SpikeState::new(node_count, PROTOCOL_SEED);
+    s.lod = PROTOCOL_LOD;
+    s
+}
+
+/// Indices into `layout.cells` of the directory cells that get a header
+/// label: directories with a header strip at least [`PROTOCOL_LABEL_MIN_W`]
+/// wide, in layout order, at most [`PROTOCOL_MAX_LABELS`].
+pub fn protocol_labels(layout: &Layout) -> Vec<usize> {
+    layout
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.is_dir && c.node.is_some() && c.header_h > 0.0 && c.rect.w >= PROTOCOL_LABEL_MIN_W
+        })
+        .map(|(i, _)| i)
+        .take(PROTOCOL_MAX_LABELS)
+        .collect()
+}
+
+/// Number of characters of a label that fit into a cell `w` px wide at
+/// [`PROTOCOL_LABEL_FONT_PX`] (about 4.6 px per character, 4 px margin).
+pub fn protocol_label_chars(w: f32) -> usize {
+    ((w - 4.0).max(0.0) / 4.6) as usize
+}
+
+/// Label text of the directory `node`, truncated to fit `w` px.
+pub fn protocol_label_text(state: &SpikeState, node: NodeId, w: f32) -> String {
+    state
+        .tree
+        .name(node)
+        .chars()
+        .take(protocol_label_chars(w))
+        .collect()
+}
 
 /// What the frontend must do for the current frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,6 +212,19 @@ impl FrameStats {
         }
     }
 
+    /// Statistics as a one-line JSON object (mean, p50, p95, p99, max in ms).
+    pub fn summary_json(&self) -> String {
+        let max = self.frame_ms.iter().copied().fold(0.0, f64::max);
+        format!(
+            "{{\"mean\": {:.3}, \"p50\": {:.3}, \"p95\": {:.3}, \"p99\": {:.3}, \"max\": {:.3}}}",
+            self.mean(),
+            self.percentile(50.0),
+            self.percentile(95.0),
+            self.percentile(99.0),
+            max,
+        )
+    }
+
     /// Serialises the statistics as a JSON object.
     pub fn to_json(&self, framework: &str) -> String {
         let max = self.frame_ms.iter().copied().fold(0.0, f64::max);
@@ -159,6 +241,111 @@ impl FrameStats {
             max,
             self.cell_count,
             self.row_count,
+        )
+    }
+}
+
+/// Per-frame timing of protocol v2: `work_ms` and `interval_ms` for the same
+/// frames, both collected in a [`FrameStats`], first
+/// [`PROTOCOL_WARMUP_FRAMES`] frames dropped.
+///
+/// Call [`FrameTimer::begin`] at the start of the frame callback (before
+/// [`Script::step`]) and [`FrameTimer::end`] at the point where the frame is
+/// handed to the renderer. `interval_ms` of frame `n` is the wall time between
+/// the starts of frames `n - 1` and `n`; `work_ms` is `end - begin` of the
+/// same frame. The recorded frame indices therefore match.
+#[derive(Clone, Debug, Default)]
+pub struct FrameTimer {
+    work: FrameStats,
+    interval: FrameStats,
+    begun: usize,
+    open: Option<(usize, Instant)>,
+    prev_start: Option<Instant>,
+}
+
+impl FrameTimer {
+    /// Creates an empty timer.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks the start of a frame now. Returns the instant.
+    pub fn begin(&mut self) -> Instant {
+        let now = Instant::now();
+        self.begin_at(now);
+        now
+    }
+
+    /// Marks the start of a frame at `now`.
+    pub fn begin_at(&mut self, now: Instant) {
+        let index = self.begun;
+        self.begun += 1;
+        if index >= PROTOCOL_WARMUP_FRAMES
+            && let Some(prev) = self.prev_start
+        {
+            self.interval.record(now.saturating_duration_since(prev));
+        }
+        self.prev_start = Some(now);
+        self.open = Some((index, now));
+    }
+
+    /// Marks the hand-over to the renderer of the open frame now.
+    pub fn end(&mut self) {
+        self.end_at(Instant::now());
+    }
+
+    /// Marks the hand-over to the renderer of the open frame at `t` and
+    /// closes the frame. Ignored if no frame is open.
+    pub fn end_at(&mut self, t: Instant) {
+        if let Some((index, start)) = self.open.take()
+            && index >= PROTOCOL_WARMUP_FRAMES
+        {
+            self.work.record(t.saturating_duration_since(start));
+        }
+    }
+
+    /// True while a frame has begun and not ended.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Frames begun so far, including the dropped warm-up frames.
+    pub fn begun(&self) -> usize {
+        self.begun
+    }
+
+    /// Recorded `work_ms` samples.
+    pub fn work(&self) -> &FrameStats {
+        &self.work
+    }
+
+    /// Recorded `interval_ms` samples.
+    pub fn interval(&self) -> &FrameStats {
+        &self.interval
+    }
+
+    /// Captures cell and row counts from the state.
+    pub fn observe(&mut self, state: &SpikeState) {
+        self.work.observe(state);
+        self.interval.observe(state);
+    }
+
+    /// One JSON object with both metrics. Call [`FrameTimer::observe`] first.
+    pub fn to_json(&self, framework: &str) -> String {
+        format!(
+            "{{\n  \"framework\": \"{}\",\n  \"protocol\": \"v2\",\n  \"os\": \"{}\",\n  \"arch\": \"{}\",\n  \"frames_run\": {},\n  \"warmup_dropped\": {},\n  \"frames_recorded\": {},\n  \"pane\": [{}, {}],\n  \"cell_count\": {},\n  \"row_count\": {},\n  \"work_ms\": {},\n  \"interval_ms\": {}\n}}\n",
+            escape_json(framework),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.begun,
+            PROTOCOL_WARMUP_FRAMES.min(self.begun),
+            self.work.frames(),
+            PROTOCOL_PANE.w,
+            PROTOCOL_PANE.h,
+            self.work.cell_count,
+            self.work.row_count,
+            self.work.summary_json(),
+            self.interval.summary_json(),
         )
     }
 }
@@ -284,6 +471,69 @@ mod tests {
         assert!(j.contains("we\\\"ird"));
         assert!(j.contains("\"max_ms\": 100.000"));
         assert_eq!(FrameStats::new().percentile(50.0), 0.0);
+    }
+
+    #[test]
+    fn protocol_constants_and_labels() {
+        assert_eq!((PROTOCOL_PANE.w, PROTOCOL_PANE.h), (1000.0, 900.0));
+        assert_eq!(PROTOCOL_LOD.max_depth, 16);
+        assert_eq!(PROTOCOL_LOD.min_cell_px, 1.0);
+        assert_eq!(PROTOCOL_LOD.padding_px, 1.0);
+        assert_eq!(PROTOCOL_LOD.header_px, 9.0);
+        let mut s = protocol_state(60_000);
+        assert_eq!(s.lod, PROTOCOL_LOD);
+        let l = s.layout(PROTOCOL_PANE).clone();
+        let labels = protocol_labels(&l);
+        assert!(labels.len() <= PROTOCOL_MAX_LABELS);
+        assert!(!labels.is_empty());
+        assert!(labels.windows(2).all(|w| w[0] < w[1]));
+        for &i in &labels {
+            let c = &l.cells[i];
+            assert!(c.is_dir && c.rect.w >= PROTOCOL_LABEL_MIN_W && c.header_h > 0.0);
+            let text = protocol_label_text(&s, c.node.unwrap(), c.rect.w);
+            assert!(text.chars().count() <= protocol_label_chars(c.rect.w));
+        }
+        assert_eq!(protocol_label_chars(2.0), 0);
+        assert_eq!(protocol_label_chars(50.0), 10);
+    }
+
+    #[test]
+    fn frame_timer_drops_warmup_and_pairs_metrics() {
+        let t0 = Instant::now();
+        let mut t = FrameTimer::new();
+        let total = PROTOCOL_WARMUP_FRAMES + 20;
+        for i in 0..total {
+            // Frame i starts at i * 10 ms and hands over 3 ms later.
+            let start = t0 + Duration::from_millis(10 * i as u64);
+            t.begin_at(start);
+            assert!(t.is_open());
+            t.end_at(start + Duration::from_millis(3));
+            assert!(!t.is_open());
+        }
+        assert_eq!(t.begun(), total);
+        assert_eq!(t.work().frames(), 20);
+        assert_eq!(t.interval().frames(), 20);
+        assert!((t.work().percentile(50.0) - 3.0).abs() < 1e-6);
+        assert!((t.interval().percentile(50.0) - 10.0).abs() < 1e-6);
+        // end without begin is ignored
+        t.end_at(t0);
+        assert_eq!(t.work().frames(), 20);
+        let mut s = protocol_state(2_000);
+        s.layout(PROTOCOL_PANE);
+        t.observe(&s);
+        let j = t.to_json("test");
+        for key in [
+            "\"protocol\": \"v2\"",
+            "\"warmup_dropped\": 10",
+            "\"frames_recorded\": 20",
+            "\"pane\": [1000, 900]",
+            "\"work_ms\": {\"mean\"",
+            "\"interval_ms\": {\"mean\"",
+            "\"cell_count\"",
+            "\"row_count\"",
+        ] {
+            assert!(j.contains(key), "missing {key} in {j}");
+        }
     }
 
     #[test]

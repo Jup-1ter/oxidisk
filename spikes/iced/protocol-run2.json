@@ -1,0 +1,14 @@
+{
+  "framework": "iced 0.14.0",
+  "protocol": "v2",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames_run": 600,
+  "warmup_dropped": 10,
+  "frames_recorded": 590,
+  "pane": [1000, 900],
+  "cell_count": 53722,
+  "row_count": 1000000,
+  "work_ms": {"mean": 1.285, "p50": 1.138, "p95": 1.724, "p99": 8.160, "max": 15.963},
+  "interval_ms": {"mean": 34.960, "p50": 42.175, "p95": 49.985, "p99": 51.849, "max": 67.188}
+}

@@ -8,15 +8,13 @@
 
 use crate::{App, Msg};
 use common::{Row, SortKey, format_size};
-use iced::widget::{
-    Column, button, column, container, mouse_area, row, scrollable, space, text,
-};
+use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, space, text};
 use iced::{Background, Color, Element, Length, alignment};
 
 /// Row height in logical px. 1 M rows * 16 px = 16 M px, the largest content
 /// height that is still exact in f32 (2^24 = 16 777 216).
-pub const ROW_H: f32 = 16.0;
-pub const HEADER_H: f32 = 24.0;
+pub const ROW_H: f32 = common::PROTOCOL_ROW_H;
+pub const HEADER_H: f32 = common::PROTOCOL_TREE_HEADER_H;
 const OVERSCAN: usize = 3;
 const INDENT: f32 = 14.0;
 const SIZE_W: f32 = 90.0;

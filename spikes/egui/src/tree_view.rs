@@ -11,7 +11,7 @@ pub const TREE_FOCUS_ID: &str = "tree-pane-focus";
 
 /// Row height in points. With zero vertical item spacing, 1M rows are 16M
 /// points, just below the 2^24 limit where `f32` loses whole-point precision.
-const ROW_H: f32 = 16.0;
+const ROW_H: f32 = common::PROTOCOL_ROW_H;
 const INDENT: f32 = 14.0;
 
 /// What the user did in the tree view this frame.
@@ -47,7 +47,8 @@ pub fn show(ui: &mut Ui, state: &SpikeState, scroll_to: Option<ScrollTo>) -> Vec
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::remainder().at_least(160.0).clip(true))
         .column(Column::initial(90.0).at_least(60.0))
-        .column(Column::initial(70.0).at_least(50.0));
+        .column(Column::initial(70.0).at_least(50.0))
+        .max_scroll_height(common::PROTOCOL_PANE.h - common::PROTOCOL_TREE_HEADER_H);
     if let Some((row, align)) = scroll_to {
         table = table.scroll_to_row(row, align);
     }
@@ -56,9 +57,13 @@ pub fn show(ui: &mut Ui, state: &SpikeState, scroll_to: Option<ScrollTo>) -> Vec
     let tree = &state.tree;
     let rows = state.rows.rows();
     table
-        .header(20.0, |mut header| {
+        .header(common::PROTOCOL_TREE_HEADER_H, |mut header| {
             header.col(|ui| {
-                let arrow = if sort == SortKey::NameAsc { " (A-Z)" } else { "" };
+                let arrow = if sort == SortKey::NameAsc {
+                    " (A-Z)"
+                } else {
+                    ""
+                };
                 if ui
                     .add(Button::new(format!("Name{arrow}")).frame(false))
                     .clicked()
@@ -67,7 +72,11 @@ pub fn show(ui: &mut Ui, state: &SpikeState, scroll_to: Option<ScrollTo>) -> Vec
                 }
             });
             header.col(|ui| {
-                let arrow = if sort == SortKey::SizeDesc { " (desc)" } else { "" };
+                let arrow = if sort == SortKey::SizeDesc {
+                    " (desc)"
+                } else {
+                    ""
+                };
                 if ui
                     .add(Button::new(format!("Size{arrow}")).frame(false))
                     .clicked()
@@ -118,7 +127,8 @@ pub fn show(ui: &mut Ui, state: &SpikeState, scroll_to: Option<ScrollTo>) -> Vec
                     ui.add(Label::new(tree.files(r.id).to_string()).selectable(false));
                 });
                 let resp = row.response();
-                if resp.clicked() && !matches!(actions.last(), Some(TreeAction::Toggle(i)) if *i == index)
+                if resp.clicked()
+                    && !matches!(actions.last(), Some(TreeAction::Toggle(i)) if *i == index)
                 {
                     actions.push(TreeAction::Select(index));
                 }

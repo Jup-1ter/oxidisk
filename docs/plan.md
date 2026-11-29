@@ -31,7 +31,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] Local check script (`scripts/check.sh`) running the required checks; CI later (no CI service chosen yet)
 - [x] `AGENTS.md`, `CLAUDE.md`, ADR template, `docs/` in place
 - [x] ADR-0001 license: `MIT OR Apache-2.0`; license files; `cargo-deny` config (`deny.toml`)
-- [~] ADR-0008 GUI framework: spike done in the sandbox for all four candidates, egui proposed; acceptance waits for developer runs on Linux desktop and Mac
+- [~] ADR-0008 GUI framework: spike done in the sandbox for all four candidates, round-2 fair re-measurement done (`spikes/PARITY.md`), egui proposed; acceptance waits for developer runs on Linux desktop and Mac
 - [x] Port traits skeleton in `disk-core::ports` (status `proposed` until each port's first implementation)
 
 **Covers:** PLAT-001/002/005/006, GUI-001/002, PKG-001/003, LIC-001/002/003.

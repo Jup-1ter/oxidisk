@@ -8,7 +8,8 @@ mod map;
 mod tree_view;
 
 use common::{
-    Direction, FrameStats, NodeId, Rect, Script, SortKey, SpikeState, format_size, parse_args,
+    Direction, FrameTimer, NodeId, PROTOCOL_PANE, PROTOCOL_TREE_HEADER_H, PROTOCOL_TREE_W,
+    PROTOCOL_WINDOW, Rect, Script, SortKey, SpikeState, format_size, parse_args, protocol_state,
 };
 use focus::FocusScope;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
@@ -18,14 +19,15 @@ use iced::{
     Background, Color, Element, Event, Length, Point, Settings, Size, Subscription, Task, Theme,
     alignment, event, window,
 };
+use std::cell::Cell;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tree_view::{ROW_H, SCROLL_ID};
 
-const WIN_W: f32 = 1600.0;
-const WIN_H: f32 = 1000.0;
+const WIN_W: f32 = PROTOCOL_WINDOW.0;
+const WIN_H: f32 = PROTOCOL_WINDOW.1;
 const TOOLBAR_H: f32 = 40.0;
-const LEFT_W: f32 = 620.0;
+const LEFT_W: f32 = PROTOCOL_TREE_W;
 const TREE_PANE: widget::Id = widget::Id::new("tree-pane");
 const MAP_PANE: widget::Id = widget::Id::new("map-pane");
 
@@ -75,8 +77,10 @@ pub enum Msg {
 
 pub struct Bench {
     script: Script,
-    stats: FrameStats,
-    last: Option<Instant>,
+    /// Protocol v2 timer. Start: top of the `Msg::Frame` handler. End: `draw`
+    /// of the overlay canvas (`App::draw_end`), consumed by the next start.
+    timer: FrameTimer,
+    frame_start: Option<Instant>,
     finishing: bool,
     out: Option<PathBuf>,
 }
@@ -91,6 +95,12 @@ pub struct App {
     pub sel_cell: Option<usize>,
     pub hover_cell: Option<usize>,
     pub hover_pt: Option<Point>,
+    /// Set by the overlay canvas `draw`: the frame-end hook.
+    pub draw_end: Cell<Option<Instant>>,
+    /// Start of the current UI-thread segment (handler/`view`/first draw), see `bench_frame`.
+    pub seg_open: Cell<Option<Instant>>,
+    /// UI-thread time of the open frame so far, summed over segments (excludes presents).
+    pub work_acc: Cell<Duration>,
     pub bench: Option<Bench>,
     started: Instant,
     first_frame_logged: bool,
@@ -128,21 +138,24 @@ enum Reveal {
 
 impl App {
     fn boot(args: common::BenchArgs, started: Instant) -> (Self, Task<Msg>) {
-        let s = SpikeState::new(args.nodes, 1);
+        let s = protocol_state(args.nodes);
         let mut app = App {
             s,
-            map_size: Size::new(WIN_W - LEFT_W, WIN_H - TOOLBAR_H),
+            map_size: Size::new(PROTOCOL_PANE.w, PROTOCOL_PANE.h),
             tree_offset: 0.0,
-            tree_view_h: WIN_H - TOOLBAR_H - tree_view::HEADER_H,
+            tree_view_h: PROTOCOL_PANE.h - PROTOCOL_TREE_HEADER_H,
             cells_cache: canvas::Cache::new(),
             cache_runs: 0,
             sel_cell: None,
             hover_cell: None,
             hover_pt: None,
+            draw_end: Cell::new(None),
+            seg_open: Cell::new(None),
+            work_acc: Cell::new(Duration::ZERO),
             bench: args.bench.then(|| Bench {
                 script: Script::new(args.frames),
-                stats: FrameStats::new(),
-                last: None,
+                timer: FrameTimer::new(),
+                frame_start: None,
                 finishing: false,
                 out: args.out.clone(),
             }),
@@ -150,22 +163,16 @@ impl App {
             first_frame_logged: false,
             focus: Pane::Tree,
         };
-        // The pane is smaller than the full window; lower the merge threshold
-        // until the root layout has at least 50 000 cells (scenario item 3).
         app.relayout();
-        while app.s.cached_layout().map_or(0, |l| l.cells.len()) < 50_000
-            && app.s.lod.min_cell_px > 0.3
-        {
-            app.s.lod.min_cell_px -= 0.1;
-            app.relayout();
-        }
         eprintln!(
-            "root layout: {} cells, {:.1} ms, min_cell_px {:.1}, pane {}x{}, tree gen+rows {:.0} ms",
-            app.s.cached_layout().map_or(0, |l| l.cells.len()),
-            app.s.last_layout_time.as_secs_f64() * 1e3,
-            app.s.lod.min_cell_px,
+            "protocol check: treemap pane {}x{} (expected {}x{}), root cells {}, rows {}, layout {:.1} ms, tree gen+rows {:.0} ms",
             app.map_size.width,
             app.map_size.height,
+            PROTOCOL_PANE.w,
+            PROTOCOL_PANE.h,
+            app.s.cached_layout().map_or(0, |l| l.cells.len()),
+            app.s.rows.len(),
+            app.s.last_layout_time.as_secs_f64() * 1e3,
             started.elapsed().as_secs_f64() * 1e3,
         );
         (app, operation::focus(TREE_PANE))
@@ -188,12 +195,8 @@ impl App {
             return;
         };
         self.sel_cell = self.s.selected.and_then(|n| layout.index_of(n));
-        self.hover_cell = self
-            .hover_pt
-            .and_then(|p| layout.hit_test(p.x, p.y));
-        self.s.hovered = self
-            .hover_cell
-            .and_then(|i| layout.cells[i].node);
+        self.hover_cell = self.hover_pt.and_then(|p| layout.hit_test(p.x, p.y));
+        self.s.hovered = self.hover_cell.and_then(|i| layout.cells[i].node);
     }
 
     fn max_offset(&self) -> f32 {
@@ -341,8 +344,16 @@ impl App {
             // iced's focus_next/focus_previous do not wrap around (focus is lost
             // after the last widget), so Tab toggles between the two panes by hand.
             Key::Named(Named::Tab) => {
-                self.focus = if self.focus == Pane::Tree { Pane::Map } else { Pane::Tree };
-                operation::focus(if self.focus == Pane::Tree { TREE_PANE } else { MAP_PANE })
+                self.focus = if self.focus == Pane::Tree {
+                    Pane::Map
+                } else {
+                    Pane::Tree
+                };
+                operation::focus(if self.focus == Pane::Tree {
+                    TREE_PANE
+                } else {
+                    MAP_PANE
+                })
             }
             Key::Character("q") if mods.command() => iced::exit(),
             Key::Character("o") if mods.command() => self.update(Msg::ChooseDir),
@@ -355,7 +366,9 @@ impl App {
     fn tree_key(&mut self, nav: Nav) -> Task<Msg> {
         let n = self.s.rows.len();
         let cur = self.s.selected.and_then(|id| self.s.rows.index_of(id));
-        let page = ((self.tree_view_h / ROW_H) as usize).saturating_sub(1).max(1);
+        let page = ((self.tree_view_h / ROW_H) as usize)
+            .saturating_sub(1)
+            .max(1);
         let target = match (nav, cur) {
             (_, None) => 0,
             (Nav::Up, Some(c)) => c.saturating_sub(1),
@@ -438,28 +451,27 @@ impl App {
 
     /// One bench frame: record the time since the previous frame, advance the
     /// script, apply its scroll target.
-    fn bench_frame(&mut self, now: Instant) -> Task<Msg> {
-        if !self.first_frame_logged {
-            self.first_frame_logged = true;
-            eprintln!(
-                "startup to first frame: {:.0} ms",
-                self.started.elapsed().as_secs_f64() * 1e3
-            );
-        }
-        let bounds = self.map_bounds();
+    fn bench_frame(&mut self, _now: Instant) -> Task<Msg> {
+        // The previous frame ended when the overlay canvas was drawn.
+        let draw_end = self.draw_end.take();
         let Some(bench) = self.bench.as_mut() else {
             return Task::none();
         };
-        if let Some(last) = bench.last {
-            bench.stats.record(now - last);
+        // iced can deliver two `Msg::Frame` in one update batch (the broadcast of
+        // a redraw is queued while the previous message is still pending). Only
+        // one script step and one timed frame per drawn frame: skip the repeat.
+        if draw_end.is_none() && bench.timer.begun() > 0 {
+            return Task::none();
         }
-        bench.last = Some(now);
+        if let (Some(_), Some(start)) = (draw_end, bench.frame_start) {
+            // Work = UI-thread time (handler, view, layout, draw) of all segments
+            // of this frame; the presents in between are not counted.
+            bench.timer.end_at(start + self.work_acc.get());
+        }
         if bench.finishing {
-            let mut stats = std::mem::take(&mut bench.stats);
-            let out = bench.out.clone();
-            stats.observe(&self.s);
-            let json = stats.to_json("iced 0.14.0");
-            match out {
+            bench.timer.observe(&self.s);
+            let json = bench.timer.to_json("iced 0.14.0");
+            match bench.out.clone() {
                 Some(path) => {
                     if let Err(e) = std::fs::write(&path, &json) {
                         eprintln!("cannot write {}: {e}", path.display());
@@ -469,7 +481,19 @@ impl App {
             }
             return iced::exit();
         }
-        let step = bench.script.step(&mut self.s, bounds);
+        // Frame start: before `Script::step`.
+        let started = bench.timer.begin();
+        bench.frame_start = Some(started);
+        self.seg_open.set(Some(started));
+        self.work_acc.set(Duration::ZERO);
+        if !self.first_frame_logged {
+            self.first_frame_logged = true;
+            eprintln!(
+                "startup to first frame: {:.0} ms",
+                self.started.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        let step = bench.script.step(&mut self.s, PROTOCOL_PANE);
         bench.finishing = step.done;
         // The script moves the selection and hover without our knowledge.
         if self.s.layout_runs != self.cache_runs {
@@ -488,6 +512,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Msg> {
+        if self.seg_open.get().is_none() {
+            self.seg_open.set(Some(Instant::now()));
+        }
         let s = &self.s;
         let chosen = text(s.chosen_dir.as_deref().unwrap_or("(no directory chosen)")).size(13);
         let mut crumbs = row![].spacing(2).align_y(alignment::Vertical::Center);
@@ -517,8 +544,12 @@ impl App {
                     .padding([3, 8])
                     .on_press(Msg::ChooseDir),
                 container(chosen).width(220).clip(true),
-                button(text("Expand all").size(13)).padding([3, 8]).on_press(Msg::ExpandAll),
-                button(text("Collapse all").size(13)).padding([3, 8]).on_press(Msg::CollapseAll),
+                button(text("Expand all").size(13))
+                    .padding([3, 8])
+                    .on_press(Msg::ExpandAll),
+                button(text("Collapse all").size(13))
+                    .padding([3, 8])
+                    .on_press(Msg::CollapseAll),
                 container(crumbs).width(Length::Fill).clip(true),
                 container(text(info).size(13)).width(330).clip(true),
                 text(stats).size(12),
@@ -537,7 +568,9 @@ impl App {
 
         let tree = FocusScope::new(
             TREE_PANE,
-            container(tree_view::view(self)).width(LEFT_W).height(Length::Fill),
+            container(tree_view::view(self))
+                .width(LEFT_W)
+                .height(PROTOCOL_PANE.h),
             |k, m| nav_of(k, m).map(|n| Msg::PaneKey(Pane::Tree, n)),
         )
         .on_focus(Msg::Focused(Pane::Tree));
@@ -552,14 +585,14 @@ impl App {
                     app: self,
                     overlay: false
                 })
-                .width(Length::Fill)
-                .height(Length::Fill),
+                .width(PROTOCOL_PANE.w)
+                .height(PROTOCOL_PANE.h),
                 canvas(map::MapView {
                     app: self,
                     overlay: true
                 })
-                .width(Length::Fill)
-                .height(Length::Fill),
+                .width(PROTOCOL_PANE.w)
+                .height(PROTOCOL_PANE.h),
             ],
             |k, m| nav_of(k, m).map(|n| Msg::PaneKey(Pane::Map, n)),
         )

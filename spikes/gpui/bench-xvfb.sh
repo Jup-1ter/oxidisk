@@ -16,7 +16,7 @@ for p in ${PATH//:/ }; do
   if [ -f "$f" ]; then icd=$f; break; fi
 done
 export VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-$icd}
-size=${SPIKE_WINDOW:-1600x1000}
+size=1600x1000
 
 inner() {
   target/release/spike-gpui --bench --frames "$frames" --out "$out" "$@" &
