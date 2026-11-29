@@ -40,11 +40,12 @@ Facts below are from memory and unverified unless marked otherwise.
 
 Observed in the agent sandbox (bubblewrap, unprivileged uid 1000, not a privileged or VM test), kernel `6.18.63` (`uname -r`). Not a substitute for the fixtures above.
 
-- `statx` with `STATX_MNT_ID` returns the mask bit: yes (`LinuxDirReader::capabilities().mount_identity == true`). Cross-check by test `mount_table_agrees_with_statx_for_the_temp_directory`: the `mnt_id` of the temp directory equals the mount id of the containing entry of `/proc/self/mountinfo`, and `major:minor` of that entry equals `st_dev`.
+- `statx` with `STATX_MNT_ID` returns the mask bit: yes (`LinuxDirReader::capabilities().mount_identity == true`). Cross-check by test `mount_table_agrees_with_statx_for_the_temp_directory`: the `mnt_id` of the temp directory equals the mount id of the containing entry of `/proc/self/mountinfo`, and on non-btrfs filesystems `major:minor` of that entry equals `st_dev`.
 - `STATX_BTIME`: returned on `/` (tmpfs), `/tmp` (tmpfs) and on btrfs (`stat -c %w` shows a birth time there); not returned for `/proc`.
 - `STATX_ATTR_MOUNT_ROOT` is reported for `/proc` (used for the root entry's `mount_point` flag).
 - The sandbox mount table has 31 lines (btrfs 18, devtmpfs 6, tmpfs 4, devpts 2, proc 1), including file bind mounts (`/etc/resolv.conf`), btrfs subvolume bind mounts of one filesystem (`0:32`, `subvol=/@nix`, `/@home`) and `devtmpfs` sub-paths (`root=/null`). The parser handles every line.
 - Not observed (no privileges): a real systemd automount point, a bind mount of a Btrfs subvolume created by the test, a nested tmpfs mount. The `automount` flag and the `autofs` class are covered only by unit tests on synthetic `statx` facts and mountinfo samples.
+- On btrfs, `st_dev` of entries is the subvolume's anonymous device, not the superblock `major:minor` shown in mountinfo (`/nix/store`: mountinfo `0:32`, `st_dev` `0:35`; found by `nix flake check`, whose build sandbox `/build` is on btrfs). Consequence: `FsToken` from mountinfo must never be compared with per-entry `st_dev`; `disk-scan` compares only mountinfo tokens (`stay-on-filesystem`), and the test checks the `st_dev` equality only off btrfs. Hard-link keys (`FileId`) use `st_dev` and stay consistent within one subvolume.
 - Pseudo list: the proposed list is implemented as written. `nsfs`, `rpc_pipefs` and `selinuxfs` are not in it and none occurs in this sandbox (from memory, they exist on desktop systems; unverified). Whether to add them is an open question for acceptance.
 - Mount ids from `STATX_MNT_ID` are not unique over time (reused after unmount); `STATX_MNT_ID_UNIQUE` (kernel 6.8) is not requested because `rustix` 1.1.6 exposes only `STATX_MNT_ID`. Tokens are compared only within one scan.
 

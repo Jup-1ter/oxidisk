@@ -69,13 +69,19 @@ fn mount_table_agrees_with_statx_for_the_temp_directory() {
                 .unwrap()
         })
         .expect("some mount contains the temp directory");
-    let st_dev = std::fs::metadata(&root).unwrap().dev();
-    assert_eq!(
-        holder.filesystem,
-        FsToken::new(st_dev),
-        "major:minor in mountinfo must equal st_dev ({:?})",
-        holder.mount_point
-    );
+    // On btrfs, st_dev is the subvolume's anonymous device while mountinfo
+    // shows the superblock's major:minor, so the two differ by design
+    // (observed: /nix/store 0:32 in mountinfo, st_dev 0:35). The scanner only
+    // compares mountinfo tokens with each other, so this is not a defect.
+    if holder.fs_type != "btrfs" {
+        let st_dev = std::fs::metadata(&root).unwrap().dev();
+        assert_eq!(
+            holder.filesystem,
+            FsToken::new(st_dev),
+            "major:minor in mountinfo must equal st_dev ({:?})",
+            holder.mount_point
+        );
+    }
     if reader.capabilities().mount_identity {
         assert_eq!(
             holder.token, m.mount,
