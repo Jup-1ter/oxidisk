@@ -7,8 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Dependencies (architecture §2) are added with the first code that uses them.
-[dependencies]
+# The platform-neutral logic (record classification, firmlink mapping, flag
+# decoding) compiles and is unit-tested on every Unix; only the system calls
+# are macOS-only.
+[target.'cfg(unix)'.dependencies]
+disk-core.workspace = true
+disk-platform-unix.workspace = true
+rustix.workspace = true
+
+# `getfsstat(2)` has no rustix wrapper (the only `unsafe` in this crate).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

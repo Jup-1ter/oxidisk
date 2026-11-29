@@ -105,3 +105,40 @@ nix develop -c cargo test --workspace -- --ignored   # mount tests on disk image
 ```
 
 plus the milestone's manual items (for example: scan `/` and compare with `du`, TCC hint on `~/Library/Mail`, Trash via the GUI). Triggers: every milestone exit, every change to `disk-platform-unix` or `disk-platform-macos`, and every ADR that depends on macOS behavior. The result is recorded in `plan.md` (`macOS check:` line). Agents prepare the exact command list for each run.
+
+### 9.1 `disk-platform-macos` (M1) — pending, nothing below has run
+
+Written by an agent on Linux. Nothing about macOS behavior is verified until the developer records a `macOS check:` line in `plan.md`. Run on an Apple Silicon Mac from a clean checkout of the commit under test, in a Terminal **without** Full Disk Access unless a step says otherwise:
+
+```sh
+nix develop -c scripts/check.sh
+nix develop -c cargo test -p disk-platform-macos          # unit tests + tests/macos.rs
+nix develop -c cargo test -p disk-platform-macos -- --ignored --nocapture probe_firmlink_facts
+```
+
+**Expected:** `check.sh` passes; `cargo test -p disk-platform-macos` runs the unit tests and these platform tests (`crates/disk-platform-macos/tests/macos.rs`), all passing:
+
+| Test | Checks | Assumption it verifies |
+|---|---|---|
+| `lists_a_temp_tree_with_metadata` | sizes, `st_blocks*512`, hard-link identity, birth time, symlink target/existence | `st_birthtime` set on APFS |
+| `symlinked_root_is_not_followed` | root symlink, `ChangedDuringScan` for a swapped-in link | `O_NOFOLLOW`+`O_DIRECTORY` errno on macOS (`ENOTDIR` or `ELOOP`) |
+| `mount_table_tokens_equal_the_tokens_of_entries` | `getfsstat` token of the mount holding the temp dir and of `/` equals the token from `fstatat` | `f_fsid.val[0] == st_dev` |
+| `devfs_is_pseudo` | `/dev` is `devfs`, class `Pseudo`, flagged `mount_point` | type names |
+| `firmlinked_directories_share_the_mount_of_the_system_volume` | `/Users` has the data volume's `st_dev`, `/` another; reader gives both one token; `FileId` keeps the raw device | firmlinks change `st_dev`; volume merge |
+| `data_volume_is_an_alias_only_when_scanning_from_above` | from root `/`, only `/System/Volumes/Data` has `volume_alias`; none from root `/System/Volumes/Data` or `/Users` | MAC-001 |
+| `autofs_mount_points_are_flagged_and_not_entered` | every `autofs` mount (`/System/Volumes/Data/home`, `.../net`) is `Automount`, flagged `automount`, token equals the table's; the test fails if there is none | SCAN-017 |
+| `ordinary_permission_denial_is_not_a_privacy_denial` | `chmod 000` gives `EACCES` → `Permissions` hint | MAC-002 negative |
+| `fs_stats_of_the_root_and_a_temp_dir` | `statfs` totals; `reserved` is `None` on APFS | FS-001 |
+| `constants_match_libc` | local `MNT_LOCAL` equals `libc::MNT_LOCAL` | |
+
+**Manual items (ignored tests and commands):**
+
+1. `probe_firmlink_facts` (third command above): paste its output into the PR/ADR-0003. It prints `st_dev`, `st_ino`, `st_flags` of `/`, `/Users`, `/Applications`, `/private`, `/System/Volumes/Data`, `/net`, and the whole mount table with tokens and classes. Look for: `/Users` and `/System/Volumes/Data` share a device different from `/`; whether `st_flags` of any firmlink has a bit the code does not know (`ls -lO /` shows a `firmlink` flag if there is one).
+2. TCC hint (MAC-002), without Full Disk Access for the terminal: `DISK_ANALYZER_TCC_DIR=$HOME/Library/Mail nix develop -c cargo test -p disk-platform-macos -- --ignored tcc_protected_directory_gets_the_privacy_hint`. Expected: pass (`EPERM` → `PermissionDenied(Some(PrivacyProtection))`). Repeat with `$HOME/Library/Safari` and `$HOME/Desktop`. If the error is `EACCES`, the mapping is wrong; record the errno.
+3. Dataless (MAC-003): evict a file in iCloud Drive (Finder, "Remove Download"; `ls -lO` shows `dataless`), then `DISK_ANALYZER_DATALESS_FILE=<that file> nix develop -c cargo test -p disk-platform-macos -- --ignored dataless_file_is_flagged_and_not_materialised`. Expected: pass, and `ls -lO` still shows `dataless` afterwards (the file was not downloaded). A failure on the first assertion means `SF_DATALESS = 0x40000000` is wrong.
+4. Scan `/` once the CLI exists: the data volume must not be counted twice, and `/Users` must be entered under the default "stay on mount" policy. Compare with `du -sx /` and `du -sx /System/Volumes/Data`; record which variant matches (ADR-0003 asks for this). Record whether `/System/Volumes/Data/...` paths outside any firmlink (for example `/System/Volumes/Data/.Spotlight-V100`) are absent, as intended.
+5. Automount: `ls /net` must not be run by the tester during the check (it triggers the automounter); scan `/` and confirm `/net` and `/home` are reported as automount points and nothing under `/net` is mounted afterwards (`mount | grep net`).
+6. Disk image (mount boundary): `hdiutil create -size 20m -fs APFS -volname T /tmp/t.dmg && hdiutil attach /tmp/t.dmg -mountpoint /tmp/da-mnt`, scan `/tmp` (canonical `/private/tmp`) with the default policy: `/private/tmp/da-mnt` is a boundary; with "cross all" it is entered. Detach with `hdiutil detach /tmp/da-mnt`.
+7. Hung mounts: `getfsstat` and `statfs` figures are cached (`MNT_NOWAIT`); on a Mac with an unresponsive network mount the scan must still start (no hang).
+
+Known gaps, not testable here: no `getattrlistbulk` path (ADR-0014); paths longer than 1024 bytes (`PATH_MAX`) fail with `Io`; a symlink chain that ends in an automount can still trigger it through the existence check.

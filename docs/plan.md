@@ -44,7 +44,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] `DirReader` fake (in-memory FS) for tests (`disk-scan::fake`, feature `fake-fs`)
 - [x] `disk-platform-unix`: fd-relative readdir/fstatat helpers (`OpenDir`, `lstat_at`, `read_link_at`, `target_exists_at`, errno classification, `statvfs`); macOS check pending (testing.md §9)
 - [~] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts): `LinuxDirReader`, `LinuxMountTable` (mountinfo classes), `LinuxFsStats` done; automount trigger and bind/Btrfs/tmpfs mount fixtures need the privileged VM layer (ADR-0003 verification)
-- [ ] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint)
+- [~] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint): `MacDirReader`, `MacMountTable` (`getfsstat`), `MacFsStats` (`statfs`) in `disk-platform-macos`; pure logic unit-tested on Linux, cross-target clippy clean; **no macOS behavior verified**, manual Mac check pending (testing.md §9.1); firmlink token merge needs an ADR-0003 amendment
 - [x] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries (against the fake FS; real readers pending)
 - [x] Error classification, completeness flags
 - [x] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
