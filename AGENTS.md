@@ -15,10 +15,11 @@ Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), an
 | `docs/plan.md` | To find the current milestone and task scope |
 | `docs/testing.md` | Before writing tests |
 | `docs/decisions/` | Before changing anything an ADR decided |
+| `docs/playbook.md` | Executor rules and the ordered task cards for the remaining milestones |
 
 ## Crate layout and dependency rules
 
-`disk-core` (model, ports) · `disk-treemap` (pure layout) · `disk-scan` · `disk-cleanup` · `disk-platform-unix` (POSIX helpers) · `disk-platform-linux` · `disk-platform-macos` · `disk-app` (headless state) · `disk-gui` (thin) · `disk-cli`.
+`disk-core` (model, ports) · `disk-treemap` (pure layout) · `disk-scan` · `disk-cleanup` · `disk-platform-unix` (POSIX helpers) · `disk-platform-linux` · `disk-platform-macos` · `disk-app` (headless state) · `disk-gui` (thin) · `disk-cli` · `disk-persist` (M8, ADR-0012) · `disk-catalog` (M7, ADR-0013).
 
 - Only `disk-platform-*` may use OS-specific APIs (`std::os::unix`, `libc`, `rustix`, …). Everything else goes through ports in `disk-core::ports`.
 - `disk-gui` contains rendering and input only; all logic belongs in `disk-app`.

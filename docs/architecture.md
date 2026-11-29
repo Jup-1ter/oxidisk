@@ -1,6 +1,6 @@
 # Disk Analyzer — Architecture
 
-Status: draft v0.3 · Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code.
+Status: draft v0.4 (v0.4: ADR-0005/0007/0009–0015 decided, see decisions/) · Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code.
 
 ## 1. Principles
 
@@ -45,6 +45,8 @@ Crates are created when first needed (M0: `disk-core`, `disk-platform-unix`, `di
 | `disk-app` | `disk-core`, `disk-scan`, `disk-cleanup`, `disk-treemap` | platform crates (receives them as injected implementations), GUI |
 | `disk-gui` | `disk-app` | platform crates directly |
 | `disk-cli` (binary) | everything except GUI; wires platform crate | GUI |
+| `disk-persist` (M8) | `disk-core`, `serde`, `postcard`, `zstd` | platform crates, GUI |
+| `disk-catalog` (M7) | `disk-core`, `toml`, `serde`, `globset` | platform crates, GUI |
 
 The composition root (binary) picks the platform implementation with one `cfg(target_os)`-selected line. OS crates are target-specific dependencies (`[target.'cfg(target_os = "linux")'.dependencies]`), so each build compiles one of them. Their contents compile to an empty crate on other targets, so `cargo check --workspace` works everywhere.
 
