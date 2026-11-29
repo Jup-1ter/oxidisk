@@ -24,6 +24,8 @@ criterion = { version = "0.7", default-features = false, features = ["cargo_benc
 # POSIX syscalls without `unsafe` (platform crates only, AGENTS.md).
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
+# Raw macOS syscalls that rustix lacks (getfsstat); target-specific, disk-platform-macos only.
+libc = "0.2"
 
 [workspace.lints.rust]
 # Platform crates opt out per item with `#[expect(unsafe_code, reason = "...")]`.

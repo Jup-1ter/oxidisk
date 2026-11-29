@@ -276,6 +276,13 @@ dependencies = [
 [[package]]
 name = "disk-platform-macos"
 version = "0.0.0"
+dependencies = [
+ "disk-core",
+ "disk-platform-unix",
+ "libc",
+ "rustix",
+ "tempfile",
+]
 
 [[package]]
 name = "disk-platform-unix"
