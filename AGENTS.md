@@ -6,7 +6,7 @@ Project rules for AI coding agents and human contributors. Keep this file short;
 
 ## Project
 
-Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. Linux (FHS and NixOS) first; designed so other platforms stay possible.
+Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. Base platforms: Linux (FHS and NixOS) and macOS (Apple Silicon); designed so Windows and FreeBSD stay possible.
 
 | Read | When |
 |---|---|
@@ -18,7 +18,7 @@ Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), an
 
 ## Crate layout and dependency rules
 
-`disk-core` (model, ports) · `disk-treemap` (pure layout) · `disk-scan` · `disk-cleanup` · `disk-platform-linux` · `disk-app` (headless state) · `disk-gui` (thin) · `disk-cli`.
+`disk-core` (model, ports) · `disk-treemap` (pure layout) · `disk-scan` · `disk-cleanup` · `disk-platform-unix` (POSIX helpers) · `disk-platform-linux` · `disk-platform-macos` · `disk-app` (headless state) · `disk-gui` (thin) · `disk-cli`.
 
 - Only `disk-platform-*` may use OS-specific APIs (`std::os::unix`, `libc`, `rustix`, …). Everything else goes through ports in `disk-core::ports`.
 - `disk-gui` contains rendering and input only; all logic belongs in `disk-app`.
@@ -34,7 +34,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 nix flake check
+cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings   # on Linux
 ```
+
+`scripts/check.sh` runs all of these. Agents cannot run macOS code: for changes to `disk-platform-unix`/`disk-platform-macos` or macOS-dependent behavior, prepare the manual macOS check (`docs/testing.md` §9) and say it is pending; never report macOS behavior as verified.
 
 Benchmarks (`cargo bench -p <crate>`) must be run for changes that touch scanning, the snapshot, or layout.
 

@@ -1,6 +1,6 @@
 # Disk Analyzer — Implementation Plan
 
-Status: draft v0.2 · Progress is tracked here; requirements live in [spec.md](spec.md), design in [architecture.md](architecture.md).
+Status: draft v0.3 · Progress is tracked here; requirements live in [spec.md](spec.md), design in [architecture.md](architecture.md).
 
 ## How progress is measured
 
@@ -8,6 +8,7 @@ Status: draft v0.2 · Progress is tracked here; requirements live in [spec.md](s
 - Each milestone lists spec IDs. A task is done when it satisfies [AGENTS.md](../AGENTS.md) Definition of Done and the referenced requirements are covered by tests.
 - Milestones are **vertical**: a user-visible or tool-visible result at the end of each, not a layer finished in isolation.
 - Status marks: `[ ]` todo · `[~]` in progress · `[x]` done. Update this file in the same change that moves the work.
+- **Two base platforms** (PLAT-001): every exit criterion is checked on Linux and on macOS. Until CI exists, macOS runs are manual on the developer's Mac (testing.md §9); the result (date, commit, pass/fail) is recorded under the milestone in a `macOS check:` line.
 
 ```text
 M0 ─ M1 ─ M2 ─┬─ M4 ─ M5 ─ M6 ─ M7 ─ M8 ─ M9
@@ -24,23 +25,26 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 **Goal:** a buildable, linted, tested workspace and the decisions that block everything else.
 
 - [ ] Rust workspace, toolchain pin (`rust-toolchain.toml`; used by the Nix flake through `rust-overlay`'s `fromRustupToolchainFile`, which also serves contributors without Nix — to verify)
-- [ ] Nix flake: devShell, `packages.default` stub, `nix flake check`
+- [ ] Nix flake for `x86_64-linux` and `aarch64-darwin`: devShell, `packages.default` stub, `nix flake check`
+- [ ] Cross-target lint from Linux: `cargo clippy --target aarch64-apple-darwin` (catches `cfg` and API mistakes without a Mac)
 - [ ] `[workspace.lints]` (clippy strict, `unwrap_used`/`expect_used` denied outside tests, `unsafe_code` forbidden except platform crates)
-- [ ] CI: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, `nix flake check`
-- [ ] `AGENTS.md`, `CLAUDE.md`, ADR template, `docs/` in place
-- [ ] ADR-0001 license (CI license check follows)
-- [ ] ADR-0008 GUI framework via spike (architecture §10)
+- [ ] Local check script (`scripts/check.sh`) running the required checks; CI later (no CI service chosen yet)
+- [x] `AGENTS.md`, `CLAUDE.md`, ADR template, `docs/` in place
+- [x] ADR-0001 license: `MIT OR Apache-2.0` (license check via `cargo-deny` follows)
+- [ ] ADR-0008 GUI framework via spike on Linux and macOS (architecture §10; candidates GPUI, egui, iced, Slint)
 - [ ] Port traits skeleton in `disk-core::ports` (sketch from architecture §3)
 
-**Covers:** PLAT-001/002/005, GUI-001/002, PKG-001/003, LIC-001/002/003.
-**Exit:** CI green on an empty-but-complete workspace; ADR-0001 and ADR-0008 accepted; the spike scenario runs for every shortlisted candidate and results are recorded.
+**Covers:** PLAT-001/002/005/006, GUI-001/002, PKG-001/003, LIC-001/002/003.
+**Exit:** checks green on an empty-but-complete workspace on Linux and macOS; ADR-0001 and ADR-0008 accepted; the spike scenario runs for every shortlisted candidate and results are recorded.
 
 ## M1 — Scanner (CLI)
 
 **Goal:** a correct, parallel, cancellable scanner proven against an oracle.
 
 - [ ] `DirReader` fake (in-memory FS) for tests
-- [ ] Linux `DirReader` (statx, mount token, pseudo-fs exclusion)
+- [ ] `disk-platform-unix`: fd-relative readdir/fstatat helpers
+- [ ] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts)
+- [ ] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint)
 - [ ] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries
 - [ ] Error classification, completeness flags
 - [ ] Hard-link recording (finalize-time dedup arrives with M2, ADR-0006)
@@ -48,9 +52,9 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [ ] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors
 - [ ] Benchmark harness and synthetic corpus generator
 
-**ADRs due:** 0002 (concurrency), 0003 (mount boundaries), 0004 (names/paths), 0006 (hard-link policy).
-**Covers:** SCAN-001, 010–016, 020, 022, 030, 031, 033; METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
-**Exit:** CLI totals equal `du` (apparent and allocated) on fixture trees and on a large real tree within documented deviations; test matrix in testing.md §3 passes; cancel works; PERF-001 measured and recorded.
+**ADRs due:** 0002 (concurrency), 0003 (mount boundaries, both platforms), 0004 (names/paths), 0006 (hard-link policy), 0014 (macOS enumeration; may stay `proposed` until benchmarks).
+**Covers:** SCAN-001, 010–017, 020, 022, 030, 031, 033; MAC-001, MAC-002 (classification); METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
+**Exit:** CLI totals equal `du` (apparent and allocated) on fixture trees and on a large real tree within documented deviations, on Linux and on APFS; scanning `/` on macOS does not double-count the data volume; test matrix in testing.md §3 passes; cancel works; PERF-001 measured and recorded.
 
 ## M2 — Snapshot and aggregation
 
@@ -58,6 +62,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 
 - [ ] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
 - [ ] Deterministic hard-link dedup, external-link flag
+- [ ] Dataless flag (MAC-003)
 - [ ] Aggregates: sizes, counts, completeness, per-directory age histogram
 - [ ] Derived age values (weighted mean, approximate median, bytes older than T)
 - [ ] Search and filter engine over snapshots
@@ -65,7 +70,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [ ] Memory benchmark (MEM-001) at 100k and 1M nodes
 
 **ADRs due:** 0005 (layout and metric semantics), 0007 (age model).
-**Covers:** METR-003/004/012/030–033; SCAN-032; PERF-006; MEM-001.
+**Covers:** METR-003/004/012/030–033; SCAN-032; MAC-003 (flag); PERF-006; MEM-001.
 **Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
 
 ## M3 — Treemap engine (parallel track)
@@ -92,10 +97,11 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [ ] Shared selection, zoom, history, keyboard operation
 - [ ] Details panel with on-demand fields and stale detection
 - [ ] Search by name, minimum-size filter
-- [ ] Filesystem statistics for the selected object
+- [ ] Filesystem statistics for the selected object (`FsStats` on both platforms; APFS free vs available)
+- [ ] macOS: Full Disk Access guidance, package indicator, application menu and Cmd shortcuts, reveal in Finder
 - [ ] Settings storage, light/dark theme, HiDPI
 
-**Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
+**Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; MAC-002 (UI), MAC-004 (indicator), MAC-007; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
 **Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1.
 
 ## M5 — Cleanup → release 0.2
@@ -105,13 +111,14 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [ ] Marks in app state, normalization, Review screen
 - [ ] Estimates per method with warnings (METR-020/021)
 - [ ] Guards: scan root, fs root, mount points, outside-tree, managed regions (built-in set)
-- [ ] `TrashBackend` (Linux) with per-path probe; option hidden or disabled as specified
-- [ ] `Remover` (Linux): directory-relative removal, no symlink following, mount-safe
+- [ ] `TrashBackend` (Linux freedesktop, macOS system API) with per-path probe; option hidden or disabled as specified
+- [ ] `Remover` (shared POSIX code in `disk-platform-unix`): directory-relative removal, no symlink following, mount-safe
+- [ ] macOS: managed regions (MAC-005), synced-location and inside-package warnings
 - [ ] Identity revalidation, confirmations, progress, per-item report
 - [ ] Partial rescan and snapshot replacement; free-space delta display
 
 **ADRs due:** 0009 (trash), 0010 (safe removal), 0011 (managed regions).
-**Covers:** CLEAN-002, 010, 011, 030–033, 040–043, 050; METR-020/021; REL-002; UX-002.
+**Covers:** CLEAN-002, 010, 011, 030–033, 040–043, 050; METR-020/021; MAC-003 (warning), MAC-004 (warning), MAC-005, MAC-006; REL-002; UX-002.
 **Exit:** all deletion goes through Review; nested marks are not double-counted; symlinks are never followed; scan root and out-of-tree targets are refused; managed regions are not markable; integration tests (testing.md §6) run destructive operations only inside temporary directories; tree and statistics update after cleanup.
 
 ## M6 — Analytics and filesystem insight
@@ -143,12 +150,13 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 ## M9 — Packaging and desktop integration
 
 - [ ] Nix package (`packages.default`) and NixOS module/example; desktop entry, icon
+- [ ] macOS `.app` bundle (ad-hoc signed), Nix package on `aarch64-darwin` (MAC-008)
 - [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions
 - [ ] Packaging for non-Nix distributions as demand appears
 
 ## Backlog (unscheduled)
 
-Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · remote scan (REMOTE-001) · Empty Trash action (decide after M5 feedback) · macOS/Windows/FreeBSD backends · Nix-specific catalog entries (CAT-003).
+Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · remote scan (REMOTE-001) · Empty Trash action (decide after M5 feedback) · Windows/FreeBSD backends · CI with a macOS runner · notarization · Nix-specific catalog entries (CAT-003).
 
 ---
 
@@ -163,3 +171,6 @@ Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · 
 | Deletion bug destroys user data | Worst possible outcome | Guards, revalidation, `allowed_root`, destructive tests only in temp dirs, extra review for `disk-cleanup` and `Remover` | M5 |
 | Framework license vs project license | Blocks release | ADR-0001 before ADR-0008 is final (LIC-003) | M0 |
 | Spec/plan drift | Agents build the wrong thing | IDs in tasks and tests; plan updated with the change | always |
+| macOS breaks unnoticed (no CI, agents work on Linux) | Second base platform rots between manual runs | Cross-target clippy in every local check; manual Mac run at each milestone exit and after any platform-crate change (testing.md §9) | M0+ |
+| macOS facts recalled wrongly (firmlinks, TCC, trash API, dataless files) | Wrong counts or a wrong safety assumption | Every macOS ADR is verified on the Mac before acceptance | M1, M5 |
+| TCC hides much of a home directory | Users see "incomplete" everywhere and lose trust | MAC-002 hint and Full Disk Access guidance | M1, M4 |

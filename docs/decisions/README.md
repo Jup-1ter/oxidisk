@@ -10,19 +10,20 @@ Status values: `proposed` → `accepted` | `rejected` | `superseded by NNNN`.
 
 | # | Decision | Needed by | Leaning / notes |
 |---|---|---|---|
-| 0001 | Project license | M0 | Open source, not yet chosen. Constrains GUI framework and dependencies (LIC-003). |
+| 0001 | Project license | M0 | **Accepted:** `MIT OR Apache-2.0` ([0001](0001-license.md)). |
 | 0002 | Scan concurrency model | M1 | OS threads / rayon over a directory queue; no async runtime needed. |
-| 0003 | Mount and filesystem boundary detection | M1 | `statx` mount id (kernel ≥ 5.8) + mountinfo; verify Btrfs subvolumes and bind mounts with fixtures. |
+| 0003 | Mount and filesystem boundary detection | M1 | Linux: `statx` mount id (kernel ≥ 5.8) + mountinfo; verify Btrfs subvolumes and bind mounts. macOS: `st_dev` + `getfsstat`, firmlinks, autofs; verify on the Mac. |
 | 0004 | Name and path representation | M1 | `OsString`/`PathBuf` at API edges; byte arena in the snapshot. |
 | 0005 | Snapshot layout and metric semantics | M2 | Preorder arena (architecture §4); decide directory own sizes, `self` vs `total`, counter widths. |
 | 0006 | Hard-link attribution | M1 | Smallest path as canonical, finalize-time dedup. Alternatives: proportional sharing, first-seen. |
 | 0007 | Age model | M2 | Fixed-bucket histogram per directory; mtime default. |
-| 0008 | GUI framework | M0 | Decided by spike (architecture §10). |
-| 0009 | Trash backend | M5 | In-house freedesktop implementation vs crate; per-path probe either way. |
-| 0010 | Safe recursive removal | M5 | Directory-relative operations; must also satisfy "do not cross mounts". |
-| 0011 | Managed region detection | M5 | Built-in prefixes first; data-driven later. |
+| 0008 | GUI framework | M0 | Decided by spike on Linux and macOS (architecture §10): GPUI, egui, iced, Slint. |
+| 0009 | Trash backend | M5 | Linux: in-house freedesktop vs crate. macOS: system API via `objc2`, never Finder scripting. Per-path probe either way. |
+| 0010 | Safe recursive removal | M5 | Directory-relative POSIX operations shared by Linux and macOS; must also satisfy "do not cross mounts". |
+| 0011 | Managed region detection | M5 | Built-in prefixes per platform first (incl. SIP paths, Homebrew prefix); data-driven later. |
 | 0012 | Persistence format | M8 | Versioned; decide after the snapshot layout is stable. |
 | 0013 | Catalog rule format | M7 | Declarative text format; matching on snapshot only. |
+| 0014 | macOS directory enumeration | M1 | `readdir` + `fstatat` first; `getattrlistbulk` if benchmarks justify it. |
 
 ## Template
 

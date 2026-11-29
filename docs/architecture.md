@@ -1,6 +1,6 @@
 # Disk Analyzer — Architecture
 
-Status: draft v0.2 · Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code.
+Status: draft v0.3 · Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code.
 
 ## 1. Principles
 
@@ -24,12 +24,15 @@ Status: draft v0.2 · Companion to [spec.md](spec.md). Code sketches are **indic
     │
  disk-core       domain: Snapshot, metrics, filters, search, stats, + ports (traits)
     ▲
- disk-platform-linux   implements the ports (statx/readdir, mountinfo, statvfs, trash, fd-relative removal)
+ disk-platform-linux   implements the ports on Linux (statx, mountinfo, freedesktop trash)
+ disk-platform-macos   implements the ports on macOS (statfs/getfsstat, firmlink handling, system trash API)
+    │
+ disk-platform-unix    POSIX-common building blocks: fd-relative readdir/fstatat, statvfs, fd-relative removal
 
  disk-cli        developer/CLI front end (scan + print); first consumer of disk-scan
 ```
 
-Crates are created when first needed (M0: `disk-core`, `disk-platform-linux`, `disk-scan`, `disk-cli`, `disk-treemap`).
+Crates are created when first needed (M0: `disk-core`, `disk-platform-unix`, `disk-platform-linux`, `disk-platform-macos`, `disk-scan`, `disk-cli`, `disk-treemap`). `disk-platform-unix` is a library of helpers for the two OS crates, not a port implementation of its own; only the OS crates are wired into binaries.
 
 | Crate | Depends on | Must not depend on |
 |---|---|---|
@@ -37,12 +40,13 @@ Crates are created when first needed (M0: `disk-core`, `disk-platform-linux`, `d
 | `disk-treemap` | std only | `disk-core`, GUI |
 | `disk-scan` | `disk-core` | platform crates, GUI |
 | `disk-cleanup` | `disk-core` | platform crates, GUI |
-| `disk-platform-linux` | `disk-core` | `disk-app`, GUI |
+| `disk-platform-unix` | `disk-core`, `rustix` or `libc` (ADR-0014) | `disk-app`, GUI, the OS crates |
+| `disk-platform-linux`, `disk-platform-macos` | `disk-core`, `disk-platform-unix`, OS bindings (`objc2-*` on macOS) | `disk-app`, GUI, each other |
 | `disk-app` | `disk-core`, `disk-scan`, `disk-cleanup`, `disk-treemap` | platform crates (receives them as injected implementations), GUI |
 | `disk-gui` | `disk-app` | platform crates directly |
 | `disk-cli` (binary) | everything except GUI; wires platform crate | GUI |
 
-The composition root (binary) picks the platform implementation; with only Linux today this is one `cfg`-selected line.
+The composition root (binary) picks the platform implementation with one `cfg(target_os)`-selected line. OS crates are target-specific dependencies (`[target.'cfg(target_os = "linux")'.dependencies]`), so each build compiles one of them. Their contents compile to an empty crate on other targets, so `cargo check --workspace` works everywhere.
 
 `disk-treemap` taking plain weights keeps it independent and lets M3 proceed in parallel with M1/M2.
 
@@ -150,7 +154,8 @@ roots → [worker pool: read_dir + stat via DirReader] → records → builder �
 - Concurrency: OS threads / `rayon` work stealing over a directory queue. Scanning is blocking I/O, so no async runtime is required for M1–M4 (ADR-0002).
 - Progress: workers update atomic counters; a coalescer samples them. The UI never receives per-entry messages.
 - Cancellation: shared flag checked between directories and between entries; no partial snapshot (SCAN-021).
-- Mount boundaries: `MountToken` comes from the platform. Candidate on Linux: `statx` mount id (kernel ≥ 5.8) with `/proc/self/mountinfo` for filesystem type and pseudo-fs exclusion. Behavior on Btrfs subvolumes and bind mounts MUST be verified with fixtures before the ADR is accepted (ADR-0003). *This is from memory, not verified.*
+- Mount boundaries: `MountToken` comes from the platform. Candidate on Linux: `statx` mount id (kernel ≥ 5.8) with `/proc/self/mountinfo` for filesystem type and pseudo-fs exclusion. Behavior on Btrfs subvolumes and bind mounts MUST be verified with fixtures before the ADR is accepted (ADR-0003). Candidate on macOS: `st_dev` (one per APFS volume) plus `getfsstat` for type and mount point, with explicit handling of firmlinks between the sealed system volume and `/System/Volumes/Data` (MAC-001), and of `devfs`/`autofs` (SCAN-017). *This is from memory, not verified.*
+- Directory enumeration on macOS: `readdir` + `fstatat` (shared with Linux in `disk-platform-unix`) first; `getattrlistbulk(2)` returns names and attributes per directory in one call and is the candidate if benchmarks show the per-entry stat is the bottleneck (ADR-0014). It also yields the flags needed for dataless files (MAC-003). *Unverified.*
 - Events: `Started`, `Progress`, `Warning`, `Completed(Arc<Snapshot>)`, `Cancelled`, `Failed`.
 
 ## 6. Treemap engine
@@ -193,36 +198,45 @@ Whether a trash exists cannot be answered once for the whole system, only per pa
 - Backend present but the item's volume has no usable trash location → item flagged, method disabled for that item.
 - Feasible → offered, with the "frees nothing until emptied" explanation on the same filesystem.
 
-On Linux the backend follows the freedesktop.org trash layout: a home trash plus per-volume trash directories. Whether to implement it in-house or use a crate is ADR-0009.
+On Linux the backend follows the freedesktop.org trash layout: a home trash plus per-volume trash directories. On macOS it calls the system file-manager API (`NSFileManager` trash operation through `objc2-foundation`; MAC-006). Volumes without a trash (some network and external volumes) make the probe report the item infeasible. Whether to implement each backend in-house or use a crate is ADR-0009; a crate that falls back to scripting Finder is unacceptable (CLEAN-033).
 
 A caveat the spec cannot remove: on a system without a desktop environment a trash can exist yet nobody ever empties it. Hiding the option can only detect *feasibility*, not whether the user has a way to empty it.
 
 ### Managed regions and hand-off
 
-- `ManagedRegions` is data: path prefixes + owner name + hint. Built-in set: `/nix/store`; system directories on FHS systems (ADR-0011).
+- `ManagedRegions` is data: path prefixes + owner name + hint. Built-in set: `/nix/store`; system directories on FHS systems; on macOS the set in MAC-005 (ADR-0011). The platform crate supplies the built-in set; the Homebrew prefix is detected, not hard-coded.
 - A guard consults it; marking inside a managed region is refused with an explanation (CLEAN-043).
 - Hand-off (M7): a catalog rule or custom action defines an external command (for example `nix-collect-garbage`); the app displays the exact command and runs it only after confirmation. The app never enumerates or prunes generations itself.
 - New package managers are added as catalog data or optional providers behind a trait; no core change (PKG-003).
 
 ## 9. Platform notes (known divergences)
 
-Linux is the only implemented platform. The rest is **from memory and unverified**; re-check when platform work starts.
+Linux and macOS are implemented platforms (PLAT-001); Windows and FreeBSD are design-only. The table is **from memory and unverified**; each cell is re-checked when the related platform work starts.
 
-| Topic | Linux (v1) | macOS | Windows | FreeBSD |
+| Topic | Linux (v1) | macOS (v1) | Windows | FreeBSD |
 |---|---|---|---|---|
-| Allocated size | `st_blocks × 512` | likewise (APFS clones/sparse need care) | different API; compression and cluster rounding | likewise |
+| Allocated size | `st_blocks × 512` | likewise; APFS clones share blocks, dataless files have ~0 | different API; compression and cluster rounding | likewise |
 | File identity | `(dev, ino)` | `(dev, ino)` | volume serial + file index | `(dev, ino)` |
-| Mount boundary | mount id / mountinfo | firmlinks may double-count the data volume | junctions, reparse points, volume mount points | `statfs` |
-| Trash | freedesktop layout | OS trash API | Recycle Bin API | desktop-dependent |
-| Name semantics | case-sensitive bytes | usually case-insensitive | case-insensitive, UTF-16 | case-sensitive bytes |
+| Mount boundary | mount id / mountinfo | `st_dev` per volume + `getfsstat`; firmlinks may double-count the data volume | junctions, reparse points, volume mount points | `statfs` |
+| Automounts | systemd automount | autofs (`/net`, …) | n/a | autofs |
+| Birth time | `statx` (fs-dependent) | `st_birthtime` | creation time | `st_birthtime` |
+| Trash | freedesktop layout | system API (`NSFileManager`) | Recycle Bin API | desktop-dependent |
+| Access control | Unix permissions | Unix permissions + TCC (Full Disk Access) + SIP | ACLs | Unix permissions |
+| Name semantics | case-sensitive bytes | UTF-8 only; usually case-insensitive and normalization-insensitive (APFS) | case-insensitive, UTF-16 | case-sensitive bytes |
+| Config dir | XDG | `~/Library/Application Support` | `%APPDATA%` | XDG |
 
-What is already paid for to keep these cheap: `OsString`/`PathBuf` everywhere, opaque `FileId`/`MountToken`, `Option` for capabilities, a case-sensitivity flag in search and path comparison, and no `std::os::unix` above the ports. Once a second Unix target exists, the POSIX-common parts of `disk-platform-linux` are extracted into a shared crate; the code is organized in modules from the start so this is mechanical.
+What is paid for to keep the remaining platforms cheap: `OsString`/`PathBuf` everywhere, opaque `FileId`/`MountToken`, `Option` for capabilities, a case-sensitivity flag in search and path comparison, and no `std::os::unix` above the ports. POSIX-common code lives in `disk-platform-unix` from the start, so a FreeBSD crate would reuse it.
+
+Consequences for upper layers that are already visible:
+
+- Path comparisons for guards (`allowed_root`, scan root, managed regions) compare paths as the scanner produced them, plus the canonicalized scan root; they never assume case sensitivity. On macOS temp and system paths go through symlinks (`/var` → `/private/var`, `/tmp` → `/private/tmp`), so roots are canonicalized once at the start of a scan or operation.
+- Non-UTF-8 names occur on Linux only, so the non-UTF-8 display path is tested on Linux.
 
 ## 10. GUI framework selection (ADR-0008)
 
 ### Constraints
 
-Native rendering preferred; web renderer only if justified (GUI-001). Must work on Wayland and X11; no known blocker for macOS and Windows. The framework license must be compatible with the project license (LIC-003).
+Native rendering preferred; web renderer only if justified (GUI-001). Must work on Wayland, X11 and macOS; no known blocker for Windows. The framework license must be compatible with the project license (LIC-003).
 
 ### Shortlist
 
@@ -239,14 +253,18 @@ The shortlist is a starting point, not a verdict. Current state of each framewor
 
 ### Spike (M0, time-boxed; suggested ≤ 2 days per candidate)
 
-Same scenario for each candidate, on synthetic data:
+Candidates for the spike: GPUI, egui/eframe, iced, Slint. GTK4 and Tauri are not spiked unless all four fail. Same scenario for each candidate, on synthetic data, on Linux and on macOS:
 
 1. Virtualized tree of 1M rows, expand/collapse, sort.
 2. Treemap drawing of ≥ 50 000 cells with hover/hit testing and zoom at 60 fps.
-3. Keyboard focus and navigation across both widgets; HiDPI; Wayland and X11.
-4. File/directory chooser (portal-based on Linux) and text rendering quality.
-5. Build and packaging in the Nix flake.
-6. Feasibility of automated UI tests.
+3. Keyboard focus and navigation across both widgets; HiDPI (Retina on macOS); Wayland and X11.
+4. File/directory chooser (portal-based on Linux, native panel on macOS) and text rendering quality.
+5. macOS conventions: application menu, Cmd shortcuts (MAC-007).
+6. Build and packaging in the Nix flake on both platforms.
+7. Feasibility of automated UI tests.
+8. License compatibility with `MIT OR Apache-2.0` (ADR-0001), including Slint's license terms.
+
+The spike code is throwaway and lives outside the workspace (`spikes/<candidate>/`). Interactive criteria (feel, text quality, input latency) are judged by the developer on real hardware; measurable criteria are recorded by the spike itself.
 
 Output: ADR-0008 with a decision table. The headless `disk-app` makes the decision reversible at the cost of rewriting `disk-gui` only.
 
@@ -255,5 +273,5 @@ Output: ADR-0008 with a decision table. The headless `disk-app` makes the decisi
 - **Errors**: `thiserror` in libraries, `anyhow` only in binaries. Per-entry scan failures are values in the snapshot, not `Err`.
 - **Logging**: `tracing`; no file contents in logs (CFG-002).
 - **Config**: platform config dir, text format (CFG-001).
-- **Unsafe**: forbidden by lint in all crates except `disk-platform-*`, where each use needs a justification comment; prefer safe wrappers.
+- **Unsafe**: forbidden by lint in all crates except `disk-platform-*`, where each use needs a justification comment; prefer safe wrappers (`rustix` for POSIX calls, `objc2-*` for Apple frameworks).
 - **i18n**: strings externalized from the start (UX-003).

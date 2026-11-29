@@ -1,6 +1,6 @@
 # Disk Analyzer — Specification
 
-Status: draft v0.2 · Replaces: `plan.md` v0.1 (monolith) · See also: [architecture](architecture.md), [plan](plan.md), [testing](testing.md), [decisions](decisions/README.md)
+Status: draft v0.3 (v0.3: macOS became a base platform) · Replaces: `plan.md` v0.1 (monolith) · See also: [architecture](architecture.md), [plan](plan.md), [testing](testing.md), [decisions](decisions/README.md)
 
 ## 0. How to read this document
 
@@ -16,7 +16,7 @@ Disk Analyzer is a desktop application for understanding where disk space goes a
 
 1. **Explore** — structure of a file tree through a Treemap and a hierarchical Tree View over one shared data model.
 2. **Analyze** — distribution of data by directory, type, size and age.
-3. **Clean** — manual mark-and-review deletion, plus a catalog of known reclaimable locations. Data owned by a package manager is handed off to that manager, not handled by the app (§7.4).
+3. **Clean** — manual mark-and-review deletion, plus a catalog of known reclaimable locations. Data owned by a package manager (Nix, Homebrew, …) is handed off to that manager, not handled by the app (§7.4).
 
 Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the design. Implementation, architecture and UI are original (see LIC-002).
 
@@ -30,17 +30,31 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 - Running with elevated privileges or escalating them.
 - Remote (SSH) scanning.
 - Doing a package manager's work: listing or pruning generations, garbage collection, cache cleaning (PKG-001).
-- Shipping non-Linux implementations (design only, see §3).
+- Shipping Windows or FreeBSD implementations (design only, see §3).
 
 ## 3. Platform policy
 
-- **PLAT-001** [M0] The primary target is Linux on FHS-layout systems and NixOS.
+- **PLAT-001** [M0] The base platforms are Linux (FHS-layout systems and NixOS) and macOS. Both are implemented from the same milestones; a milestone's exit criteria MUST pass on both (macOS verification procedure: testing.md §9).
+- **PLAT-006** [M0] macOS target: Apple Silicon (`aarch64-apple-darwin`), macOS 14 or later. Intel Macs are not targeted; code SHOULD NOT preclude them.
 - **PLAT-002** [M0] Crates above the platform layer MUST NOT use OS-specific APIs (`std::os::unix`, `libc`, …). OS access goes through ports defined in `disk-core` (see architecture §3).
 - **PLAT-003** [M1] File names and paths MUST be carried as `OsString`/`PathBuf` end to end. Non-UTF-8 names MUST be representable, searchable and displayable (lossy rendering with a visible indicator).
 - **PLAT-004** [M1] Capabilities that can be absent (trash, birth time, mount identity, …) MUST be exposed as queryable capabilities. The UI hides actions that cannot work rather than letting them fail.
-- **PLAT-005** [M0] The design MUST NOT preclude macOS, Windows and FreeBSD. Known divergences are tracked in architecture §9. Cost rule: portability is paid for only where it is cheap (type choices, ports, no Unix-isms in upper layers), not by writing speculative platform code.
-- **GUI-001** [M0] Native rendering is preferred; a web-renderer-based framework is acceptable only with an ADR that justifies it. The framework MUST run on Linux under Wayland and X11 and MUST have no known blocker for macOS and Windows. FreeBSD is best effort.
+- **PLAT-005** [M0] The design MUST NOT preclude Windows and FreeBSD. Known divergences are tracked in architecture §9. Cost rule: portability is paid for only where it is cheap (type choices, ports, no Unix-isms in upper layers), not by writing speculative platform code.
+- **GUI-001** [M0] Native rendering is preferred; a web-renderer-based framework is acceptable only with an ADR that justifies it. The framework MUST run on Linux under Wayland and X11 and on macOS, and MUST have no known blocker for Windows. FreeBSD is best effort.
 - **GUI-002** [M0] All application state and logic MUST live outside the GUI crate (headless `disk-app`), so the GUI framework stays replaceable.
+
+### 3.1 macOS specifics
+
+Facts behind these requirements are from memory and MUST be verified on a Mac before the related ADR is accepted.
+
+- **MAC-001** [M1] Scanning `/` MUST NOT count the data volume twice through firmlinks (paths such as `/Users` that resolve into `/System/Volumes/Data`). Method per ADR-0003.
+- **MAC-002** [M1] Permission failures caused by macOS privacy protection (TCC) SHOULD be distinguished from ordinary permission failures where the platform makes that possible (they are still `PermissionDenied`, with a hint). [M4] The UI MUST explain that Full Disk Access is needed to see these locations and how to grant it. The app MUST NOT try to bypass TCC.
+- **MAC-003** [M2] *Dataless* files (iCloud Drive and other File Provider placeholders whose content is not on disk) MUST be flagged. The scanner MUST NOT cause them to be downloaded. [M5] Cleanup of items in synced locations MUST warn that deletion may propagate to the cloud and to other devices.
+- **MAC-004** [M4] Bundle directories (`.app`, `.photoslibrary`, `.bundle`, …; identified by a configurable extension list, no extra I/O) are scanned as directories and shown with a *package* indicator. [M5] Marking an entry *inside* a package requires an explicit warning that this can break the package.
+- **MAC-005** [M5] Built-in managed regions on macOS (CLEAN-043, ADR-0011): SIP-protected system locations (`/System`, `/usr` except `/usr/local`, `/bin`, `/sbin`), the Homebrew prefix (owner: Homebrew), `/opt/local` (owner: MacPorts), `/nix/store` where Nix is installed.
+- **MAC-006** [M5] Move to Trash uses the system file-manager API, so items land in the user-visible Trash with the system's semantics. Moving files into `.Trash` directories by hand and scripting Finder (AppleScript, `osascript`) are forbidden (CLEAN-033).
+- **MAC-007** [M4] Keyboard shortcuts and the menu follow platform conventions (Cmd-based shortcuts and an application menu on macOS).
+- **MAC-008** [M9] macOS distribution is an `.app` bundle. Code signing beyond ad-hoc and notarization are out of scope until a public binary release needs them.
 
 ## 4. Scanning
 
@@ -57,6 +71,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 - **SCAN-014** [M1] By default the scanner MUST NOT cross mount boundaries. The policy MUST be configurable: stay on mount / stay on filesystem / cross all. Pseudo filesystems (proc, sysfs, cgroup, devtmpfs, …) MUST be excluded unless explicitly requested. Mount identity MUST NOT rely on `st_dev` alone (Btrfs subvolumes have distinct `st_dev` within one mount); method per ADR-0003.
 - **SCAN-015** [M1] Exclusions by name and path pattern MUST be supported.
 - **SCAN-016** [M1] Entries that vanish or change during the scan MUST be recorded as warnings and MUST NOT abort the scan.
+- **SCAN-017** [M1] Scanning MUST NOT trigger automounts (systemd automount points on Linux; autofs maps such as `/net` on macOS) unless explicitly requested. An untriggered automount point is recorded as such, not as an empty directory.
 
 ### Control and progress
 
@@ -89,7 +104,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 ### 5.3 Measured vs. releasable
 
 - **METR-020** [M5] The application MUST keep three quantities apart and label them so: (1) measured size from metadata, (2) estimate of releasable space, (3) observed change of free space after an operation. Measured size is never labelled "will free".
-- **METR-021** [M5] The estimate MUST warn about: reflinks, snapshots, compression, shared blocks, external hard links, and Move-to-Trash on the same filesystem (frees ≈ 0).
+- **METR-021** [M5] The estimate MUST warn about: reflinks (Btrfs, XFS) and clones (APFS), snapshots (including APFS local snapshots), compression, shared blocks, external hard links, dataless files (MAC-003), and Move-to-Trash on the same filesystem (frees ≈ 0).
 
 ### 5.4 Age
 
@@ -100,7 +115,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 
 ### 5.5 Filesystem statistics
 
-- **FS-001** [M4] The app MUST show for the filesystem containing the selected object: total, used, free, reserved (if available), usage percentage, type, mount point. With several filesystems in one scan, statistics are kept per filesystem.
+- **FS-001** [M4] The app MUST show for the filesystem containing the selected object: total, used, free, reserved (if available), usage percentage, type, mount point. With several filesystems in one scan, statistics are kept per filesystem. Where the platform distinguishes free from available space (APFS purgeable space, APFS containers shared by several volumes), the app MUST label which value is shown.
 - **FS-002** [M6] When the scan root covers a whole filesystem, the app SHOULD show *unaccounted space* = filesystem used − scanned total, with an explanation (snapshots, unreadable directories, other mounts, deleted-but-open files).
 
 ## 6. Exploration UI
@@ -126,7 +141,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 
 ### 6.3 Search and filter
 
-- **FIND-001** [M4] Search over the snapshot by name substring; [M6] by full path and extension.
+- **FIND-001** [M4] Search over the snapshot by name substring; [M6] by full path and extension. Matching MUST be insensitive to Unicode normalization form (macOS names are often stored decomposed) and case-insensitive by default.
 - **FIND-002** [M4] Filter by minimum size; [M6] maximum size, extension, kind, mtime range, hidden, directories/files/symlinks only.
 - **FIND-003** [M4] Search and filters MUST NOT mutate the snapshot. They affect visualization and result lists only.
 
@@ -159,7 +174,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 - **CLEAN-040** [M5] The app MUST refuse to delete: the scan root, a filesystem root, a mount point, anything outside the scanned tree. It MUST NOT follow symbolic links and MUST NOT descend into other mounts during recursive removal.
 - **CLEAN-041** [M5] Before each item the app MUST re-verify identity (kind, device, inode). If it differs from the snapshot, the item is skipped, reported, and the user is asked to re-scan.
 - **CLEAN-042** [M5] Removal MUST use directory-relative operations that cannot be redirected by concurrent symlink replacement (platform-specific, ADR-0010).
-- **CLEAN-043** [M5] *Managed regions* are paths owned by a package manager (built-in: `/nix/store`; on FHS systems, system directories such as `/usr`). Objects in managed regions MUST NOT be markable. The UI explains why and names the owner.
+- **CLEAN-043** [M5] *Managed regions* are paths owned by a package manager (built-in: `/nix/store`; on FHS systems, system directories such as `/usr`; on macOS, MAC-005). Objects in managed regions MUST NOT be markable. The UI explains why and names the owner.
 - **CLEAN-050** [M5] After an operation the app MUST: re-scan only the affected parent directories and update aggregates; re-read filesystem free space; show counts of successes, failures and remaining items; show the observed free-space change with the caveat that it may include unrelated activity (METR-020).
 - **PKG-001** [M0] The app MUST NOT reimplement package manager functions (generations, garbage collection, cache pruning). Anything the manager can do, the manager does.
 - **PKG-002** [M7] For managed regions the app MAY offer a user-confirmed hand-off action that runs an external command defined by a catalog rule or custom action. The exact command is shown before it runs.
@@ -218,7 +233,7 @@ Initial budgets; see §0.
 
 ### Configuration and diagnostics
 
-- **CFG-001** [M4] Settings live in the platform's standard config location (XDG on Linux), in a documented text format.
+- **CFG-001** [M4] Settings live in the platform's standard config location (XDG on Linux, `~/Library/Application Support` on macOS), in a documented text format.
 - **CFG-002** [M1] Diagnostics use structured logging (`tracing`). Logs never contain file contents.
 
 ### Licensing and provenance
