@@ -118,8 +118,7 @@ impl RowModel {
 
     /// Row index of `id`, if it is currently visible.
     pub fn index_of(&self, id: NodeId) -> Option<usize> {
-        // Visible rows are not sorted by id under NameAsc, so scan the
-        // ancestor chain: binary search is only valid for the arena order.
+        // Binary search is only valid in arena order (SizeDesc).
         if self.sort == SortKey::SizeDesc {
             return self.rows.binary_search_by_key(&id, |r| r.id).ok();
         }
@@ -156,7 +155,7 @@ impl RowModel {
 
     /// Collapses `id`, hiding its visible descendants (their own expansion
     /// state is kept).
-    pub fn collapse(&mut self, tree: &Tree, id: NodeId) {
+    pub fn collapse(&mut self, _tree: &Tree, id: NodeId) {
         if !self.expanded[id.index()] {
             return;
         }
@@ -169,7 +168,6 @@ impl RowModel {
             .position(|r| r.depth <= d)
             .map_or(self.rows.len(), |p| i + 1 + p);
         self.rows.drain(i + 1..end);
-        let _ = tree;
     }
 
     /// Changes the sort order; the expansion state is kept.
@@ -272,7 +270,11 @@ mod tests {
                         assert_eq!(m.rows()[idx].id, id);
                     }
                 }
-                assert_eq!(m.rows(), &reference(&m, &t)[..], "step {step} sort {sort:?}");
+                assert_eq!(
+                    m.rows(),
+                    &reference(&m, &t)[..],
+                    "step {step} sort {sort:?}"
+                );
             }
             m.expand_all(&t);
             assert_eq!(m.len(), t.len());
@@ -325,16 +327,25 @@ mod tests {
         let start = Instant::now();
         m.expand_all(t);
         let el = start.elapsed();
-        println!("expand_all (size desc, 1M rows): {:.1} ms", el.as_secs_f64() * 1e3);
+        println!(
+            "expand_all (size desc, 1M rows): {:.1} ms",
+            el.as_secs_f64() * 1e3
+        );
         assert_eq!(m.len(), t.len());
         let start = Instant::now();
         m.set_sort(t, SortKey::NameAsc);
         let el2 = start.elapsed();
-        println!("set_sort NameAsc with 1M rows: {:.1} ms", el2.as_secs_f64() * 1e3);
+        println!(
+            "set_sort NameAsc with 1M rows: {:.1} ms",
+            el2.as_secs_f64() * 1e3
+        );
         assert_eq!(m.len(), t.len());
         let start = Instant::now();
         m.collapse_all(t);
-        println!("collapse_all: {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
+        println!(
+            "collapse_all: {:.1} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
         if !cfg!(debug_assertions) {
             assert!(el.as_millis() < 500);
         }

@@ -361,9 +361,9 @@ fn fanout(rng: &mut SplitMix64, depth: u8) -> u32 {
         return 12 + rng.below(29) as u32;
     }
     let u = rng.next_f64();
-    if u < 0.004 {
+    if u < 0.003 {
         rng.log_uniform(500.0, 5000.0) as u32
-    } else if u < 0.05 {
+    } else if u < 0.033 {
         rng.log_uniform(30.0, 500.0) as u32
     } else {
         let v = rng.next_f64();
@@ -412,7 +412,7 @@ fn grow(n: usize, rng: &mut SplitMix64) -> Raw {
         } else if cnt > 100 {
             0.03
         } else {
-            0.15
+            0.25
         };
 
         raw.first_child[du] = next as u32;
