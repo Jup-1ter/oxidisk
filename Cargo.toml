@@ -16,6 +16,7 @@ disk-core = { path = "crates/disk-core" }
 disk-platform-unix = { path = "crates/disk-platform-unix" }
 thiserror = "2"
 anyhow = "1"
+rayon = "1"
 # Dev-only (property tests, benchmarks). criterion 0.8 needs a C compiler for macOS (alloca),
 # which breaks the cross-target clippy in scripts/check.sh; stay on 0.7.
 proptest = "1"

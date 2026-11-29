@@ -41,16 +41,16 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 
 **Goal:** a correct, parallel, cancellable scanner proven against an oracle.
 
-- [ ] `DirReader` fake (in-memory FS) for tests
+- [x] `DirReader` fake (in-memory FS) for tests (`disk-scan::fake`, feature `fake-fs`)
 - [x] `disk-platform-unix`: fd-relative readdir/fstatat helpers (`OpenDir`, `lstat_at`, `read_link_at`, `target_exists_at`, errno classification, `statvfs`); macOS check pending (testing.md §9)
 - [~] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts): `LinuxDirReader`, `LinuxMountTable` (mountinfo classes), `LinuxFsStats` done; automount trigger and bind/Btrfs/tmpfs mount fixtures need the privileged VM layer (ADR-0003 verification)
 - [ ] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint)
-- [ ] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries
-- [ ] Error classification, completeness flags
-- [ ] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
-- [ ] Worker pool, bounded parallelism, cancellation, coalesced progress
+- [x] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries (against the fake FS; real readers pending)
+- [x] Error classification, completeness flags
+- [x] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
+- [x] Worker pool, bounded parallelism, cancellation, coalesced progress
 - [ ] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors
-- [ ] Benchmark harness and synthetic corpus generator
+- [~] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench done; real-tree corpus and `du` comparison pending)
 
 **ADRs due:** 0002 (concurrency), 0003 (mount boundaries, both platforms), 0004 (names/paths), 0006 (hard-link policy), 0014 (macOS enumeration; may stay `proposed` until benchmarks).
 **Covers:** SCAN-001, 010–017, 020, 022, 030, 031, 033; MAC-001, MAC-002 (classification); METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
