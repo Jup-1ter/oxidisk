@@ -240,6 +240,13 @@ dependencies = [
 [[package]]
 name = "disk-platform-linux"
 version = "0.0.0"
+dependencies = [
+ "disk-core",
+ "disk-platform-unix",
+ "rustix",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "disk-platform-macos"
@@ -248,6 +255,11 @@ version = "0.0.0"
 [[package]]
 name = "disk-platform-unix"
 version = "0.0.0"
+dependencies = [
+ "disk-core",
+ "rustix",
+ "tempfile",
+]
 
 [[package]]
 name = "disk-scan"
