@@ -1,0 +1,13 @@
+{
+  "framework": "slint 1.19.1 [femtovg/OpenGL]",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames": 240,
+  "mean_ms": 808.670,
+  "p50_ms": 300.569,
+  "p95_ms": 2995.840,
+  "p99_ms": 4392.201,
+  "max_ms": 6088.200,
+  "cell_count": 57403,
+  "row_count": 1000000
+}

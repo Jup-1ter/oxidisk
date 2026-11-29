@@ -1,0 +1,29 @@
+[package]
+name = "spike-egui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "egui/eframe prototype for the GUI framework spike (throwaway)"
+
+[[bin]]
+name = "spike-egui"
+path = "src/main.rs"
+
+[features]
+default = ["wgpu"]
+# Also compile the wgpu renderer (select at run time with `--renderer wgpu`; needed under Xvfb).
+wgpu = ["eframe/wgpu"]
+
+[dependencies]
+spike-common = { path = "../common" }
+# glow (OpenGL) is the default renderer; wgpu is optional (see [features]).
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "x11", "wayland", "default_fonts", "accesskit", "clipboard"] }
+egui_extras = { version = "0.37.0", default-features = false }
+# Native directory chooser. Default features: xdg-portal (D-Bus, no GTK) + wayland.
+rfd = "0.18.0"
+
+[profile.release]
+debug = false
+
+# Standalone package: not part of the product workspace.
+[workspace]

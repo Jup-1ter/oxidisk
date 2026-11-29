@@ -1,0 +1,13 @@
+{
+  "framework": "gpui (CPU time: render start to end of paint)",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames": 300,
+  "mean_ms": 75.648,
+  "p50_ms": 76.882,
+  "p95_ms": 84.213,
+  "p99_ms": 103.608,
+  "max_ms": 117.535,
+  "cell_count": 46487,
+  "row_count": 1000000
+}

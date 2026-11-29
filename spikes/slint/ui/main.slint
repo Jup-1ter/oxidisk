@@ -1,0 +1,568 @@
+import { Button, ListView } from "std-widgets.slint";
+
+export struct RowData {
+    name: string,
+    size: string,
+    files: string,
+    depth: int,
+    expanded: bool,
+    has-children: bool,
+    selected: bool,
+}
+
+export struct Crumb {
+    name: string,
+}
+
+export struct Highlight {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    visible: bool,
+}
+
+export struct MapLabel {
+    x: length,
+    y: length,
+    w: length,
+    text: string,
+}
+
+// Only used by the slow "one Rectangle per cell" evaluation mode (--rects).
+export struct RectCell {
+    x: length,
+    y: length,
+    w: length,
+    h: length,
+    c: color,
+}
+
+component TreeRow inherits Rectangle {
+    in property <RowData> d;
+    callback activated();
+    callback toggled();
+
+    height: 22px;
+    background: d.selected ? #2d5a9b : area.has-hover ? #ffffff14 : transparent;
+    accessible-role: list-item;
+    accessible-label: d.name + ", " + d.size + ", " + d.files + " files";
+    accessible-expandable: d.has-children;
+    accessible-expanded: d.expanded;
+
+    area := TouchArea {
+        clicked => {
+            root.activated();
+        }
+        double-clicked => {
+            root.toggled();
+        }
+    }
+
+    Text {
+        x: 6px + d.depth * 14px;
+        width: 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        text: d.has-children ? (d.expanded ? "▾" : "▸") : "";
+        color: #aab4c4;
+        font-size: 12px;
+    }
+
+    TouchArea {
+        x: 2px + d.depth * 14px;
+        width: 22px;
+        enabled: d.has-children;
+        clicked => {
+            root.toggled();
+        }
+    }
+
+    Text {
+        x: 24px + d.depth * 14px;
+        width: parent.width - 170px - 24px - d.depth * 14px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: d.name;
+        overflow: elide;
+        font-size: 12px;
+        color: d.selected ? #ffffff : #d8dde6;
+    }
+
+    Text {
+        x: parent.width - 160px;
+        width: 80px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: d.size;
+        font-size: 12px;
+        color: d.selected ? #ffffff : #aab4c4;
+    }
+
+    Text {
+        x: parent.width - 70px;
+        width: 60px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        text: d.files;
+        font-size: 12px;
+        color: d.selected ? #ffffff : #aab4c4;
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> right-aligned: false;
+    in property <string> arrow: "▾";
+    callback clicked();
+
+    background: ta.has-hover ? #ffffff14 : transparent;
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: root.right-aligned ? right : left;
+        text: root.text + (root.active ? " " + root.arrow : "");
+        font-size: 12px;
+        font-weight: 600;
+        color: root.active ? #ffffff : #aab4c4;
+    }
+}
+
+component CrumbItem inherits Rectangle {
+    in property <string> name;
+    in property <bool> first;
+    callback clicked();
+
+    width: label.preferred-width + (first ? 12px : 26px);
+    background: ta.has-hover ? #ffffff1a : transparent;
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    label := Text {
+        x: root.first ? 6px : 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.name;
+        font-size: 12px;
+        color: #d8dde6;
+    }
+
+    Text {
+        x: 6px;
+        height: parent.height;
+        vertical-alignment: center;
+        visible: !root.first;
+        text: "›";
+        font-size: 12px;
+        color: #7f8a9c;
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Disk Analyzer - Slint spike";
+    preferred-width: 1600px;
+    preferred-height: 1000px;
+    background: #12151b;
+    forward-focus: tree-scope;
+
+    // ---- state pushed from Rust ----
+    in property <[RowData]> rows;
+    in property <[Crumb]> crumbs;
+    in property <image> map-image;
+    in property <[MapLabel]> map-labels;
+    in property <[RectCell]> rect-cells;
+    in property <bool> use-rects: false;
+    in property <string> chosen-dir;
+    in property <string> hover-text;
+    in property <string> tooltip-text;
+    in property <length> tip-x;
+    in property <length> tip-y;
+    in property <Highlight> hover-box;
+    in property <Highlight> sel-box;
+    in property <bool> sort-by-name: false;
+
+    // ---- geometry read back by Rust ----
+    out property <length> map-width: map-area.width;
+    out property <length> map-height: map-area.height;
+
+    // ---- events to Rust ----
+    callback choose-dir();
+    callback expand-all();
+    callback collapse-all();
+    callback zoom-in();
+    callback zoom-out();
+    callback quit-app();
+    callback sort-by(string);
+    callback row-activated(int);
+    callback row-toggled(int);
+    callback tree-key(string) -> bool;
+    callback map-moved(float, float);
+    callback map-left();
+    callback map-clicked(float, float);
+    callback map-double-clicked(float, float);
+    callback map-key(string) -> bool;
+    callback crumb-clicked(int);
+    callback map-size-changed();
+
+    changed map-width => {
+        root.map-size-changed();
+    }
+    changed map-height => {
+        root.map-size-changed();
+    }
+
+    public function scroll-to-row(row: int) {
+        list.content-y = -row * 22px;
+    }
+
+    public function show-row(row: int) {
+        list.ensure-row-visible(row, ScrollBehavior.instant);
+    }
+
+    // `Control` is Cmd on macOS and Ctrl elsewhere in Slint's @keys().
+    MenuBar {
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Choose directory…";
+                shortcut: @keys(Control + O);
+                activated => {
+                    root.choose-dir();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Quit";
+                role: quit;
+                shortcut: @keys(Control + Q);
+                activated => {
+                    root.quit-app();
+                }
+            }
+        }
+        Menu {
+            title: "View";
+            MenuItem {
+                title: "Expand all";
+                shortcut: @keys(Control + E);
+                activated => {
+                    root.expand-all();
+                }
+            }
+            MenuItem {
+                title: "Collapse all";
+                shortcut: @keys(Control + Shift + E);
+                activated => {
+                    root.collapse-all();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Zoom into selection";
+                shortcut: @keys(Control + DownArrow);
+                activated => {
+                    root.zoom-in();
+                }
+            }
+            MenuItem {
+                title: "Zoom out";
+                shortcut: @keys(Control + UpArrow);
+                activated => {
+                    root.zoom-out();
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // ---- toolbar ----
+        Rectangle {
+            height: 40px;
+            background: #1b2029;
+            HorizontalLayout {
+                padding: 6px;
+                spacing: 8px;
+                Button {
+                    text: "Choose directory…";
+                    clicked => {
+                        root.choose-dir();
+                    }
+                }
+
+                Button {
+                    text: "Expand all";
+                    clicked => {
+                        root.expand-all();
+                    }
+                }
+
+                Button {
+                    text: "Collapse all";
+                    clicked => {
+                        root.collapse-all();
+                    }
+                }
+
+                Button {
+                    text: "Zoom out";
+                    clicked => {
+                        root.zoom-out();
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    font-size: 12px;
+                    text: root.chosen-dir == "" ? "(no directory chosen)" : "Chosen: " + root.chosen-dir;
+                    color: #9aa4b5;
+                }
+            }
+        }
+
+        // ---- breadcrumb + hover info ----
+        Rectangle {
+            height: 28px;
+            background: #171b22;
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 10px;
+                spacing: 0px;
+                for c[i] in root.crumbs: CrumbItem {
+                    name: c.name;
+                    first: i == 0;
+                    clicked => {
+                        root.crumb-clicked(i);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                Text {
+                    vertical-alignment: center;
+                    font-size: 12px;
+                    text: root.hover-text;
+                    color: #e6e9ef;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 0px;
+
+            // ---- left pane: virtualized tree view ----
+            Rectangle {
+                width: 480px;
+                background: #161a21;
+
+                tree-scope := FocusScope {
+                    width: parent.width;
+                    height: parent.height;
+                    key-pressed(e) => {
+                        if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+                            return EventResult.reject;
+                        }
+                        if (root.tree-key(e.text)) {
+                            EventResult.accept
+                        } else {
+                            EventResult.reject
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: 26px;
+                            background: #1d232d;
+                            HeaderCell {
+                                x: 24px;
+                                width: 150px;
+                                text: "Name";
+                                active: root.sort-by-name;
+                                arrow: "▴";
+                                clicked => {
+                                    root.sort-by("name");
+                                }
+                            }
+
+                            HeaderCell {
+                                x: parent.width - 160px;
+                                width: 80px;
+                                text: "Size";
+                                right-aligned: true;
+                                active: !root.sort-by-name;
+                                arrow: "▾";
+                                clicked => {
+                                    root.sort-by("size");
+                                }
+                            }
+
+                            HeaderCell {
+                                x: parent.width - 70px;
+                                width: 60px;
+                                text: "Files";
+                                right-aligned: true;
+                            }
+                        }
+
+                        list := ListView {
+                            for r[i] in root.rows: TreeRow {
+                                d: r;
+                                activated => {
+                                    tree-scope.focus();
+                                    root.row-activated(i);
+                                }
+                                toggled => {
+                                    root.row-toggled(i);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    border-width: 2px;
+                    border-color: tree-scope.has-focus ? #4c8dff : #262c38;
+                }
+            }
+
+            // ---- right pane: treemap ----
+            Rectangle {
+                horizontal-stretch: 1;
+                background: #0e1116;
+
+                map-scope := FocusScope {
+                    width: parent.width;
+                    height: parent.height;
+                    accessible-role: image;
+                    accessible-label: "Treemap. " + root.hover-text;
+                    key-pressed(e) => {
+                        if (e.modifiers.control || e.modifiers.alt || e.modifiers.meta) {
+                            return EventResult.reject;
+                        }
+                        if (root.map-key(e.text)) {
+                            EventResult.accept
+                        } else {
+                            EventResult.reject
+                        }
+                    }
+
+                    map-area := Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        clip: true;
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            image-fit: fill;
+                            source: root.map-image;
+                        }
+
+                        for c in root.rect-cells: Rectangle {
+                            x: c.x;
+                            y: c.y;
+                            width: c.w;
+                            height: c.h;
+                            background: c.c;
+                        }
+
+                        for l in root.map-labels: Text {
+                            x: l.x;
+                            y: l.y;
+                            width: l.w;
+                            height: 9px;
+                            text: l.text;
+                            overflow: elide;
+                            font-size: 8px;
+                            color: #e8edf6;
+                        }
+
+                        Rectangle {
+                            visible: root.sel-box.visible;
+                            x: root.sel-box.x;
+                            y: root.sel-box.y;
+                            width: root.sel-box.w;
+                            height: root.sel-box.h;
+                            background: #ffd64033;
+                            border-width: 2px;
+                            border-color: #ffd640;
+                        }
+
+                        Rectangle {
+                            visible: root.hover-box.visible;
+                            x: root.hover-box.x;
+                            y: root.hover-box.y;
+                            width: root.hover-box.w;
+                            height: root.hover-box.h;
+                            background: #ffffff55;
+                        }
+
+                        map-touch := TouchArea {
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.move) {
+                                    root.map-moved(self.mouse-x / 1px, self.mouse-y / 1px);
+                                }
+                            }
+                            changed has-hover => {
+                                if (!self.has-hover) {
+                                    root.map-left();
+                                }
+                            }
+                            clicked => {
+                                map-scope.focus();
+                                root.map-clicked(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                            double-clicked => {
+                                root.map-double-clicked(self.mouse-x / 1px, self.mouse-y / 1px);
+                            }
+                        }
+
+                        if root.tooltip-text != "": Rectangle {
+                            x: max(2px, min(root.tip-x + 14px, parent.width - self.width - 2px));
+                            y: max(2px, min(root.tip-y + 18px, parent.height - self.height - 2px));
+                            width: tip.preferred-width + 16px;
+                            height: tip.preferred-height + 10px;
+                            background: #20262fee;
+                            border-width: 1px;
+                            border-color: #4a5365;
+                            border-radius: 3px;
+                            tip := Text {
+                                x: 8px;
+                                y: 5px;
+                                text: root.tooltip-text;
+                                font-size: 12px;
+                                color: #f0f3f8;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    border-width: 2px;
+                    border-color: map-scope.has-focus ? #4c8dff : #262c38;
+                }
+            }
+        }
+    }
+}

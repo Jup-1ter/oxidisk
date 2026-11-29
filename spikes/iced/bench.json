@@ -1,0 +1,13 @@
+{
+  "framework": "iced 0.14.0",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames": 600,
+  "mean_ms": 23.057,
+  "p50_ms": 23.361,
+  "p95_ms": 36.916,
+  "p99_ms": 59.242,
+  "max_ms": 98.545,
+  "cell_count": 54215,
+  "row_count": 1000000
+}

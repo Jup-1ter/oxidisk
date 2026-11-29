@@ -1,0 +1,13 @@
+{
+  "framework": "egui Wgpu",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames": 600,
+  "mean_ms": 41.765,
+  "p50_ms": 37.086,
+  "p95_ms": 63.021,
+  "p99_ms": 69.818,
+  "max_ms": 88.851,
+  "cell_count": 55349,
+  "row_count": 1000000
+}

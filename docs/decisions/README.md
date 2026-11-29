@@ -17,7 +17,7 @@ Status values: `proposed` → `accepted` | `rejected` | `superseded by NNNN`.
 | 0005 | Snapshot layout and metric semantics | M2 | Preorder arena (architecture §4); decide directory own sizes, `self` vs `total`, counter widths. |
 | 0006 | Hard-link attribution | M1 | **Accepted:** smallest path canonical, finalize-time dedup in M1 ([0006](0006-hard-link-attribution.md)). |
 | 0007 | Age model | M2 | Fixed-bucket histogram per directory; mtime default. |
-| 0008 | GUI framework | M0 | Decided by spike on Linux and macOS (architecture §10): GPUI, egui, iced, Slint. |
+| 0008 | GUI framework | M0 | **Proposed:** egui/eframe; Slint runner-up ([0008](0008-gui-framework.md)). Needs developer runs on Linux desktop and Mac. |
 | 0009 | Trash backend | M5 | Linux: in-house freedesktop vs crate. macOS: system API via `objc2`, never Finder scripting. Per-path probe either way. |
 | 0010 | Safe recursive removal | M5 | Directory-relative POSIX operations shared by Linux and macOS; must also satisfy "do not cross mounts". |
 | 0011 | Managed region detection | M5 | Built-in prefixes per platform first (incl. SIP paths, Homebrew prefix); data-driven later. |

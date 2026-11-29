@@ -1,0 +1,13 @@
+{
+  "framework": "gpui (wall-clock frame interval)",
+  "os": "linux",
+  "arch": "x86_64",
+  "frames": 298,
+  "mean_ms": 199.967,
+  "p50_ms": 199.126,
+  "p95_ms": 212.579,
+  "p99_ms": 232.975,
+  "max_ms": 258.104,
+  "cell_count": 46487,
+  "row_count": 1000000
+}
