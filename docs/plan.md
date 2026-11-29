@@ -49,12 +49,26 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] Error classification, completeness flags
 - [x] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
 - [x] Worker pool, bounded parallelism, cancellation, coalesced progress
-- [ ] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors
-- [~] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench done; real-tree corpus and `du` comparison pending)
+- [x] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors by kind, completeness, elapsed; `--json`, `--threads`, `--mounts`, `--include-pseudo`, `--exclude`, `--exclude-path`; Ctrl-C cancels (exit 130); Linux only, macOS prints "unsupported yet" (exit 2) until the macOS `DirReader` lands
+- [x] `du` oracle on Linux (`crates/disk-cli/tests/oracle.rs`, deviations in testing.md §3) and one large real tree (`/nix/store`, PERF-001 sandbox numbers below); macOS oracle pending the macOS `DirReader` and the manual Mac run (testing.md §9)
+- [x] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench; real-tree corpus `/nix/store` and `du` comparison measured below)
 
 **ADRs due:** 0002 (concurrency), 0003 (mount boundaries, both platforms), 0004 (names/paths), 0006 (hard-link policy), 0014 (macOS enumeration; may stay `proposed` until benchmarks).
 **Covers:** SCAN-001, 010–017, 020, 022, 030, 031, 033; MAC-001, MAC-002 (classification); METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
 **Exit:** CLI totals equal `du` (apparent and allocated) on fixture trees and on a large real tree within documented deviations, on Linux and on APFS; scanning `/` on macOS does not double-count the data volume; test matrix in testing.md §3 passes; cancel works; PERF-001 measured and recorded.
+
+**PERF-001 sandbox numbers (Linux, 2026-11-29).** `disk-cli scan` (release build) against GNU `du` 9.12 on `/nix/store` (btrfs bind mount, read-only; 3 291 062 files, 668 763 directories, 1 546 227 hard-link secondary names). Agent sandbox with host load about 5.5 on 16 cores from outside, so absolute times are noisy; not a CI gate. Wall time of the whole process, three rounds after a cold first `du`, each round `du` first, then 1, 4, 16 threads:
+
+| Tool | Round 1 | Round 2 | Round 3 |
+|---|---|---|---|
+| `du -s -x -B1` | 45.4 s (cold cache) | 13.3 s | 12.5 s |
+| scan, 1 thread | 29.6 s | 19.6 s | 18.4 s |
+| scan, 4 threads | 10.3 s | 8.8 s | 7.1 s |
+| scan, 16 threads | 12.0 s | 9.1 s | 9.0 s |
+
+Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72 with 16 threads (the default), 1.47 with 1 thread. PERF-001 ("no slower than `du -s`", gate at 1.5x) holds for the default worker count and is just inside the gate for one thread. 16 threads is slower than 4 here; likely contention on this btrfs/host load (hypothesis, not investigated). The `elapsed_ms` field of the scan (4.6 to 16.2 s) is lower than the wall time by 2.0 to 3.4 s because `ScanSummary::elapsed` is taken before `finalize` runs (`disk-scan::scan` passes `start.elapsed()` as an argument); wall time is the number compared here. Round 1 of `du` ran on a cold cache, so its 45.4 s is not comparable with the scans that followed.
+
+**Totals against `du`** (all runs, all thread counts identical): allocated 103 423 836 160 bytes = `du -s -x -B1`. Apparent 98 472 322 799 bytes = `du -s -x --apparent-size -B1` (98 293 886 247) + 178 436 552 bytes of directory sizes (deviation 1, testing.md §3; the figure equals `find /nix/store -xdev -type d -printf '%s\n'` summed over the same 668 763 directories). The scan reported 9 812 `broken_symlink` errors (deviation 5), no permission errors, `complete: true`.
 
 ## M2 — Snapshot and aggregation
 

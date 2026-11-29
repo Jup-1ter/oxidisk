@@ -31,6 +31,24 @@ Empty directory · nested directories · huge and empty files · sparse files ·
 
 For each fixture tree and for at least one large real tree, compare with `du -s` and `du -s --apparent-size` (`du` counts a hard link once). The oracle is GNU `du` from the dev shell on both platforms, so flags and rounding are the same; BSD `du` on macOS is not used. Deviations (for example directory own sizes, METR-003) MUST be listed in the test, not tolerated silently.
 
+#### Oracle implementation (M1, Linux)
+
+`crates/disk-cli/tests/oracle.rs` runs the real `disk-cli scan --json` binary on fixture trees built in temp directories and compares it with GNU `du -s -x -B1` (allocated) and `du -s -x --apparent-size -B1` (apparent). `du` is taken from `PATH`; if it is not GNU coreutils the oracle tests print `SKIPPED: ...` and return. The permission fixture fails loudly when the process is root or `chmod 000` does not deny access. The fixture covers: empty directory, 40-level nesting, 2000 small files (hidden included), zero-byte, dense (1 MiB) and sparse (1 GiB apparent) files, hard links inside a directory, across directories and with names outside the scanned tree, symlinks (to file, to directory, broken, self-loop), FIFO and socket, names with space, newline, tab, non-UTF-8 bytes and CJK characters, and an unreadable directory. Further tests: counts against an independent `std::fs` walk, hard-link figures, identical results for 1/2/7/16 threads, name and path exclusions (SCAN-015, with `du --exclude`), mount policies, symlink root, exit codes, and SIGINT cancellation (exit 130 within 500 ms, no output, REL-004/PERF-005).
+
+Deviations from `du`, each asserted explicitly in the tests:
+
+| # | Deviation | Handling in the tests |
+|---|---|---|
+| 1 | GNU coreutils 9.12 `du --apparent-size` does not count the `st_size` of directories (observed: a tree with three files and two symlinks gives 11 bytes, the sum of the file and link sizes). The scanner counts every directory's own `st_size`, root included, like it counts directory blocks in the allocated metric (METR-003; ADR-0005 decides in M2). | Expected apparent = `du --apparent-size` + sum of `st_size` over all directories found by an independent walk. An empty-directory test asserts `du` = 0 and scan = `stat` size of the root. |
+| 2 | Allocated size (`st_blocks × 512`): directories included on both sides. | Exact equality with `du -B1`. |
+| 3 | Per-directory attribution of hard-link bytes may differ (ADR-0006: smallest path wins, `du`: first seen). | Only totals are compared. |
+| 4 | `du` crosses mount points unless `-x`. | Oracle always uses `-x`; fixtures contain no mount point (mount tests need the privileged layer). |
+| 5 | Broken and looping symlinks are recorded as `broken_symlink` errors; they do not make the scan incomplete. `du` does not report them. | Fixture asserts exactly 2 `broken_symlink` errors and `complete == true` without the unreadable directory. |
+| 6 | An unreadable directory contributes its own size, not its content (same as `du`), but the scan is flagged incomplete and counts one `permission_denied` error. | Totals equal `du`; `complete == false`; error counts asserted. |
+| 7 | `dirs` includes the scan root; `files` counts every non-directory name (hard-link secondaries, symlinks, FIFOs and sockets included). | Compared with the independent walk. |
+
+Result on this Linux sandbox (`du` 9.12): all tests equal `du` within these deviations.
+
 ### Pitfalls to design for
 
 - Permission tests pass vacuously when running as root. The harness MUST detect root and fail loudly instead of skipping.
@@ -70,7 +88,7 @@ Safety-critical; every guard has a positive and a negative test.
 ## 7. Performance gates
 
 - Synthetic generator (configurable depth, fan-out, hard-link ratio, name lengths) plus one real corpus (for example a large source checkout; `/nix/store` as a hard-link-heavy case).
-- Tracked: scan wall time relative to `du` (PERF-001), bytes per node (MEM-001), layout time (PERF-004), frame time (PERF-002).
+- First sandbox numbers for PERF-001 on `/nix/store` (scan vs `du`, 1/4/16 threads) are in [plan.md](plan.md) under M1; they are not a gate yet. Tracked: scan wall time relative to `du` (PERF-001), bytes per node (MEM-001), layout time (PERF-004), frame time (PERF-002).
 - Budgets are initial assumptions; after M1/M2 they are calibrated and a regression beyond the threshold fails CI (or a scheduled job where CI hardware is too noisy).
 
 ## 8. CI
