@@ -1,0 +1,67 @@
+//! Platform wiring: the `DirReader` and `MountTable` for the host OS.
+
+use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
+
+/// Runs a scan with the host's reader and mount table.
+///
+/// # Errors
+/// Fails if the mount table cannot be read, or the platform has no reader yet.
+#[cfg(target_os = "linux")]
+pub(crate) fn scan(
+    config: &ScanConfig,
+    cancel: &CancelToken,
+    on_event: &(dyn Fn(ScanEvent) + Sync),
+) -> anyhow::Result<ScanOutcome> {
+    use anyhow::Context as _;
+    use disk_core::ports::MountTable as _;
+    use disk_platform_linux::{LinuxDirReader, LinuxMountTable};
+
+    // Without the table pseudo filesystems would not be recognised.
+    let mounts = LinuxMountTable
+        .mounts()
+        .context("cannot read the mount table")?;
+    let reader = LinuxDirReader::new();
+    Ok(disk_scan::scan(&reader, &mounts, config, cancel, on_event))
+}
+
+/// Whether `error` means "this platform has no scanner yet".
+#[cfg(target_os = "linux")]
+pub(crate) const fn is_unsupported(_error: &anyhow::Error) -> bool {
+    false
+}
+
+/// The macOS `DirReader` is not wired in yet (plan M1); `disk-platform-macos`
+/// is being written separately.
+#[cfg(not(target_os = "linux"))]
+mod unsupported {
+    /// Marker error: no scanner for this platform.
+    #[derive(Debug)]
+    pub(super) struct Unsupported;
+
+    impl std::fmt::Display for Unsupported {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("scanning is not supported yet on this platform")
+        }
+    }
+
+    impl std::error::Error for Unsupported {}
+}
+
+/// Always fails: see the `unsupported` module.
+///
+/// # Errors
+/// Always returns the "unsupported" error.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn scan(
+    _config: &ScanConfig,
+    _cancel: &CancelToken,
+    _on_event: &(dyn Fn(ScanEvent) + Sync),
+) -> anyhow::Result<ScanOutcome> {
+    Err(unsupported::Unsupported.into())
+}
+
+/// Whether `error` means "this platform has no scanner yet".
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn is_unsupported(error: &anyhow::Error) -> bool {
+    error.is::<unsupported::Unsupported>()
+}
