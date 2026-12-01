@@ -104,7 +104,7 @@ nix develop -c scripts/check.sh
 nix develop -c cargo test --workspace -- --ignored   # mount tests on disk images, when present
 ```
 
-plus the milestone's manual items (for example: scan `/` and compare with `du`, TCC hint on `~/Library/Mail`, Trash via the GUI). Triggers: every milestone exit, every change to `disk-platform-unix` or `disk-platform-macos`, and every ADR that depends on macOS behavior. The result is recorded in `plan.md` (`macOS check:` line). Agents prepare the exact command list for each run. The two fixture-gated tests (`DISK_ANALYZER_TCC_DIR`, `DISK_ANALYZER_DATALESS_FILE`) skip themselves with a notice when their variable is unset, so the `--ignored` run passes on a Mac that has no fixture prepared.
+plus the milestone's manual items (for example: scan `/` and compare with `du`, TCC hint on `~/Library/Mail`, Trash via the GUI). Triggers: every milestone exit, every change to `disk-platform-unix` or `disk-platform-macos`, and every ADR that depends on macOS behavior. The result is recorded in `plan.md` (`macOS check:` line). Agents prepare the exact command list for each run. The two fixture-gated tests (`DISK_ANALYZER_TCC_DIR`, `DISK_ANALYZER_DATALESS_FILE`) skip themselves when their variable is unset (the notice appears with `--nocapture`), so the `--ignored` run passes on a Mac that has no fixture prepared.
 
 ### 9.1 `disk-platform-macos` (M1) — first run 2026-12-01, not passed yet
 
