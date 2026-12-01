@@ -76,6 +76,12 @@ impl NameArena {
         self.bytes.len()
     }
 
+    /// Reserves room for `names` more names and `bytes` more bytes.
+    pub fn reserve(&mut self, names: usize, bytes: usize) {
+        self.ends.reserve(names);
+        self.bytes.reserve(bytes);
+    }
+
     /// Appends a name.
     ///
     /// # Errors
