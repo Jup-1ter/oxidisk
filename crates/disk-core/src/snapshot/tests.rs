@@ -9,6 +9,7 @@
 )]
 
 use std::ffi::{OsStr, OsString};
+use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +17,9 @@ use crate::age::AgeHist;
 use crate::ports::{AccessHint, Capabilities, EntryError, EntryErrorKind, FileId, FsToken};
 use crate::snapshot::node::{NodeFlags, NodeId};
 use crate::snapshot::side::SideTable;
-use crate::snapshot::{FsInfo, NodePath, NodeSpec, Snapshot, SnapshotBuilder, SnapshotError};
+use crate::snapshot::{
+    FsInfo, NodePath, NodeRec, NodeSpec, Snapshot, SnapshotBuilder, SnapshotError,
+};
 
 fn builder() -> SnapshotBuilder {
     SnapshotBuilder::new(
@@ -425,6 +428,31 @@ fn errors_of_kind_groups_the_permission_hints_into_one_class() {
         EntryErrorKind::PermissionDenied(Some(AccessHint::PrivacyProtection))
     );
     assert_eq!(snapshot.errors_of_kind(EntryErrorKind::Io).count(), 0);
+}
+
+#[test]
+fn memory_usage_counts_capacity_of_the_tables() {
+    let Tree { snapshot, .. } = build_tree();
+    let usage = snapshot.memory_usage();
+    let node_bytes = snapshot.len() * size_of::<NodeRec>();
+    assert!(
+        usage.node_records >= node_bytes,
+        "capacity must hold at least the stored records"
+    );
+    assert_eq!(
+        usage.bytes_per_node(snapshot.len()),
+        usage.node_records / snapshot.len()
+    );
+    let name_bytes: usize = snapshot
+        .nodes()
+        .filter_map(|(id, _)| snapshot.name_bytes(id))
+        .map(<[u8]>::len)
+        .sum();
+    assert!(
+        usage.names >= name_bytes,
+        "the arena holds at least the encoded names"
+    );
+    assert!(usage.total() >= usage.node_records + usage.names);
 }
 
 #[test]

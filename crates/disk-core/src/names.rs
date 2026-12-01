@@ -13,6 +13,7 @@
 //! ever select a whole name of this arena.
 
 use std::ffi::OsStr;
+use std::mem::size_of;
 
 /// Index of a name inside a [`NameArena`] (insertion order, starting at 0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -74,6 +75,15 @@ impl NameArena {
     #[must_use]
     pub const fn byte_len(&self) -> usize {
         self.bytes.len()
+    }
+
+    /// Heap bytes held by the arena (capacity, not length).
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "`Vec::capacity` is not a const fn"
+    )]
+    pub(crate) fn memory_usage(&self) -> usize {
+        self.bytes.capacity() + self.ends.capacity() * size_of::<u32>()
     }
 
     /// Reserves room for `names` more names and `bytes` more bytes.

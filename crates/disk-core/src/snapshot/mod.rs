@@ -13,6 +13,7 @@
 //! counts in its totals (METR-003).
 
 mod builder;
+mod memory;
 mod node;
 mod path;
 mod side;
@@ -22,6 +23,7 @@ mod warnings;
 mod tests;
 
 pub use builder::{NodeSpec, SnapshotBuilder};
+pub use memory::MemoryUsage;
 pub use node::{ERROR_KIND_COUNT, NodeFlags, NodeId, NodeKind, NodeRec};
 pub use path::NodePath;
 pub use side::SideTable;

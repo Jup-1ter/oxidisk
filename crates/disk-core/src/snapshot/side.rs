@@ -5,6 +5,8 @@
 //! node record. Lookup is a binary search; the builder rejects rows that are
 //! not strictly ascending.
 
+use std::mem::size_of;
+
 use crate::snapshot::node::NodeId;
 
 /// A `Vec<(NodeId, T)>` sorted by node id and without duplicates.
@@ -61,6 +63,15 @@ impl<T> SideTable<T> {
     /// Rows in ascending node order.
     pub fn iter(&self) -> impl Iterator<Item = (NodeId, &T)> {
         self.0.iter().map(|(node, value)| (*node, value))
+    }
+
+    /// Heap bytes held by the table (capacity, not length).
+    #[expect(
+        clippy::missing_const_for_fn,
+        reason = "`Vec::capacity` is not a const fn"
+    )]
+    pub(crate) fn memory_usage(&self) -> usize {
+        self.0.capacity() * size_of::<(NodeId, T)>()
     }
 
     /// Rows as a slice, for persistence.
