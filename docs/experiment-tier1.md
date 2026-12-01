@@ -46,6 +46,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.8 | `MatchSet` keeps matches in preorder plus a separate ancestor bitset computed in one reverse pass. `is_ancestor_of_match` is true only when a match lies strictly below the node, so a matching directory is not marked as its own ancestor. | Views need the path to each match (FIND-003 read-only); the strict definition keeps "matched" and "on the path" distinguishable. O(n) time, one bit per node plus 4 bytes per match. |
 | 2026-12-01 | T2.9 | `normalize` sorts and deduplicates the ids, then keeps an id only when it lies beyond the subtree end of the last kept id. Unknown ids are dropped. `total_of` sums the subtree totals of a normalized set and documents that precondition. | CLEAN-010: a marked directory dominates its marked descendants. Preorder makes dominance a range check, so O(n log n) with no tree walk; summing instead of unioning own sizes keeps totals exact for incomplete subtrees without recomputation. |
 | 2026-12-01 | T2.10 | Memory is measured as `Vec::capacity × size_of` for each table, with `root_path` by length (no capacity accessor) and inline fields (summary, capabilities, error counts) excluded. `Snapshot::memory_usage` is public so the GUI can reuse it; the bench exits non-zero above 64 B/record or 150 MiB at 1M. | MEM-001 asks for a budget, not allocator accounting; capacities are the part the snapshot controls, and a lower bound is the honest reading. The measured 94.1 MiB at 1M leaves room for the future tables. |
+| 2026-12-01 | T2.11 | No new property test was written: every item of testing.md §4 already has a proptest from an earlier card (table below). The card closes with the full Linux check and the M2 status line; the macOS part is gate G4. | Duplicating a property would add runtime without new coverage; the card asks for the setUp gaps, and there were none. The coverage map makes the claim checkable. |
 
 ## Gate G2 status
 
@@ -77,7 +78,22 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.7 | `33a20c7` | `Snapshot::errors_of_kind`; `scan --errors` groups by kind with paths; `disk-cli` 9 unit + 15 oracle tests green. |
 | T2.8 | `28a3589` | `disk_core::find` (`Query`, `matches`, `MatchSet` with ancestor bitset); normalization/case/non-UTF-8/min-size tests; search bench for 1M nodes recorded in `plan.md`. |
 | T2.9 | `0894b7d` | `disk_core::selection` (`normalize`, `total_of`); unit tests plus a prop test that the result is a covering antichain whose total equals the union of the selected subtrees. |
-| T2.10 | pending | `Snapshot::memory_usage` with a per-table breakdown; `cargo bench -p disk-scan --bench memory` reports 56 B/record and 94.1 MiB at 1M nodes, so MEM-001 is met; recorded in `plan.md`. |
+| T2.10 | `62b3003` | `Snapshot::memory_usage` with a per-table breakdown; `cargo bench -p disk-scan --bench memory` reports 56 B/record and 94.1 MiB at 1M nodes, so MEM-001 is met; recorded in `plan.md`. |
+| T2.11 | pending | §4 coverage verified (no gaps left); full `scripts/check.sh` green on Linux; M2 ticked in `plan.md`; gate G4 (Mac run) pending. |
+
+## M2 property coverage (testing.md §4)
+
+| §4 item | Where it is covered |
+|---|---|
+| Treemap: no overlaps, containment, non-negative size, proportional area, tiling, determinism, zero weights, LOD sums | `crates/disk-treemap/tests/treemap.rs` proptests (`geometry_invariants`, `deterministic_and_bounded`, `hit_test_matches_brute_force`, `ancestors_contain_descendants`) |
+| Aggregation: totals over unique inodes, secondaries add zero, completeness propagates, counts consistent, scan-order independence | `crates/disk-scan/src/tests/props.rs`: `aggregation_invariants_and_scheduling_independence` and `hard_link_heavy_trees_are_deterministic_across_many_schedules`, through `check_aggregation` |
+| Normalization: idempotent, antichain, exact union | `crates/disk-core/src/selection.rs::tests::normalized_selection_is_a_covering_antichain` |
+| Age histogram: additive over subtrees, bucket sums equal file totals | `crates/disk-scan/src/tests/props.rs`: `check_age`, called by both aggregation proptests |
+| Preorder layout: nested `subtree_len`, consistent parent/children | `crates/disk-scan/src/tests/props.rs`: `check_layout`, called by both aggregation proptests |
+
+T2.11 found no uncovered item: the scanner properties landed with T2.2/T2.5, the treemap properties with M3, and the normalization property with T2.9. No test was duplicated.
+
+The first full check of T2.11 failed in `disk-scan/tests/cancel_threads.rs`: `scan` waits for every worker's exit handler, but `/proc/<pid>/task` can list the task for a scheduling interval longer than that. The test now polls for up to 2 s instead of asserting immediately; it still fails if a worker really leaks. Test-only change, no library behaviour touched.
 
 ## Full-verification checklist
 

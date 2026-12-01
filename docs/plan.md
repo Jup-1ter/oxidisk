@@ -93,6 +93,9 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 **Covers:** METR-003/004/012/030–033; SCAN-032; MAC-003 (flag); PERF-006; MEM-001.
 **Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
 
+**Status:** complete on Linux (2026-12-01); every mailbox item above is ticked and the properties of testing.md §4 are covered (map in `docs/experiment-tier1.md`). `scripts/check.sh` (full, including `cargo deny` and `nix flake check`) is green on Linux x86_64.
+**macOS check:** pending (gate G4; the developer deferred the Mac runs at G2, so the M2 checklist of testing.md §9 has not been run).
+
 **Measured** (`cargo bench -p disk-scan`, criterion 0.7, medians, `scan` + `finalize` on 1 000 000 fake entries): 736 ms with 1 worker, 647 ms with 4, 630 ms with 8, 644 ms with 16, age histograms included (T2.5). Before T2.5 the same benchmark was 623/538/522/535 ms, so building the per-directory age side table costs about 18%. The compact snapshot is built inside this measurement, so this is the PERF-006 reference from M2 on. Numbers are from the developer's machine and are not a CI gate.
 
 **Search** over the same 1M-node snapshot (`cargo bench -p disk-scan --bench search`, T2.8): 184 ms for a name substring (NFC-normalizing and lowercasing every name, 5.4 M nodes/s) and 5.2 ms for a size filter alone. The name cost is dominated by normalizing all names, not by the subtree walk.
