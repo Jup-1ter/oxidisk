@@ -44,6 +44,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.8 | A `Query` is a conjunction of the conditions that are set; an all-unset query matches every node. `min_size` compares the node's subtree `alloc_total`, so directories qualify through their contents. | FIND-001/002; a query without conditions filters nothing, and "size of a directory" in a disk analyzer is its subtree. |
 | 2026-12-01 | T2.8 | Both the needle and every name are NFC-normalized and lowercased with `str::to_lowercase` unless `case_sensitive` is set. Non-UTF-8 names are matched on their lossy form. | FIND-001 (macOS stores decomposed names); one normalization path for needle and name avoids asymmetric matches. The per-name normalization cost is measured by the search bench. |
 | 2026-12-01 | T2.8 | `MatchSet` keeps matches in preorder plus a separate ancestor bitset computed in one reverse pass. `is_ancestor_of_match` is true only when a match lies strictly below the node, so a matching directory is not marked as its own ancestor. | Views need the path to each match (FIND-003 read-only); the strict definition keeps "matched" and "on the path" distinguishable. O(n) time, one bit per node plus 4 bytes per match. |
+| 2026-12-01 | T2.9 | `normalize` sorts and deduplicates the ids, then keeps an id only when it lies beyond the subtree end of the last kept id. Unknown ids are dropped. `total_of` sums the subtree totals of a normalized set and documents that precondition. | CLEAN-010: a marked directory dominates its marked descendants. Preorder makes dominance a range check, so O(n log n) with no tree walk; summing instead of unioning own sizes keeps totals exact for incomplete subtrees without recomputation. |
 
 ## Gate G2 status
 
@@ -73,7 +74,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.5 | `972e394` | `disk_core::age` (buckets, histogram, mean/median/older_than); `dir_age` side table from `finalize`; fixed-reference test helpers; `disk-core` 37 and `disk-scan` 54 tests green. |
 | T2.6 | `48a1626` | `scan --tree [--depth N] [--top K]`; exact-text renderer tests on a built snapshot plus an end-to-end fixture test; `disk-cli` 7 unit + 14 oracle tests green. |
 | T2.7 | `33a20c7` | `Snapshot::errors_of_kind`; `scan --errors` groups by kind with paths; `disk-cli` 9 unit + 15 oracle tests green. |
-| T2.8 | pending | `disk_core::find` (`Query`, `matches`, `MatchSet` with ancestor bitset); normalization/case/non-UTF-8/min-size tests; search bench for 1M nodes recorded in `plan.md`. |
+| T2.8 | `28a3589` | `disk_core::find` (`Query`, `matches`, `MatchSet` with ancestor bitset); normalization/case/non-UTF-8/min-size tests; search bench for 1M nodes recorded in `plan.md`. |
+| T2.9 | pending | `disk_core::selection` (`normalize`, `total_of`); unit tests plus a prop test that the result is a covering antichain whose total equals the union of the selected subtrees. |
 
 ## Full-verification checklist
 

@@ -86,7 +86,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 - [x] Aggregates: sizes, counts, completeness, per-directory age histogram
 - [x] Derived age values (weighted mean, approximate median, bytes older than T)
 - [x] Search and filter engine over snapshots
-- [ ] Selection and mark normalization primitives
+- [x] Selection and mark normalization primitives
 - [ ] Memory benchmark (MEM-001) at 100k and 1M nodes
 
 **ADRs due:** 0005 (layout and metric semantics), 0007 (age model).

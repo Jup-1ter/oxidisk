@@ -301,6 +301,7 @@ dependencies = [
 name = "disk-core"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "thiserror",
  "unicode-normalization",
 ]
