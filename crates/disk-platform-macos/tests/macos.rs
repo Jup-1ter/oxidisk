@@ -65,8 +65,18 @@ fn mount_at<'a>(table: &'a [MountInfo], point: &str) -> Option<&'a MountInfo> {
     table.iter().find(|m| m.mount_point == Path::new(point))
 }
 
-fn env_path(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name} (testing.md §9)")))
+/// Path from the environment, or `None` after a skip notice.
+///
+/// The manual tests need a fixture on the developer's Mac (a TCC-protected
+/// directory, an evicted iCloud file). Without the variable they are skipped
+/// rather than failed, so `cargo test -- --ignored` still serves its other
+/// purpose (mount tests on disk images, testing.md §9); the notice says how to
+/// supply the target.
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).map(PathBuf::from).or_else(|| {
+        eprintln!("skipping: set {name}=<path> to run this manual test (testing.md §9)");
+        None
+    })
 }
 
 // covers: SCAN-010, SCAN-011, METR-001, METR-002, METR-010, METR-030
@@ -175,24 +185,41 @@ fn firmlinked_directories_share_the_mount_of_the_system_volume() {
     let table = mounts();
     let data = mount_at(&table, "/System/Volumes/Data").expect("a data volume");
     let reader = MacDirReader::new();
-    // The assumption behind the volume merge: /Users is on the data volume's
-    // device, which differs from the device of /.
-    let raw = |p: &str| dev_bits(rustix::fs::stat(p).unwrap().st_dev);
-    assert_ne!(
-        raw("/"),
-        raw("/Users"),
-        "firmlinks no longer cross devices?"
-    );
-    assert_eq!(raw("/Users"), raw("/System/Volumes/Data"));
+    let st = |p: &str| rustix::fs::stat(p).unwrap();
+
+    // Firmlink targets live on the data volume, so they report its device.
+    // That device is not necessarily different from the system volume's;
+    // both layouts exist and are handled:
+    // - older APFS: `/` has its own device and the firmlink targets have the
+    //   data volume's; the merge in `VolumeGroup` maps the latter to the
+    //   former;
+    // - observed on 2026-12-01 (macOS 26): every member of the volume group
+    //   reports the same `st_dev`, and `/` and `/System/Volumes/Data` differ
+    //   only in their `statfs` fsid. The merge then has nothing to do.
+    let data_dev = dev_bits(st("/System/Volumes/Data").st_dev);
+    for p in ["/Users", "/Applications"] {
+        assert_eq!(
+            dev_bits(st(p).st_dev),
+            data_dev,
+            "{p} is on the data volume"
+        );
+    }
+
     // Tokens: one logical mount, no boundary at the firmlink.
     let slash = root_meta(&reader, "/");
-    let users = root_meta(&reader, "/Users");
-    assert_eq!(slash.mount, users.mount);
     assert_eq!(slash.mount, data.token);
-    assert!(!users.flags.mount_point);
-    // File identity keeps the real device: inode numbers are per volume.
-    let ino = rustix::fs::stat("/Users").unwrap().st_ino;
-    assert_eq!(users.file_id, Some(FileId::new(raw("/Users"), ino)));
+    for p in ["/Users", "/Applications"] {
+        let meta = root_meta(&reader, p);
+        assert_eq!(meta.mount, slash.mount, "{p}");
+        assert!(!meta.flags.mount_point, "{p}");
+        // File identity keeps the raw device: inode numbers are per volume.
+        let raw = st(p);
+        assert_eq!(
+            meta.file_id,
+            Some(FileId::new(dev_bits(raw.st_dev), raw.st_ino)),
+            "{p}"
+        );
+    }
 }
 
 // covers: MAC-001
@@ -273,7 +300,9 @@ fn ordinary_permission_denial_is_not_a_privacy_denial() {
 fn tcc_protected_directory_gets_the_privacy_hint() {
     // DISK_ANALYZER_TCC_DIR=~/Library/Mail, run from a terminal without Full
     // Disk Access. The directory itself must be listable by `ls -ld`.
-    let dir = env_path("DISK_ANALYZER_TCC_DIR");
+    let Some(dir) = env_path("DISK_ANALYZER_TCC_DIR") else {
+        return;
+    };
     let reader = MacDirReader::new();
     let handle = match reader.root(&dir) {
         Ok((_, Some(d))) => d,
@@ -302,7 +331,9 @@ fn tcc_protected_directory_gets_the_privacy_hint() {
 fn dataless_file_is_flagged_and_not_materialised() {
     // DISK_ANALYZER_DATALESS_FILE=<an evicted file>; check it stays evicted
     // afterwards with `ls -lO <file>` (flag `dataless`).
-    let file = env_path("DISK_ANALYZER_DATALESS_FILE");
+    let Some(file) = env_path("DISK_ANALYZER_DATALESS_FILE") else {
+        return;
+    };
     let reader = MacDirReader::new();
     let entries = list(&reader, file.parent().unwrap());
     let e = find(&entries, file.file_name().unwrap().to_str().unwrap());
