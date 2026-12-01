@@ -23,7 +23,7 @@ Facts below are from memory and unverified unless marked otherwise.
 
 | Option | Pros | Cons | Cost of changing later |
 |---|---|---|---|
-| `st_dev` as `MountToken` + `getfsstat` for type and mount point; firmlinks handled by skipping `/System/Volumes/Data` when the scan root is `/` (its content is reached through firmlinks), or by skipping firmlink paths and scanning the data volume directly | Simple; APFS gives each volume its own `st_dev` | Firmlink list must be read from the system (`/usr/share/firmlinks`) or detected; to verify | Low |
+| `st_dev` as `MountToken` + `getfsstat` for type and mount point; firmlinks handled by skipping `/System/Volumes/Data` when the scan root is `/` (its content is reached through firmlinks), or by skipping firmlink paths and scanning the data volume directly | Simple; APFS gives each volume its own `st_dev` (not on macOS 26: the volume group reports one `st_dev`, see the observations below) | Firmlink list must be read from the system (`/usr/share/firmlinks`) or detected; to verify | Low |
 
 ## Proposed decision
 
@@ -49,8 +49,27 @@ Observed in the agent sandbox (bubblewrap, unprivileged uid 1000, not a privileg
 - Pseudo list: the proposed list is implemented as written. `nsfs`, `rpc_pipefs` and `selinuxfs` are not in it and none occurs in this sandbox (from memory, they exist on desktop systems; unverified). Whether to add them is an open question for acceptance.
 - Mount ids from `STATX_MNT_ID` are not unique over time (reused after unmount); `STATX_MNT_ID_UNIQUE` (kernel 6.8) is not requested because `rustix` 1.1.6 exposes only `STATX_MNT_ID`. Tokens are compared only within one scan.
 
-### Implementation notes (macOS, `disk-platform-macos`; unverified, no Mac run yet)
+### Implementation notes (macOS, `disk-platform-macos`; first Mac run 2026-12-01, see the observations)
 
-- **Amendment to the macOS decision (accepted by the developer, 2026-12-01; Mac verification pending).** A firmlinked directory such as `/Users` reports the data volume's `st_dev`, which differs from the `st_dev` of `/` (from memory; `probe_firmlink_facts` in testing.md §9.1 prints the facts). With `MountToken = st_dev` and the default "stay on mount" policy, a scan of `/` would then treat `/Users`, `/Applications`, `/Library`, … as foreign mounts and skip them. The implementation therefore maps the data volume's device to the system volume's device (`VolumeGroup`): both volumes share one `MountToken` and one `FsToken`; every other volume keeps its `st_dev`. `FileId` keeps the raw `st_dev`. The volume alias flag is set only on `/System/Volumes/Data` and only when the scan root is an ancestor of it (`/`, `/System`, `/System/Volumes`). If the amendment is rejected, the alternative is a policy in `disk-scan` that does not apply "stay on mount" to firmlinks, which needs a port change. The developer accepted this amendment on 2026-12-01; the behaviour itself is still unverified until the Mac run (testing.md §9.1).
-- Mount tokens from `getfsstat` use `f_fsid.val[0]`, assumed equal to `st_dev` (checked by a macOS test).
+- **Amendment to the macOS decision (accepted by the developer, 2026-12-01; first Mac run 2026-12-01, see the observations below).** A firmlinked directory such as `/Users` can report a different `st_dev` from `/`. With `MountToken = st_dev` and the default "stay on mount" policy, a scan of `/` would then treat `/Users`, `/Applications`, `/Library`, … as foreign mounts and skip them. The implementation therefore maps the data volume's device to the system volume's device (`VolumeGroup`): both volumes share one `MountToken` and one `FsToken`; every other volume keeps its `st_dev`. `FileId` keeps the raw `st_dev`. The volume alias flag is set only on `/System/Volumes/Data` and only when the scan root is an ancestor of it (`/`, `/System`, `/System/Volumes`). If the amendment is rejected, the alternative is a policy in `disk-scan` that does not apply "stay on mount" to firmlinks, which needs a port change.
+- **Observed on the developer's Mac (Apple Silicon, macOS 26, 2026-12-01, run at `75c773a`, `probe_firmlink_facts` from testing.md §9.1):** firmlinks do not cross devices on this system — `/`, `/Users`, `/Applications`, `/private` and `/System/Volumes/Data` all report `st_dev = 0x100000f` (`16777231`). The mount table gives `/` `f_fsid.val[0] = 0x1000014` (`16777236`) and `/System/Volumes/Data` `0x100000f`, so `VolumeGroup` merges the data device (`16777231`) into the system device (`16777236`): entry tokens, built from `st_dev`, come out as `16777236`, the same as the mount token of `/` and of the data volume. `/`, `/Users` and `/System/Volumes/Data` therefore form one mount and no boundary is reported at a firmlink. Probe output:
+
+  ```text
+  /: st_dev=0x100000f st_ino=2 st_flags=0x100000
+  /Users: st_dev=0x100000f st_ino=16875 st_flags=0x100000
+  /Applications: st_dev=0x100000f st_ino=24740124 st_flags=0x100000
+  /private: st_dev=0x100000f st_ino=24739142 st_flags=0x108000
+  /System/Volumes/Data: st_dev=0x100000f st_ino=1152921500311879682 st_flags=0x100000
+  /net: No such file or directory (os error 2)
+
+  "/" "apfs" token=MountToken(16777236) class=Regular
+  "/dev" "devfs" token=MountToken(3547658780) class=Pseudo
+  "/System/Volumes/VM" "apfs" token=MountToken(16777232) class=Regular
+  "/System/Volumes/Data" "apfs" token=MountToken(16777236) class=Regular
+  "/System/Volumes/Data/home" "autofs" token=MountToken(889192451) class=Automount
+  "/nix" "apfs" token=MountToken(16777235) class=Regular
+  ```
+
+  The other records (`Preboot`, `Update`, `xarts`, `iSCPreboot`, `Hardware`, the two `Update` mounts) were all `apfs`/`Regular`. Two consequences: `f_fsid.val[0] == st_dev` does not hold for `/` here (the assumption the token code was first written with), and the merge is a no-op on this layout — it is still needed for the crossing-device layout, which remains unverified. Not yet verified on this system: `scan /` versus `du -sx /` (MAC-001), and whether two files on different volumes of the group can share `(st_dev, ino)` now that all of them report the data volume's `st_dev`, which would affect the hard-link key (METR-010/011).
+- Mount tokens from `getfsstat` use `f_fsid.val[0]`; the reader puts the (canonicalized) `st_dev` into entries. These are not the same number on macOS 26 (`f_fsid.val[0]` of `/` is `0x1000014`, `st_dev` is `0x100000f`), so the invariant is "one token per mount", checked by `mount_table_tokens_equal_the_tokens_of_entries`, not "fsid equals `st_dev`".
 - Classes: `autofs` → Automount; `devfs`, `fdesc`, `volfs` → Pseudo; known network types or not `MNT_LOCAL` → Network; everything else Regular (APFS volume roles such as `VM` and `Preboot` are Regular).

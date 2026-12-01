@@ -47,6 +47,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.9 | `normalize` sorts and deduplicates the ids, then keeps an id only when it lies beyond the subtree end of the last kept id. Unknown ids are dropped. `total_of` sums the subtree totals of a normalized set and documents that precondition. | CLEAN-010: a marked directory dominates its marked descendants. Preorder makes dominance a range check, so O(n log n) with no tree walk; summing instead of unioning own sizes keeps totals exact for incomplete subtrees without recomputation. |
 | 2026-12-01 | T2.10 | Memory is measured as `Vec::capacity × size_of` for each table, with `root_path` by length (no capacity accessor) and inline fields (summary, capabilities, error counts) excluded. `Snapshot::memory_usage` is public so the GUI can reuse it; the bench exits non-zero above 64 B/record or 150 MiB at 1M. | MEM-001 asks for a budget, not allocator accounting; capacities are the part the snapshot controls, and a lower bound is the honest reading. The measured 94.1 MiB at 1M leaves room for the future tables. |
 | 2026-12-01 | T2.11 | No new property test was written: every item of testing.md §4 already has a proptest from an earlier card (table below). The card closes with the full Linux check and the M2 status line; the macOS part is gate G4. | Duplicating a property would add runtime without new coverage; the card asks for the setUp gaps, and there were none. The coverage map makes the claim checkable. |
+| 2026-12-01 | G4 | The firmlink platform test asserts the invariants the scanner relies on (one token for `/`, the firmlink targets and `/System/Volumes/Data`; no mount-point flag; `FileId` = raw `(st_dev, ino)`) instead of asserting that `/` and `/Users` have different `st_dev`. | The first Mac run showed macOS 26 reports one `st_dev` for the whole volume group (probe in ADR-0003) while the merge still fires on the `statfs` fsid. The device inequality was an assumption, not the requirement; both layouts now satisfy the test. |
+| 2026-12-01 | G4 | The two fixture-gated manual tests skip with a notice when `DISK_ANALYZER_TCC_DIR` / `DISK_ANALYZER_DATALESS_FILE` is unset instead of panicking. | testing.md §9 advertises `cargo test --workspace -- --ignored` as the mount-test run; failing it on a machine without the Mac fixtures makes that command useless. With the variable set the tests behave as before. |
 
 ## Gate G2 status
 
@@ -95,9 +97,11 @@ T2.11 found no uncovered item: the scanner properties landed with T2.2/T2.5, the
 
 The first full check of T2.11 failed in `disk-scan/tests/cancel_threads.rs`: `scan` waits for every worker's exit handler, but `/proc/<pid>/task` can list the task for a scheduling interval longer than that. The test now polls for up to 2 s instead of asserting immediately; it still fails if a worker really leaks. Test-only change, no library behaviour touched.
 
-## Gate G4 request (M2 exit)
+## Gate G4: M2 exit (first Mac run 2026-12-01)
 
-Linux side is done at `d94ff59`: full `scripts/check.sh` green (fmt,
+Linux side is done at `d94ff59` (code unchanged since `75c773a`; the
+later `b6d14ab` touches only macOS-gated test code): full
+`scripts/check.sh` green (fmt,
 clippy for Linux and `aarch64-apple-darwin`, `cargo deny`, `nix flake
 check`, all tests). `cargo test --workspace -- --list` reports 241 test
 entries: `disk-core` 49, `disk-scan` 55 (54 unit + `cancel_threads`),
@@ -105,27 +109,61 @@ entries: `disk-core` 49, `disk-scan` 55 (54 unit + `cancel_threads`),
 `disk-platform-*` 85 (the macOS crate's 24 are portable unit tests;
 `tests/macos.rs` is empty outside macOS).
 
-Mac side is **pending**; the developer deferred the G2 runs, so G4
-re-requests them for the M2 commit:
+Mac side, first run 2026-12-01 at `75c773a` (Apple Silicon, macOS 26).
+Results, in the developer's words and output:
 
-1. `nix develop -c scripts/check.sh`
-2. `nix develop -c cargo test --workspace -- --ignored` (mount tests on
-   disk images, when present)
-3. `nix develop -c cargo test -p disk-cli` — the `du` oracle on APFS
-   (testing.md §9.2)
-4. The §9.1 manual items from G2: firmlink probe (ADR-0003), TCC hint,
-   dataless file, scan `/` versus `du`, automount, disk image boundary,
-   hung mounts
-5. Record the result as a `macOS check:` line under M2 in `plan.md` and
-   update the ADR-0003 verification result.
+1. `scripts/check.sh` stopped in `cargo test --workspace`:
+   `disk-platform-macos` ran 10 platform tests, 9 passed, and
+   `firmlinked_directories_share_the_mount_of_the_system_volume` failed
+   because it asserted that `/` and `/Users` cross devices
+   (`left: 16777231, right: 16777231`). `cargo deny` and `nix flake
+   check` did not run.
+2. `cargo test -p disk-platform-macos` failed on the same test only.
+3. `probe_firmlink_facts` printed the facts now recorded in ADR-0003:
+   every member of the volume group reports `st_dev = 0x100000f`, `/`
+   and `/System/Volumes/Data` differ only in their `statfs` fsid
+   (`0x1000014` versus `0x100000f`).
+4. TCC: passes for `~/Library/Mail` and `~/Library/Safari`. Fails for
+   `~/Desktop`, which this terminal has already been granted access to
+   (the listing returned `.DS_Store` and `.localized`); that is a
+   property of the test terminal, not of the classification.
+5. Dataless: passes on an evicted iCloud file, and `ls -lO` still shows
+   `dataless` afterwards (nothing was materialised).
+6. `cargo test --workspace -- --ignored` failed only because the two
+   fixture-gated tests have no variable set on a machine without the
+   TCC directory and the evicted file.
+7. `cargo test -p disk-cli`: 9 unit + 2 broken-pipe + 14 oracle tests
+   pass on APFS.
+8. `disk-cli scan $HOME`: 770 447 files, 752 422 unique inodes,
+   81 107 directories, 667 647 014 545 B apparent, 181 388 029 952 B
+   allocated, 8.5 s; `du -s $HOME` printed 354 275 576 blocks
+   (181 389 094 912 B at 512 B/block) in 15.1 s, so allocated agrees
+   within 0.0006%. Apparent exceeds allocated because of dataless and
+   compressed files.
+
+Both failures were test-side and are fixed in `b6d14ab`: the firmlink
+test now asserts the invariant the scanner needs (one token, no
+mount-point flag, `FileId` on the raw device) and accepts both device
+layouts; the fixture-gated tests skip with a notice when their variable
+is unset instead of panicking.
+
+Still open, and the reason M2's `macOS check:` is not a pass yet:
+
+1. Rerun `nix develop -c scripts/check.sh` and
+   `nix develop -c cargo test --workspace -- --ignored` at `b6d14ab`.
+2. `scan /` versus `du -sx /` and `du -sx /System/Volumes/Data`, then
+   record whether `/Users` is entered and the data volume is not
+   counted twice (MAC-001).
+3. The remaining §9.1 items not yet run: automount (`/net`, `/home`),
+   disk image boundary, hung mounts.
+4. Open question from the probe: whether two files on different
+   volumes of the group can share `(st_dev, ino)` now that all report
+   the data volume's device. If they can, the hard-link key (METR-010,
+   METR-011) needs the `statfs` fsid instead of `st_dev`. Not a
+   confirmed defect.
 
 MEM-001 and the search/scan benches are fake-FS numbers and do not need
 a Mac rerun; only the CLI oracle and platform checks do.
-
-One run covers two milestones: M3 (treemap, finished before M2 exited and
-also without a `macOS check:` line) has no platform code, and its tests
-and benchmark run inside `scripts/check.sh`, so the same Mac run gives
-`plan.md` its M3 line as well.
 
 ## Full-verification checklist
 

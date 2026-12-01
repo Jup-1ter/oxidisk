@@ -44,7 +44,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] `DirReader` fake (in-memory FS) for tests (`disk-scan::fake`, feature `fake-fs`)
 - [x] `disk-platform-unix`: fd-relative readdir/fstatat helpers (`OpenDir`, `lstat_at`, `read_link_at`, `target_exists_at`, errno classification, `statvfs`); macOS check pending (testing.md §9)
 - [~] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts): `LinuxDirReader`, `LinuxMountTable` (mountinfo classes), `LinuxFsStats` done; automount trigger and bind/Btrfs/tmpfs mount fixtures need the privileged VM layer (ADR-0003 verification)
-- [~] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint): `MacDirReader`, `MacMountTable` (`getfsstat`), `MacFsStats` (`statfs`) in `disk-platform-macos`; pure logic unit-tested on Linux, cross-target clippy clean, wired into `disk-cli` (T1.3); **no macOS behavior verified**, manual Mac check pending (testing.md §9.1, §9.2); firmlink token merge needs an ADR-0003 amendment
+- [~] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint): `MacDirReader`, `MacMountTable` (`getfsstat`), `MacFsStats` (`statfs`) in `disk-platform-macos`; pure logic unit-tested on Linux, cross-target clippy clean, wired into `disk-cli` (T1.3); first Mac run 2026-12-01 at `75c773a`: platform tests, TCC (`~/Library/Mail`, `~/Library/Safari`) and dataless checks pass, the firmlink test's device assumption was wrong for macOS 26 and is fixed in `b6d14ab` (rerun pending); `scan /` versus `du -sx /` still pending
 - [x] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries (against the fake FS; real readers pending)
 - [x] Error classification, completeness flags
 - [x] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
@@ -54,7 +54,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench; real-tree corpus `/nix/store` and `du` comparison measured below)
 
 **Open items (2026-11-29):**
-- ADR-0003 macOS amendment accepted by the developer (2026-12-01): firmlinked volumes share the system volume's token (`VolumeGroup`); the behaviour is still unverified, Mac run pending (testing.md §9.1).
+- ADR-0003 macOS amendment accepted by the developer (2026-12-01); the first Mac run the same day showed that on macOS 26 the whole volume group reports one `st_dev` (`0x100000f`) while `/` and `/System/Volumes/Data` differ in their `statfs` fsid (`0x1000014` versus `0x100000f`), so the merge fires on the fsid and is a no-op in effect: `/`, `/Users` and `/System/Volumes/Data` share one token. The crossing-device layout the merge was written for is still unverified; `scan /` versus `du -sx /` is still pending (testing.md §9.1).
 - Port gaps found by the macOS reader, not changed: no "do not enter" signal for dataless directories; `FsSpace` cannot express APFS shared container / purgeable space (M4).
 - 16 workers slower than 4 on `/nix/store` under host load; not investigated (ADR-0002 default).
 - Default workers: re-measure 4/8/16 on the developer's machine (Linux and Mac) before changing ADR-0002.
@@ -73,6 +73,8 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 | scan, 16 threads | 12.0 s | 9.1 s | 9.0 s |
 
 Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72 with 16 threads (the default), 1.47 with 1 thread. PERF-001 ("no slower than `du -s`", gate at 1.5x) holds for the default worker count and is just inside the gate for one thread. 16 threads is slower than 4 here; likely contention on this btrfs/host load (hypothesis, not investigated). The `elapsed_ms` field of the scan (4.6 to 16.2 s) was then lower than the wall time by 2.0 to 3.4 s because `ScanSummary::elapsed` was taken before `finalize` ran; T1.1 now takes it after `finalize` returns (SCAN-022), so these older figures no longer show that gap. Wall time is the number compared here. Round 1 of `du` ran on a cold cache, so its 45.4 s is not comparable with the scans that followed.
+
+**macOS (APFS) numbers (2026-12-01, `75c773a`, Apple Silicon, macOS 26).** `disk-cli scan $HOME` in 8.5 s against 15.1 s for `du -s $HOME` wall time: 770 447 files, 752 422 unique inodes, 81 107 directories, 667 647 014 545 B apparent and 181 388 029 952 B allocated. `du -s` printed 354 275 576 blocks, which at 512 B per block is 181 389 094 912 B, so allocated matched within 1 064 960 B (0.0006%); the `du` was the system binary, and the block size is inferred from the match. 7 993 errors were reported (1 I/O, 7 992 broken symlinks). The oracle tests passed on APFS. Not a CI gate; `scan /` versus `du -sx /` is still open.
 
 **Totals against `du`** (all runs, all thread counts identical): allocated 103 423 836 160 bytes = `du -s -x -B1`. Apparent 98 472 322 799 bytes = `du -s -x --apparent-size -B1` (98 293 886 247) + 178 436 552 bytes of directory sizes (deviation 1, testing.md §3; the figure equals `find /nix/store -xdev -type d -printf '%s\n'` summed over the same 668 763 directories). The scan reported 9 812 `broken_symlink` errors (deviation 5), no permission errors, `complete: true`.
 
@@ -94,7 +96,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 **Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
 
 **Status:** complete on Linux (2026-12-01); every mailbox item above is ticked and the properties of testing.md §4 are covered (map in `docs/experiment-tier1.md`). `scripts/check.sh` (full, including `cargo deny` and `nix flake check`) is green on Linux x86_64.
-**macOS check:** pending (gate G4; the developer deferred the Mac runs at G2, so the M2 checklist of testing.md §9 has not been run).
+**macOS check:** run 2026-12-01 at `75c773a` (macOS 26, Apple Silicon). It stopped in `cargo test --workspace`: 9 of the 10 `disk-platform-macos` platform tests passed and the firmlink test failed on a wrong device assumption (false on this system; test fixed in `b6d14ab`), so the later steps of `scripts/check.sh` (`cargo deny`, `nix flake check`) did not run. `disk-cli`'s oracle passed on APFS separately. A rerun of `scripts/check.sh` and `cargo test --workspace -- --ignored` is pending, so no full `macOS check:` pass for M2 yet.
 
 **Measured** (`cargo bench -p disk-scan`, criterion 0.7, medians, `scan` + `finalize` on 1 000 000 fake entries): 736 ms with 1 worker, 647 ms with 4, 630 ms with 8, 644 ms with 16, age histograms included (T2.5). Before T2.5 the same benchmark was 623/538/522/535 ms, so building the per-directory age side table costs about 18%. The compact snapshot is built inside this measurement, so this is the PERF-006 reference from M2 on. Numbers are from the developer's machine and are not a CI gate.
 
@@ -116,6 +118,8 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 **Exit:** geometry properties hold under proptest; PERF-004 met; no dependency on `disk-core`.
 
 **Measured** (`cargo bench -p disk-treemap`, release profile, criterion 0.7; synthetic 10-ary tree, 1 111 111 nodes, default padding/header, `min_cell_px` 8): 1920×1080 relayout producing 9 557 cells takes 0.75 ms (median 749 µs); a 24-step resize sequence takes 5.7 ms in total (about 0.24 ms per layout); 1 000 hit tests take 16 µs; a cache hit takes about 23 ns. PERF-004 (≤ 50 ms for ≤ 10 000 visible cells) is met with a wide margin. Numbers are from the developer's machine and are not a CI gate yet.
+
+**macOS check:** pending. The crate has no platform code; the 2026-12-01 Mac run stopped at the `disk-platform-macos` test before the treemap proptests' result was recorded, so they are covered by the pending rerun rather than claimed here.
 
 ## M4 — Explorer GUI (read-only) → release 0.1
 
