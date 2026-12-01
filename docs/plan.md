@@ -54,9 +54,10 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench; real-tree corpus `/nix/store` and `du` comparison measured below)
 
 **Open items (2026-11-29):**
-- ADR-0003 proposed amendment (merge the APFS data volume's `st_dev` into the system volume's token so firmlinked `/Users` etc. are not skipped) needs the developer's approval and the Mac run.
+- ADR-0003 macOS amendment accepted by the developer (2026-12-01): firmlinked volumes share the system volume's token (`VolumeGroup`); the behaviour is still unverified, Mac run pending (testing.md §9.1).
 - Port gaps found by the macOS reader, not changed: no "do not enter" signal for dataless directories; `FsSpace` cannot express APFS shared container / purgeable space (M4).
 - 16 workers slower than 4 on `/nix/store` under host load; not investigated (ADR-0002 default).
+- Default workers: re-measure 4/8/16 on the developer's machine (Linux and Mac) before changing ADR-0002.
 
 **ADRs due:** 0002 (concurrency), 0003 (mount boundaries, both platforms), 0004 (names/paths), 0006 (hard-link policy), 0014 (macOS enumeration; may stay `proposed` until benchmarks).
 **Covers:** SCAN-001, 010–017, 020, 022, 030, 031, 033; MAC-001, MAC-002 (classification); METR-001/002/010/011; CLEAN-001; PERF-001, 005; REL-001, 004; PLAT-003/004; CFG-002.
