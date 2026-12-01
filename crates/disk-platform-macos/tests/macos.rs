@@ -353,6 +353,11 @@ fn probe_firmlink_facts() {
         "/Applications",
         "/private",
         "/System/Volumes/Data",
+        // A path on the sealed system volume and a separate APFS volume:
+        // both tell whether firmlinks/the volume group change `st_dev` or
+        // whether every volume keeps its own.
+        "/usr",
+        "/nix",
         "/net",
     ] {
         match rustix::fs::lstat(p) {
