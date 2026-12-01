@@ -16,6 +16,7 @@ mod builder;
 mod node;
 mod path;
 mod side;
+mod warnings;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ pub use builder::{NodeSpec, SnapshotBuilder};
 pub use node::{ERROR_KIND_COUNT, NodeFlags, NodeId, NodeKind, NodeRec};
 pub use path::NodePath;
 pub use side::SideTable;
+pub use warnings::ScanWarning;
 
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
@@ -179,6 +181,7 @@ pub struct Snapshot {
     pub(crate) capabilities: Capabilities,
     pub(crate) summary: Summary,
     pub(crate) error_counts: [u64; ERROR_KIND_COUNT],
+    pub(crate) warnings: Vec<ScanWarning>,
 }
 
 impl Snapshot {
@@ -264,8 +267,8 @@ impl Snapshot {
         descendant.index() < self.nodes.len() && descendant.raw() >= start && descendant.raw() < end
     }
 
-    /// Name of `id` (the root's stored name is empty); `None` for an unknown
-    /// id.
+    /// Name of `id` (the root carries the basename it was scanned as); `None`
+    /// for an unknown id.
     #[must_use]
     pub fn name(&self, id: NodeId) -> Option<&OsStr> {
         self.names.get(self.node(id)?.name_id())
@@ -398,6 +401,52 @@ impl Snapshot {
         &self.summary
     }
 
+    /// Returns this snapshot with the wall time of the whole scan recorded
+    /// (SCAN-022).
+    ///
+    /// The scanner measures the time after the snapshot is built; the
+    /// snapshot is immutable otherwise, so only the producer calls this once.
+    #[must_use]
+    pub const fn with_elapsed(mut self, elapsed: Duration) -> Self {
+        self.summary.elapsed = elapsed;
+        self
+    }
+
+    /// Non-fatal warnings, sorted by path and deduplicated (SCAN-016).
+    #[must_use]
+    pub fn warnings(&self) -> &[ScanWarning] {
+        &self.warnings
+    }
+
+    /// Whether two snapshots describe the same tree, ignoring timing
+    /// (`reference_time` and `summary.elapsed`).
+    ///
+    /// The scan is deterministic (ADR-0006, SCAN-020), so this holds for the
+    /// same input under any worker count or scheduling.
+    #[must_use]
+    pub fn same_content_as(&self, other: &Self) -> bool {
+        self.nodes == other.nodes
+            && self.names.len() == other.names.len()
+            && (0..self.names.len()).all(|i| self.names.encoded_at(i) == other.names.encoded_at(i))
+            && self.symlinks == other.symlinks
+            && self.errors == other.errors
+            && self.hardlinks == other.hardlinks
+            && self.file_ids == other.file_ids
+            && self.filesystems == other.filesystems
+            && self.fs == other.fs
+            && self.root_path == other.root_path
+            && self.warnings == other.warnings
+            && self.capabilities == other.capabilities
+            && self.summary.files == other.summary.files
+            && self.summary.dirs == other.summary.dirs
+            && self.summary.errors == other.summary.errors
+            && self.summary.apparent_bytes == other.summary.apparent_bytes
+            && self.summary.allocated_bytes == other.summary.allocated_bytes
+            && self.summary.allocated_unknown == other.summary.allocated_unknown
+            && self.summary.incomplete == other.summary.incomplete
+            && self.error_counts == other.error_counts
+    }
+
     /// Recorded errors per [`crate::ports::EntryErrorKind`] class, indexed by
     /// the class order (`permission_denied`, `not_found`, `io`,
     /// `broken_symlink`, `changed_during_scan`, `metadata_unavailable`,
@@ -440,13 +489,24 @@ impl Snapshot {
 
     /// Allocated bytes of the entry itself, derived from the subtree totals
     /// (ADR-0005 §3): directory own sizes included, O(children).
+    ///
+    /// Returns `None` when the entry's *own* allocated size is unknown
+    /// (spec SCAN-031). Own sizes are not stored, so this is derived: a node
+    /// flagged [`NodeFlags::ALLOC_UNKNOWN`] whose children are all known had
+    /// its own size unknown. A node with an unknown child has a known own
+    /// size (the scan cannot list a directory whose metadata failed).
     #[must_use]
     pub fn own_alloc(&self, id: NodeId) -> Option<u64> {
         let node = self.node(id)?;
-        let children = self
-            .children(id)
-            .filter_map(|child| self.node(child))
-            .fold(0_u64, |sum, child| sum.saturating_add(child.alloc_total));
+        let mut children = 0_u64;
+        let mut unknown_child = false;
+        for child in self.children(id).filter_map(|child| self.node(child)) {
+            children = children.saturating_add(child.alloc_total);
+            unknown_child |= child.flags().contains(NodeFlags::ALLOC_UNKNOWN);
+        }
+        if node.flags().contains(NodeFlags::ALLOC_UNKNOWN) && !unknown_child {
+            return None;
+        }
         Some(node.alloc_total.saturating_sub(children))
     }
 

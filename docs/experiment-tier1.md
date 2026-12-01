@@ -18,6 +18,17 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T1.3 | No `du_args()` per OS. | `testing.md` §3 mandates GNU coreutils `du` from the dev shell on both platforms; the flake dev shell provides it. The tests skip if `du` is not GNU. |
 | 2026-12-01 | T1.3 | macOS oracle compiles; non-UTF-8 name, FIFO (`rustix` has no `mknodat` on apple) and SIGINT test (`/proc`) are `cfg(target_os = "linux")`. | `testing.md` §3: those cases are Linux-only/APFS-incompatible. |
 | 2026-12-01 | G2 | Developer item 1 accepted; macOS runs (item 2/§9 checks) deferred; **ADR-0003 amendment accepted**; `plan.md` macOS-check line deferred with item 2. | Developer instruction 2026-12-01. Work continues per playbook §4 ("may continue while waiting"). |
+| 2026-12-01 | T2.1 | `NodeSpec` carries final per-node values; `push_node(name, spec)` returns `NodeId`; the builder derives `Summary` and `error_counts` instead of trusting the caller. | One source of truth for derived totals; ADR-0005 §7. |
+| 2026-12-01 | T2.1 | `build()` validates in this order: structure (preorder, subtree ranges, parents, child ranges), then side-table order/range, then consistency (child totals/counts, propagated flags, error record ↔ `errors` row, hard-link row ↔ flag and canonical, filesystem index bounds). | This order makes each test fail on the invariant it targets; no caller can build a tree the UI would misread. |
+| 2026-12-01 | T2.1 | Extra invariants beyond the card: every directory and hard-link secondary needs a `file_ids` row (CLEAN-041); a hard-link canonical must exist, differ from the secondary and not itself be a secondary. | ADR-0005 §6 promises file identity for re-verification; chain canonicalisation would make cleanup re-checks ambiguous. |
+| 2026-12-01 | T2.1 | Added `NameArena::reserve`; `SnapshotError::FileIdMissing`. `dir_age` (ADR-0007) is deferred to T2.5, when `AgeHist` exists. | Builder needs preallocation for large scans; no suitable age type yet. |
+| 2026-12-01 | T2.1 | Warnings are not part of `Snapshot`: `ScanWarning` stays in `disk-scan`, but the CLI JSON report has a `warnings` key (oracle keys must not change). | ADR-0005 §7 does not list warnings. To resolve in T2.2, either move the warning type to `disk-core` or carry the list beside the snapshot; oracle keys stay unchanged either way. |
+| 2026-12-01 | T2.1 | `Snapshot` has no `same_content_as` yet (M1 `ScanResult` has one; `disk-scan` tests and T5.6 use it). | Not in ADR-0005 §8; T2.2 adds it when `ScanResult` is removed. |
+| 2026-12-01 | T2.2 | `ScanWarning` moved to `disk_core::snapshot` and is carried in `Snapshot`; the builder sorts by path/variant and deduplicates. `Summary` moved to core and is re-exported as `ScanSummary`. | ADR-0005 §7 header data; the complete warning list must survive the scan, and the CLI JSON keys stay unchanged. |
+| 2026-12-01 | T2.2 | `Snapshot::with_elapsed` (const) and `same_content_as`; `elapsed` is measured in `scan` after `finalize` returns. | Keeps the T1.1 choice (SCAN-022) and restores the M1 determinism tests, ignoring `reference_time`/`elapsed`. |
+| 2026-12-01 | T2.2 | `own_alloc` returns `None` when the node is `ALLOC_UNKNOWN` and all children are known; own sizes stay unstored (ADR-0005 §3). | SCAN-031: an entry whose metadata failed must not read as size 0. The scan never lists a directory after a metadata failure, so the rule is exact for scanner output. |
+| 2026-12-01 | T2.2 | `file_ids` get rows for every directory and every hard-link candidate; `filesystems` gets a row for the root and each node whose fs token differs from its parent's; `fs` lists only mount-table entries the walk saw. | ADR-0005 §6; unknown tokens stay unknown (SCAN-031). |
+| 2026-12-01 | T2.2 | Children are ordered by allocated total desc, then name bytes asc, then preorder; `inodes` counts non-directories with known metadata that are not hard-link secondaries. | ADR-0005 §5 and §4 (METR-012). |
 
 ## Gate G2 status
 
@@ -40,6 +51,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T1.2 | `94c8432` | closed stdout exits 0 silently; `disk-cli` 18 tests green. |
 | T1.3 | `65d8bc9` | macOS reader wired; oracle compiles cross-target; macOS run pending. |
 | T1.4 | same docs commit as the G2 record | reminder added to `plan.md` open items; default unchanged. |
+| T2.1 | `e164f2a` | `disk_core::snapshot` types and builder; 28 `disk-core` tests green, quick check green. |
 
 ## Full-verification checklist
 

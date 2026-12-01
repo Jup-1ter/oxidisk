@@ -346,6 +346,53 @@ fn own_sizes_are_derived_from_subtree_totals() {
 }
 
 #[test]
+fn own_alloc_is_unknown_where_the_own_size_was_unknown() {
+    let mut builder = builder();
+    let root = builder
+        .push_node(
+            OsStr::new(""),
+            NodeSpec {
+                parent: None,
+                subtree_len: 2,
+                flags: NodeFlags::ALLOC_UNKNOWN | NodeFlags::INCOMPLETE,
+                alloc_total: 0,
+                apparent_total: 0,
+                files: 1,
+                dirs: 1,
+                inodes: 0,
+                ..NodeSpec::dir()
+            },
+        )
+        .unwrap();
+    let bad = builder
+        .push_node(
+            OsStr::new("bad"),
+            NodeSpec {
+                parent: Some(root),
+                flags: NodeFlags::ALLOC_UNKNOWN | NodeFlags::INCOMPLETE,
+                error: Some(EntryErrorKind::MetadataUnavailable),
+                inodes: 0,
+                ..NodeSpec::file()
+            },
+        )
+        .unwrap();
+    builder.set_file_ids(file_ids(&[root]));
+    builder.set_errors(SideTable::from_rows(vec![(
+        bad,
+        EntryError {
+            kind: EntryErrorKind::MetadataUnavailable,
+            os_code: None,
+        },
+    )]));
+    let snapshot = builder.build().unwrap();
+    // The failed entry's own size is unknown, not zero.
+    assert_eq!(snapshot.own_alloc(bad), None);
+    // The root's own size is known; only the child is unknown.
+    assert_eq!(snapshot.own_alloc(root), Some(0));
+    assert_eq!(snapshot.own_apparent(bad), Some(0));
+}
+
+#[test]
 fn side_tables_are_reachable_through_accessors() {
     let Tree {
         snapshot,

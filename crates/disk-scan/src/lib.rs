@@ -2,7 +2,7 @@
 //! [`disk_core::ports::DirReader`]; contains no OS-specific code.
 //!
 //! [`scan`] walks a tree on a dedicated thread pool (ADR-0002), reports
-//! coalesced progress, and returns a [`ScanResult`]: nodes in depth-first
+//! coalesced progress, and returns a [`Snapshot`]: nodes in depth-first
 //! preorder with sizes aggregated per subtree. The result depends only on
 //! the filesystem content, never on thread scheduling (ADR-0006).
 //!
@@ -15,7 +15,6 @@ mod exclude;
 #[cfg(any(test, feature = "fake-fs"))]
 pub mod fake;
 mod finalize;
-mod model;
 mod progress;
 mod walk;
 
@@ -25,11 +24,18 @@ mod tests;
 use std::time::{Instant, SystemTime};
 
 use disk_core::ports::{DirReader, EntryError, EntryErrorKind, EntryKind, MountInfo};
+use disk_core::snapshot::Snapshot;
 
 pub use config::{CancelToken, MountPolicy, ScanConfig, default_workers};
 pub use event::{ScanEvent, ScanProgress, ScanState, ScanSummary, ScanWarning};
 pub use exclude::Exclusions;
-pub use model::{Children, Node, NodeFlags, NodeId, ScanError, ScanResult};
+
+/// Converts an index to `u32`. Callers have established that counts fit
+/// (`finalize` rejects results with more than `u32::MAX` nodes); the
+/// saturation only exists to avoid a lossy cast.
+pub(crate) fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
 
 /// How long [`scan`] waits for its worker threads to exit after the walk.
 const POOL_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -42,7 +48,7 @@ const POOL_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5)
 )]
 pub enum ScanOutcome {
     /// The scan finished; the result may still contain per-entry errors.
-    Completed(ScanResult),
+    Completed(Snapshot),
     /// The scan was cancelled; no partial data is returned (spec SCAN-021).
     Cancelled,
     /// The root itself is unusable (cannot be inspected, no metadata), or
@@ -145,6 +151,8 @@ pub fn scan<R: DirReader>(
         let mut result = finalize::finalize(
             root_rec,
             records,
+            mounts,
+            reader.capabilities(),
             config.root.clone(),
             started_at,
             shared.take_warnings(),
@@ -152,13 +160,13 @@ pub fn scan<R: DirReader>(
         .map_err(|_| io_error())?;
         // Taken after `finalize` returns so that the reported wall time covers
         // the whole scan, aggregation included (spec SCAN-022).
-        result.elapsed = start.elapsed();
+        result = result.with_elapsed(start.elapsed());
         Ok(Some(result))
     });
 
     match finalized {
         Ok(Some(result)) => {
-            on_event(ScanEvent::Completed(result.summary()));
+            on_event(ScanEvent::Completed(*result.summary()));
             ScanOutcome::Completed(result)
         }
         Ok(None) => ScanOutcome::Cancelled,

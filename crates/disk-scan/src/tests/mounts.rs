@@ -1,10 +1,11 @@
 //! Mount policies, pseudo filesystems and automounts (SCAN-014, SCAN-017).
 
 use disk_core::ports::{FsToken, MountClass, MountToken};
+use disk_core::snapshot::NodeFlags;
 
-use super::{at, config, exists, run};
+use super::{at, config, exists, node, root, run};
 use crate::fake::{DIR_SIZE, FakeFs, FakeFsBuilder};
-use crate::{MountPolicy, NodeFlags, ScanWarning};
+use crate::{MountPolicy, ScanWarning};
 
 const OTHER: MountToken = MountToken::new(2);
 const BIND: MountToken = MountToken::new(3);
@@ -60,10 +61,10 @@ fn stay_on_mount_is_the_default_and_does_not_cross() {
         ("/proc", NodeFlags::PSEUDO_SKIPPED),
         ("/net", NodeFlags::AUTOMOUNT),
     ] {
-        let n = r.node(at(&r, p));
-        assert!(n.flags.contains(flag), "{p}");
+        let n = node(&r, at(&r, p));
+        assert!(n.flags().contains(flag), "{p}");
         assert_eq!(
-            (n.total_apparent, n.total_allocated, n.files, n.dirs),
+            (n.apparent_total(), n.alloc_total(), n.files(), n.dirs()),
             (0, 0, 0, 0),
             "{p}"
         );
@@ -71,9 +72,9 @@ fn stay_on_mount_is_the_default_and_does_not_cross() {
         assert_eq!(r.children(at(&r, p)).count(), 0);
     }
     // Recorded with their own size, but nothing counted: root + /mnt + file.
-    assert_eq!(r.root().total_apparent, 10 + 2 * DIR_SIZE);
-    assert_eq!((r.root().files, r.root().dirs), (1, 2));
-    assert!(!r.root().flags.contains(NodeFlags::INCOMPLETE));
+    assert_eq!(root(&r).apparent_total(), 10 + 2 * DIR_SIZE);
+    assert_eq!((root(&r).files(), root(&r).dirs()), (1, 2));
+    assert!(!root(&r).flags().contains(NodeFlags::INCOMPLETE));
 }
 
 // covers: SCAN-014
@@ -85,22 +86,26 @@ fn stay_on_filesystem_enters_bind_mounts_of_the_same_filesystem_only() {
     let r = run(&fs, &cfg);
     assert!(exists(&r, "/mnt/bind/data"));
     assert!(
-        !r.node(at(&r, "/mnt/bind"))
-            .flags
+        !node(&r, at(&r, "/mnt/bind"))
+            .flags()
             .contains(NodeFlags::MOUNT_BOUNDARY)
     );
     assert!(
-        r.node(at(&r, "/mnt/other"))
-            .flags
+        node(&r, at(&r, "/mnt/other"))
+            .flags()
             .contains(NodeFlags::MOUNT_BOUNDARY)
     );
     assert!(!fs.was_listed("/mnt/other"));
     assert!(
-        r.node(at(&r, "/proc"))
-            .flags
+        node(&r, at(&r, "/proc"))
+            .flags()
             .contains(NodeFlags::PSEUDO_SKIPPED)
     );
-    assert!(r.node(at(&r, "/net")).flags.contains(NodeFlags::AUTOMOUNT));
+    assert!(
+        node(&r, at(&r, "/net"))
+            .flags()
+            .contains(NodeFlags::AUTOMOUNT)
+    );
 }
 
 // covers: SCAN-014
@@ -113,13 +118,17 @@ fn cross_all_enters_regular_mounts_but_not_pseudo_or_automounts() {
     assert!(exists(&r, "/mnt/other/data"));
     assert!(exists(&r, "/mnt/bind/data"));
     assert!(
-        r.node(at(&r, "/proc"))
-            .flags
+        node(&r, at(&r, "/proc"))
+            .flags()
             .contains(NodeFlags::PSEUDO_SKIPPED)
     );
     assert!(!fs.was_listed("/proc"));
     // SCAN-017: automounts are never entered in M1, whatever the policy.
-    assert!(r.node(at(&r, "/net")).flags.contains(NodeFlags::AUTOMOUNT));
+    assert!(
+        node(&r, at(&r, "/net"))
+            .flags()
+            .contains(NodeFlags::AUTOMOUNT)
+    );
     assert!(!fs.was_listed("/net"));
 }
 
@@ -133,8 +142,8 @@ fn pseudo_filesystems_are_entered_only_on_request() {
     let r = run(&fs, &cfg);
     assert!(exists(&r, "/proc/cpuinfo"));
     assert!(
-        !r.node(at(&r, "/proc"))
-            .flags
+        !node(&r, at(&r, "/proc"))
+            .flags()
             .contains(NodeFlags::PSEUDO_SKIPPED)
     );
 
@@ -143,8 +152,8 @@ fn pseudo_filesystems_are_entered_only_on_request() {
     cfg.include_pseudo = true;
     let r = run(&fs, &cfg);
     assert!(
-        r.node(at(&r, "/proc"))
-            .flags
+        node(&r, at(&r, "/proc"))
+            .flags()
             .contains(NodeFlags::MOUNT_BOUNDARY)
     );
 }
@@ -157,7 +166,7 @@ fn scanning_inside_a_mount_uses_that_mount_as_the_boundary() {
     cfg.root = "/mnt/other".into();
     let r = run(&fs, &cfg);
     assert!(exists(&r, "/data"));
-    assert_eq!(r.root().files, 1);
+    assert_eq!(root(&r).files(), 1);
 
     // The root of a pseudo filesystem can be scanned explicitly.
     cfg.root = "/proc".into();
@@ -181,7 +190,11 @@ fn automount_flag_on_the_entry_is_enough_to_skip_it() {
     let mut cfg = config(1);
     cfg.mount_policy = MountPolicy::CrossAll;
     let r = run(&fs, &cfg);
-    assert!(r.node(at(&r, "/auto")).flags.contains(NodeFlags::AUTOMOUNT));
+    assert!(
+        node(&r, at(&r, "/auto"))
+            .flags()
+            .contains(NodeFlags::AUTOMOUNT)
+    );
     assert!(!fs.was_listed("/auto"));
 }
 
@@ -196,8 +209,8 @@ fn volume_aliases_are_never_entered() {
     cfg.mount_policy = MountPolicy::CrossAll;
     let r = run(&fs, &cfg);
     assert!(
-        r.node(at(&r, "/System/Volumes/Data"))
-            .flags
+        node(&r, at(&r, "/System/Volumes/Data"))
+            .flags()
             .contains(NodeFlags::MOUNT_BOUNDARY)
     );
     assert!(!fs.was_listed("/System/Volumes/Data"));
@@ -215,8 +228,8 @@ fn unknown_mounts_count_as_other_filesystems_and_warn() {
     cfg.mount_policy = MountPolicy::StayOnFilesystem;
     let r = run(&fs, &cfg);
     assert!(
-        r.node(at(&r, "/mystery"))
-            .flags
+        node(&r, at(&r, "/mystery"))
+            .flags()
             .contains(NodeFlags::MOUNT_BOUNDARY)
     );
     assert_eq!(

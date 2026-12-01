@@ -15,7 +15,7 @@ use crate::names::NameArena;
 use crate::ports::{Capabilities, EntryError, EntryErrorKind, FileId};
 use crate::snapshot::node::{ERROR_KIND_COUNT, NodeFlags, NodeId, NodeKind, NodeRec, error_code};
 use crate::snapshot::side::{SideTable, SideTableError};
-use crate::snapshot::{FsInfo, Snapshot, SnapshotError, Summary};
+use crate::snapshot::{FsInfo, ScanWarning, Snapshot, SnapshotError, Summary};
 
 /// Final values of one node, as the builder stores them.
 ///
@@ -103,6 +103,7 @@ pub struct SnapshotBuilder {
     reference_time: SystemTime,
     capabilities: Capabilities,
     elapsed: Duration,
+    warnings: Vec<ScanWarning>,
 }
 
 impl SnapshotBuilder {
@@ -126,6 +127,7 @@ impl SnapshotBuilder {
             reference_time,
             capabilities,
             elapsed: Duration::ZERO,
+            warnings: Vec::new(),
         }
     }
 
@@ -205,6 +207,11 @@ impl SnapshotBuilder {
         self.elapsed = elapsed;
     }
 
+    /// Sets the non-fatal warnings; the builder sorts and deduplicates them.
+    pub fn set_warnings(&mut self, warnings: Vec<ScanWarning>) {
+        self.warnings = warnings;
+    }
+
     /// Validates all invariants and freezes the snapshot.
     ///
     /// Validation order is structural (`subtree_len`, parents), then side
@@ -227,6 +234,7 @@ impl SnapshotBuilder {
             reference_time,
             capabilities,
             elapsed,
+            warnings,
         } = self;
 
         validate_structure(&nodes)?;
@@ -240,6 +248,10 @@ impl SnapshotBuilder {
             &fs,
         )?;
         let error_counts = validate_consistency(&nodes, &errors, &hardlinks, &file_ids)?;
+
+        let mut warnings = warnings;
+        warnings.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        warnings.dedup();
 
         let root = nodes.first().copied().ok_or(SnapshotError::Empty)?;
         let summary = Summary {
@@ -267,6 +279,7 @@ impl SnapshotBuilder {
             capabilities,
             summary,
             error_counts,
+            warnings,
         })
     }
 }
@@ -454,6 +467,7 @@ fn validate_consistency(
     for (index, node) in nodes.iter().enumerate() {
         let id = id_at(index);
         if (node.kind() == NodeKind::Dir || node.flags().contains(NodeFlags::HARDLINK_SECONDARY))
+            && node.raw_error_code() == 0
             && file_ids.get(id).is_none()
         {
             return Err(SnapshotError::FileIdMissing { id });

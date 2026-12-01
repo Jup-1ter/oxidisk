@@ -13,8 +13,11 @@ mod props;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use disk_core::ports::EntryErrorKind;
+use disk_core::snapshot::{NodeId, NodeRec, Snapshot};
+
 use crate::fake::FakeFs;
-use crate::{CancelToken, NodeId, ScanConfig, ScanOutcome, ScanResult, scan};
+use crate::{CancelToken, ScanConfig, ScanOutcome, scan};
 
 /// Config rooted at `/` with `workers` threads.
 pub(super) fn config(workers: usize) -> ScanConfig {
@@ -24,7 +27,7 @@ pub(super) fn config(workers: usize) -> ScanConfig {
 }
 
 /// Scans `fs` with `cfg`; panics unless the scan completes.
-pub(super) fn run(fs: &FakeFs, cfg: &ScanConfig) -> ScanResult {
+pub(super) fn run(fs: &FakeFs, cfg: &ScanConfig) -> Snapshot {
     let out = scan(fs, fs.mounts(), cfg, &CancelToken::new(), &|_| {});
     match out {
         ScanOutcome::Completed(r) => r,
@@ -32,14 +35,39 @@ pub(super) fn run(fs: &FakeFs, cfg: &ScanConfig) -> ScanResult {
     }
 }
 
+/// The record of `id`; panics if it does not belong to the snapshot.
+pub(super) fn node(res: &Snapshot, id: NodeId) -> &NodeRec {
+    res.node(id)
+        .unwrap_or_else(|| panic!("node {id} is not in the snapshot"))
+}
+
+/// The root record.
+pub(super) fn root(res: &Snapshot) -> &NodeRec {
+    node(res, NodeId::ROOT)
+}
+
+/// Number of errors of one class (the snapshot stores a fixed array).
+pub(super) fn error_count(res: &Snapshot, kind: EntryErrorKind) -> u64 {
+    let index = match kind {
+        EntryErrorKind::PermissionDenied(_) => 0,
+        EntryErrorKind::NotFound => 1,
+        EntryErrorKind::Io => 2,
+        EntryErrorKind::BrokenSymlink => 3,
+        EntryErrorKind::ChangedDuringScan => 4,
+        EntryErrorKind::MetadataUnavailable => 5,
+        EntryErrorKind::FilesystemUnavailable => 6,
+    };
+    res.error_counts().get(index).copied().unwrap_or(0)
+}
+
 /// Finds the node at an absolute fake path.
-pub(super) fn at(res: &ScanResult, path: impl AsRef<Path>) -> NodeId {
+pub(super) fn at(res: &Snapshot, path: impl AsRef<Path>) -> NodeId {
     let mut cur = NodeId::ROOT;
     for comp in path.as_ref().components() {
         if let std::path::Component::Normal(name) = comp {
             cur = res
                 .children(cur)
-                .find(|&c| res.name(c) == name)
+                .find(|&c| res.name(c) == Some(name))
                 .unwrap_or_else(|| panic!("no node {:?}", path.as_ref()));
         }
     }
@@ -47,11 +75,11 @@ pub(super) fn at(res: &ScanResult, path: impl AsRef<Path>) -> NodeId {
 }
 
 /// Whether the path exists in the result.
-pub(super) fn exists(res: &ScanResult, path: impl AsRef<Path>) -> bool {
+pub(super) fn exists(res: &Snapshot, path: impl AsRef<Path>) -> bool {
     let mut cur = NodeId::ROOT;
     for comp in path.as_ref().components() {
         if let std::path::Component::Normal(name) = comp {
-            match res.children(cur).find(|&c| res.name(c) == name) {
+            match res.children(cur).find(|&c| res.name(c) == Some(name)) {
                 Some(c) => cur = c,
                 None => return false,
             }

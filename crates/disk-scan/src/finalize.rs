@@ -5,8 +5,9 @@
 //!    comparing their positions in this order, so the *first* name of a
 //!    hard-linked file in it is the canonical one (ADR-0006).
 //! 2. Deduplicate hard links; flag external links.
-//! 3. Aggregate bottom-up.
-//! 4. Re-order children by size and emit the final preorder.
+//! 3. Aggregate bottom-up, including the unique-inode count (METR-012).
+//! 4. Re-order children by allocated total and build the immutable
+//!    [`Snapshot`] through [`SnapshotBuilder`] (ADR-0005 §5).
 //!
 //! Nothing here depends on thread scheduling: the input is a set of
 //! directory records whose content is fixed by the filesystem.
@@ -18,19 +19,16 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use disk_core::names::NameArena;
-use disk_core::ports::{EntryErrorKind, EntryKind, FileId};
+use disk_core::ports::{Capabilities, EntryKind, FileId, FsToken, MountInfo, MountToken};
+use disk_core::snapshot::{
+    FsInfo, NodeFlags, NodeId, NodeKind, NodeSpec, ScanWarning, SideTable, Snapshot,
+    SnapshotBuilder, SnapshotError,
+};
 
-use crate::event::ScanWarning;
-use crate::model::{Node, NodeFlags, NodeId, ScanError, ScanResult, to_u32};
+use crate::to_u32;
 use crate::walk::{DirRecord, LinkRec, Rec};
-
-/// The result would not fit the 32-bit node and name indices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("scan result exceeds the supported size (u32 nodes or name bytes)")]
-pub(crate) struct TooLarge;
 
 const NO_PARENT: u32 = u32::MAX;
 
@@ -43,6 +41,7 @@ struct Pre {
     total_allocated: u64,
     files: u32,
     dirs: u32,
+    inodes: u32,
 }
 
 impl Pre {
@@ -55,6 +54,7 @@ impl Pre {
             total_allocated: 0,
             files: 0,
             dirs: 0,
+            inodes: 0,
         }
     }
 }
@@ -175,23 +175,33 @@ fn layout_by_name(
 /// of each file identity is canonical; the others are secondary. If the
 /// reported link count exceeds the names found, all names are flagged
 /// external (ADR-0006, METR-012).
-fn dedup_links(pre: &mut [Pre], mut links: Vec<LinkEntry>) {
-    links.sort_by_key(|&(id, _, idx)| (id, idx));
-    for group in links.chunk_by(|a, b| a.0 == b.0) {
+///
+/// Returns the `(secondary, canonical)` pairs for the side table.
+fn dedup_links(pre: &mut [Pre], links: &[LinkEntry]) -> Vec<(u32, u32)> {
+    let mut sorted = links.to_vec();
+    sorted.sort_by_key(|&(id, _, idx)| (id, idx));
+    let mut secondaries = Vec::new();
+    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
         let max_count = group.iter().map(|l| l.1).max().unwrap_or(0);
         let external = max_count > group.len() as u64;
-        for (n, &(_, _, idx)) in group.iter().enumerate() {
+        let mut canonical: Option<u32> = None;
+        for &(_, _, idx) in group {
             let Some(p) = pre.get_mut(idx as usize) else {
                 continue;
             };
-            if n > 0 {
-                p.rec.flags |= NodeFlags::HARDLINK_SECONDARY;
+            match canonical {
+                None => canonical = Some(idx),
+                Some(c) => {
+                    p.rec.flags |= NodeFlags::HARDLINK_SECONDARY;
+                    secondaries.push((idx, c));
+                }
             }
             if external {
                 p.rec.flags |= NodeFlags::EXTERNAL_LINKS;
             }
         }
     }
+    secondaries
 }
 
 /// Phase 3: bottom-up aggregation. Children have larger indices than their
@@ -200,13 +210,19 @@ fn aggregate(pre: &mut [Pre]) {
     for i in (0..pre.len()).rev() {
         let Some(p) = pre.get_mut(i) else { continue };
         let is_dir = p.rec.kind == EntryKind::Dir;
+        let secondary = p.rec.flags.contains(NodeFlags::HARDLINK_SECONDARY);
         if !p.rec.flags.intersects(NodeFlags::NOT_COUNTED) {
             if is_dir {
                 p.dirs = p.dirs.saturating_add(1);
             } else {
                 p.files = p.files.saturating_add(1);
+                // A failure to read the metadata leaves no size and no
+                // identity: such a name is not a unique inode (METR-012).
+                if !secondary && p.rec.meta_known {
+                    p.inodes = p.inodes.saturating_add(1);
+                }
             }
-            if !p.rec.flags.contains(NodeFlags::HARDLINK_SECONDARY) {
+            if !secondary {
                 p.total_apparent = p.total_apparent.saturating_add(p.rec.own_apparent);
                 match p.rec.own_allocated {
                     Some(a) => p.total_allocated = p.total_allocated.saturating_add(a),
@@ -214,27 +230,35 @@ fn aggregate(pre: &mut [Pre]) {
                 }
             }
         }
-        let propagated = p.rec.flags.masked(NodeFlags::PROPAGATING);
-        let (parent, app, alloc, files, dirs) = (
+        let mut propagated = NodeFlags::EMPTY;
+        if p.rec.flags.contains(NodeFlags::INCOMPLETE) {
+            propagated.insert(NodeFlags::INCOMPLETE);
+        }
+        if p.rec.flags.contains(NodeFlags::ALLOC_UNKNOWN) {
+            propagated.insert(NodeFlags::ALLOC_UNKNOWN);
+        }
+        let (parent, app, alloc, files, dirs, inodes) = (
             p.parent,
             p.total_apparent,
             p.total_allocated,
             p.files,
             p.dirs,
+            p.inodes,
         );
         if let Some(q) = pre.get_mut(parent as usize) {
             q.total_apparent = q.total_apparent.saturating_add(app);
             q.total_allocated = q.total_allocated.saturating_add(alloc);
             q.files = q.files.saturating_add(files);
             q.dirs = q.dirs.saturating_add(dirs);
+            q.inodes = q.inodes.saturating_add(inodes);
             q.rec.flags |= propagated;
         }
     }
 }
 
 /// Phase 4a: final preorder with children by allocated total descending,
-/// then apparent total descending, then name bytes. Returns the old index of
-/// every node in the new order.
+/// ties by name bytes ascending, then original preorder (ADR-0005 §5).
+/// Returns the old index of every node in the new order.
 fn order_by_size(pre: &[Pre]) -> Vec<u32> {
     let mut order: Vec<u32> = Vec::with_capacity(pre.len());
     let mut todo: Vec<u32> = vec![0];
@@ -257,7 +281,6 @@ fn order_by_size(pre: &[Pre]) -> Vec<u32> {
             };
             pb.total_allocated
                 .cmp(&pa.total_allocated)
-                .then(pb.total_apparent.cmp(&pa.total_apparent))
                 .then_with(|| {
                     pa.rec
                         .name
@@ -271,102 +294,186 @@ fn order_by_size(pre: &[Pre]) -> Vec<u32> {
     order
 }
 
-/// Phase 4b: moves the data into the final model in the given order.
+/// Filesystem list of a snapshot plus the token → index lookup used while
+/// emitting nodes (ADR-0005 §6).
+#[derive(Default)]
+struct FsIndex {
+    index: HashMap<FsToken, u32>,
+    list: Vec<FsInfo>,
+}
+
+impl FsIndex {
+    /// Index of `token` in the filesystem list, appending it on first use.
+    fn index_of(&mut self, token: FsToken, info: &MountInfo) -> u32 {
+        if let Some(&index) = self.index.get(&token) {
+            return index;
+        }
+        let index = to_u32(self.list.len());
+        self.list.push(FsInfo {
+            token,
+            mount_point: info.mount_point.clone(),
+            fs_type: info.fs_type.clone(),
+        });
+        self.index.insert(token, index);
+        index
+    }
+}
+
+/// Phase 4b: builds the immutable snapshot in the given order.
 ///
-/// `elapsed` is left at zero here; [`scan`](crate::scan) sets it after this
-/// function returns, so the value covers the whole finalize pass (SCAN-022).
+/// The elapsed time is left at zero: [`scan`](crate::scan) measures it after
+/// this function returns, so the value covers the whole finalize pass
+/// (SCAN-022).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one internal call site; a context struct would only move the fields"
+)]
 fn emit(
     mut pre: Vec<Pre>,
     order: &[u32],
+    links: &[LinkEntry],
+    secondaries: &[(u32, u32)],
+    mounts: &[MountInfo],
+    capabilities: Capabilities,
     root_path: PathBuf,
-    started_at: SystemTime,
-    mut warnings: Vec<ScanWarning>,
-) -> Result<ScanResult, TooLarge> {
+    reference_time: SystemTime,
+    warnings: Vec<ScanWarning>,
+) -> Result<Snapshot, SnapshotError> {
     let n = pre.len();
-    let mut new_of_old: Vec<u32> = vec![0; n];
-    for (new, &old) in order.iter().enumerate() {
-        if let Some(slot) = new_of_old.get_mut(old as usize) {
-            *slot = to_u32(new);
-        }
-    }
     let name_bytes: usize = pre
         .iter()
         .map(|p| p.rec.name.as_encoded_bytes().len())
         .sum();
-    let mut names = NameArena::with_capacity(n, name_bytes);
-    let mut nodes: Vec<Node> = Vec::with_capacity(n);
-    let mut symlinks = Vec::new();
+    let mut builder = SnapshotBuilder::new(root_path, reference_time, capabilities);
+    builder.reserve(n, name_bytes);
+
+    let mounts: HashMap<MountToken, &MountInfo> = mounts.iter().map(|m| (m.token, m)).collect();
+    let mut new_of_old: Vec<NodeId> = vec![NodeId::ROOT; n];
+    let mut fs_of_old: Vec<Option<FsToken>> = vec![None; n];
+    let mut fs_table = FsIndex::default();
+    let mut symlinks: Vec<(NodeId, Result<PathBuf, disk_core::ports::EntryError>)> = Vec::new();
     let mut errors = Vec::new();
-    let mut error_counts: HashMap<EntryErrorKind, u64> = HashMap::new();
-    for (new_idx, &old) in order.iter().enumerate() {
+    let mut file_ids: Vec<(NodeId, FileId)> = Vec::new();
+    let mut filesystems: Vec<(NodeId, u32)> = Vec::new();
+
+    for &old in order {
         let Some(p) = pre.get_mut(old as usize) else {
             continue;
         };
-        names.push(&p.rec.name).map_err(|_| TooLarge)?;
-        let id = NodeId(to_u32(new_idx));
-        let parent = (p.parent != NO_PARENT)
-            .then(|| new_of_old.get(p.parent as usize).copied())
-            .flatten()
-            .map(NodeId);
+        let parent = if p.parent == NO_PARENT {
+            None
+        } else {
+            new_of_old.get(p.parent as usize).copied()
+        };
+        let id = builder.push_node(
+            &p.rec.name,
+            NodeSpec {
+                parent,
+                subtree_len: p.subtree_len,
+                kind: NodeKind::from(p.rec.kind),
+                flags: p.rec.flags,
+                error: p.rec.error.as_ref().map(|e| e.kind),
+                mtime: p.rec.mtime,
+                alloc_total: p.total_allocated,
+                apparent_total: p.total_apparent,
+                files: p.files,
+                dirs: p.dirs,
+                inodes: p.inodes,
+            },
+        )?;
+        new_of_old[old as usize] = id;
         if let Some(target) = p.rec.symlink.take() {
             symlinks.push((id, *target));
         }
-        let error_kind = p.rec.error.as_ref().map(|e| e.kind);
-        if let Some(e) = p.rec.error.take() {
-            *error_counts.entry(e.kind).or_insert(0) += 1;
-            errors.push(ScanError { node: id, error: e });
+        if let Some(error) = p.rec.error.take() {
+            errors.push((id, error));
         }
-        nodes.push(Node {
-            parent,
-            subtree_len: p.subtree_len,
-            kind: p.rec.kind,
-            flags: p.rec.flags,
-            error: error_kind,
-            mtime: p.rec.mtime,
-            own_apparent: p.rec.own_apparent,
-            own_allocated: p.rec.own_allocated,
-            total_apparent: p.total_apparent,
-            total_allocated: p.total_allocated,
-            files: p.files,
-            dirs: p.dirs,
-        });
+        if p.rec.kind == EntryKind::Dir
+            && let Some(file_id) = p.rec.file_id
+        {
+            file_ids.push((id, file_id));
+        }
+
+        // Filesystem of the node; a row is stored where it differs from the
+        // parent's (ADR-0005 §6). Unknown tokens stay unknown (SCAN-031).
+        let mount = p.rec.mount.and_then(|token| mounts.get(&token).copied());
+        let fs_token = mount.map(|m| m.filesystem);
+        fs_of_old[old as usize] = fs_token;
+        let parent_fs = if p.parent == NO_PARENT {
+            None
+        } else {
+            fs_of_old.get(p.parent as usize).copied().flatten()
+        };
+        if let (Some(token), Some(info)) = (fs_token, mount) {
+            let index = fs_table.index_of(token, info);
+            if parent_fs != Some(token) {
+                filesystems.push((id, index));
+            }
+        }
     }
 
-    warnings.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-    warnings.dedup();
+    for &(file_id, _, old) in links {
+        if let Some(id) = new_of_old.get(old as usize) {
+            file_ids.push((*id, file_id));
+        }
+    }
+    let mut hardlinks: Vec<(NodeId, NodeId)> = secondaries
+        .iter()
+        .map(|&(secondary, canonical)| {
+            (
+                new_of_old[secondary as usize],
+                new_of_old[canonical as usize],
+            )
+        })
+        .collect();
 
-    Ok(ScanResult {
-        nodes,
-        names,
-        symlinks,
-        errors,
-        error_counts,
-        warnings,
-        root_path,
-        started_at,
-        elapsed: Duration::ZERO,
-    })
+    symlinks.sort_by_key(|(id, _)| *id);
+    errors.sort_by_key(|(id, _)| *id);
+    hardlinks.sort_by_key(|(id, _)| *id);
+    file_ids.sort_by_key(|(id, _)| *id);
+    filesystems.sort_by_key(|(id, _)| *id);
+
+    builder.set_symlinks(SideTable::from_rows(symlinks));
+    builder.set_errors(SideTable::from_rows(errors));
+    builder.set_hardlinks(SideTable::from_rows(hardlinks));
+    builder.set_file_ids(SideTable::from_rows(file_ids));
+    builder.set_filesystems(SideTable::from_rows(filesystems));
+    builder.set_fs(fs_table.list);
+    builder.set_warnings(warnings);
+    builder.build()
 }
 
-/// Builds the final result from the walk's records.
+/// Builds the final snapshot from the walk's records.
 pub(crate) fn finalize(
     root_rec: Rec,
     records: Vec<Option<DirRecord>>,
+    mounts: &[MountInfo],
+    capabilities: Capabilities,
     root_path: PathBuf,
-    started_at: SystemTime,
+    reference_time: SystemTime,
     warnings: Vec<ScanWarning>,
-) -> Result<ScanResult, TooLarge> {
+) -> Result<Snapshot, SnapshotError> {
     let total_entries: usize = 1 + records
         .iter()
         .flatten()
         .map(|r| r.entries.len())
         .sum::<usize>();
     if u32::try_from(total_entries).is_err() {
-        return Err(TooLarge);
+        return Err(SnapshotError::TooManyNodes);
     }
     let Layout { mut pre, links } = layout_by_name(root_rec, records, total_entries);
-    dedup_links(&mut pre, links);
+    let secondaries = dedup_links(&mut pre, &links);
     aggregate(&mut pre);
     let order = order_by_size(&pre);
-    emit(pre, &order, root_path, started_at, warnings)
+    emit(
+        pre,
+        &order,
+        &links,
+        &secondaries,
+        mounts,
+        capabilities,
+        root_path,
+        reference_time,
+        warnings,
+    )
 }

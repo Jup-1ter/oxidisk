@@ -80,7 +80,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 
 **Goal:** the compact immutable model with all aggregates.
 
-- [ ] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
+- [x] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
 - [ ] External-link flag and name/inode/byte metrics (METR-012) on the compact snapshot
 - [ ] Dataless flag (MAC-003)
 - [ ] Aggregates: sizes, counts, completeness, per-directory age histogram
@@ -92,6 +92,8 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 **ADRs due:** 0005 (layout and metric semantics), 0007 (age model).
 **Covers:** METR-003/004/012/030–033; SCAN-032; MAC-003 (flag); PERF-006; MEM-001.
 **Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
+
+**Measured** (`cargo bench -p disk-scan`, criterion 0.7, medians, `scan` + `finalize` on 1 000 000 fake entries): 623 ms with 1 worker, 538 ms with 4, 522 ms with 8, 535 ms with 16. The compact snapshot is now built inside this measurement, so this is the PERF-006 reference from M2 on. Numbers are from the developer's machine and are not a CI gate.
 
 ## M3 — Treemap engine (parallel track)
 

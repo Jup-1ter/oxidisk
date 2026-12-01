@@ -4,8 +4,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use disk_core::ports::{EntryErrorKind, EntryKind};
-use disk_scan::{NodeFlags, ScanResult};
+use disk_core::snapshot::{NodeFlags, NodeKind, Snapshot};
 use serde_json::{Value, json};
 
 /// Error kinds in output order, with their stable JSON names.
@@ -18,18 +17,6 @@ const ERROR_KINDS: [&str; 7] = [
     "metadata_unavailable",
     "filesystem_unavailable",
 ];
-
-const fn error_kind_index(kind: EntryErrorKind) -> usize {
-    match kind {
-        EntryErrorKind::PermissionDenied(_) => 0,
-        EntryErrorKind::NotFound => 1,
-        EntryErrorKind::Io => 2,
-        EntryErrorKind::BrokenSymlink => 3,
-        EntryErrorKind::ChangedDuringScan => 4,
-        EntryErrorKind::MetadataUnavailable => 5,
-        EntryErrorKind::FilesystemUnavailable => 6,
-    }
-}
 
 /// Entries recorded but not entered or counted.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -67,7 +54,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    pub(crate) fn from_result(result: &ScanResult) -> Self {
+    pub(crate) fn from_result(result: &Snapshot) -> Self {
         let summary = result.summary();
         let mut report = Self {
             root: result.root_path().to_path_buf(),
@@ -87,13 +74,11 @@ impl Report {
             warnings: result.warnings().len() as u64,
             elapsed: summary.elapsed,
         };
-        for (kind, count) in result.error_counts() {
-            if let Some(slot) = report.errors_by_kind.get_mut(error_kind_index(*kind)) {
-                *slot += count;
-            }
+        for (slot, count) in report.errors_by_kind.iter_mut().zip(result.error_counts()) {
+            *slot += *count;
         }
-        for node in result.nodes() {
-            let flags = node.flags;
+        for (id, node) in result.nodes() {
+            let flags = node.flags();
             if flags.contains(NodeFlags::MOUNT_BOUNDARY) {
                 report.skipped.mount_boundary += 1;
             }
@@ -106,7 +91,7 @@ impl Report {
             if flags.contains(NodeFlags::EXCLUDED) {
                 report.skipped.excluded += 1;
             }
-            if flags.intersects(NodeFlags::NOT_COUNTED) || node.kind == EntryKind::Dir {
+            if flags.intersects(NodeFlags::NOT_COUNTED) || node.kind() == NodeKind::Dir {
                 continue;
             }
             if flags.contains(NodeFlags::EXTERNAL_LINKS) {
@@ -114,8 +99,12 @@ impl Report {
             }
             if flags.contains(NodeFlags::HARDLINK_SECONDARY) {
                 report.hardlink_secondary_names += 1;
-                report.hardlink_deduped_apparent += node.own_apparent;
-                report.hardlink_deduped_allocated += node.own_allocated.unwrap_or(0);
+                // The secondary carries no bytes; the canonical name's own
+                // size is the amount that was counted once (METR-011).
+                if let Some(canonical) = result.hardlink_canonical(id) {
+                    report.hardlink_deduped_apparent += result.own_apparent(canonical).unwrap_or(0);
+                    report.hardlink_deduped_allocated += result.own_alloc(canonical).unwrap_or(0);
+                }
             }
         }
         report

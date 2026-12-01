@@ -1,15 +1,15 @@
 //! Property tests (docs/testing.md §4): aggregation, completeness, preorder
 //! layout, and independence from worker count and scheduling.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
-use disk_core::ports::{EntryErrorKind, EntryKind};
+use disk_core::ports::EntryErrorKind;
+use disk_core::snapshot::{NodeFlags, NodeId, NodeKind, NodeRec, Snapshot};
 use proptest::prelude::*;
 
 use super::{config, run};
 use crate::fake::{FakeFs, GenSpec, Jittery, generate};
-use crate::model::to_u32;
-use crate::{NodeFlags, NodeId, ScanResult};
 
 /// Totals computed straight from the fake filesystem, independently of the scanner.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -70,170 +70,188 @@ fn oracle(fs: &FakeFs) -> Expect {
     e
 }
 
-fn id_of(i: usize) -> NodeId {
-    NodeId(to_u32(i))
-}
-
 /// Preorder layout: ranges nest, parents precede children, children
 /// partition the range after their parent.
-fn check_layout(r: &ScanResult) {
-    let nodes = r.nodes();
+fn check_layout(r: &Snapshot) {
+    let nodes: Vec<(NodeId, &NodeRec)> = r.nodes().collect();
     let count = nodes.len();
-    assert_eq!(nodes[0].subtree_len as usize, count);
-    assert_eq!(nodes[0].parent, None);
-    for (i, node) in nodes.iter().enumerate() {
-        let len = node.subtree_len as usize;
+    let root = nodes[0].1;
+    assert_eq!(root.subtree_len() as usize, count);
+    assert_eq!(root.parent(), None);
+    for (i, (id, node)) in nodes.iter().enumerate() {
+        let len = node.subtree_len() as usize;
         assert!(len >= 1 && i + len <= count, "range of {i}");
-        if let Some(parent) = node.parent {
+        if let Some(parent) = node.parent() {
             let parent = parent.index();
             assert!(parent < i);
-            let pn = &nodes[parent];
+            let pn = nodes[parent].1;
             assert!(
-                i + len <= parent + pn.subtree_len as usize,
+                i + len <= parent + pn.subtree_len() as usize,
                 "child range inside parent"
             );
-            assert_eq!(pn.kind, EntryKind::Dir);
+            assert_eq!(pn.kind(), NodeKind::Dir);
         }
         let mut next = i + 1;
         let mut kids = 0_u32;
-        for child in r.children(id_of(i)) {
+        for child in r.children(*id) {
             assert_eq!(child.index(), next);
-            assert_eq!(nodes[child.index()].parent, Some(id_of(i)));
-            next += nodes[child.index()].subtree_len as usize;
+            assert_eq!(nodes[child.index()].1.parent(), Some(*id));
+            next += nodes[child.index()].1.subtree_len() as usize;
             kids += 1;
         }
         assert_eq!(next, i + len);
         if kids > 0 {
-            assert_eq!(node.kind, EntryKind::Dir);
+            assert_eq!(node.kind(), NodeKind::Dir);
         }
     }
 }
 
 /// Sums, counts, flag propagation, secondaries. Returns the number of secondaries.
-fn check_aggregation(r: &ScanResult) -> u64 {
-    let nodes = r.nodes();
+fn check_aggregation(r: &Snapshot) -> u64 {
     let mut secondaries = 0_u64;
-    for (i, node) in nodes.iter().enumerate() {
+    for (id, node) in r.nodes() {
         assert!(
-            !node.flags.intersects(NodeFlags::NOT_COUNTED),
+            !node.flags().intersects(NodeFlags::NOT_COUNTED),
             "no mounts or exclusions in these trees"
         );
-        let secondary = node.flags.contains(NodeFlags::HARDLINK_SECONDARY);
+        let secondary = node.flags().contains(NodeFlags::HARDLINK_SECONDARY);
         if secondary {
             secondaries += 1;
-            assert_ne!(node.kind, EntryKind::Dir);
+            assert_ne!(node.kind(), NodeKind::Dir);
             // Secondaries add zero to every total.
-            assert_eq!((node.total_apparent, node.total_allocated), (0, 0));
+            assert_eq!((node.apparent_total(), node.alloc_total()), (0, 0));
         }
-        let mut apparent = if secondary { 0 } else { node.own_apparent };
+        let mut apparent = if secondary {
+            0
+        } else {
+            r.own_apparent(id).unwrap_or(0)
+        };
         let mut allocated = if secondary {
             0
         } else {
-            node.own_allocated.unwrap_or(0)
+            r.own_alloc(id).unwrap_or(0)
         };
-        let (mut files, mut dirs) = (0_u64, 0_u64);
+        let (mut files, mut dirs, mut inodes) = (0_u64, 0_u64, 0_u64);
         let mut incomplete_child = false;
         let mut unknown_child = false;
-        for child in r.children(id_of(i)) {
-            let cn = &nodes[child.index()];
-            apparent += cn.total_apparent;
-            allocated += cn.total_allocated;
-            files += u64::from(cn.files);
-            dirs += u64::from(cn.dirs);
-            incomplete_child |= cn.flags.contains(NodeFlags::INCOMPLETE);
-            unknown_child |= cn.flags.contains(NodeFlags::ALLOC_UNKNOWN);
+        for child in r.children(id) {
+            let cn = r
+                .node(child)
+                .unwrap_or_else(|| panic!("child {child} of {id}"));
+            apparent += cn.apparent_total();
+            allocated += cn.alloc_total();
+            files += u64::from(cn.files());
+            dirs += u64::from(cn.dirs());
+            inodes += u64::from(cn.inodes());
+            incomplete_child |= cn.flags().contains(NodeFlags::INCOMPLETE);
+            unknown_child |= cn.flags().contains(NodeFlags::ALLOC_UNKNOWN);
         }
-        if node.kind == EntryKind::Dir {
+        if node.kind() == NodeKind::Dir {
             dirs += 1;
         } else {
             files += 1;
         }
-        assert_eq!(node.total_apparent, apparent, "apparent of {i}");
-        assert_eq!(node.total_allocated, allocated, "allocated of {i}");
+        assert_eq!(node.apparent_total(), apparent, "apparent of {id}");
+        assert_eq!(node.alloc_total(), allocated, "allocated of {id}");
         assert_eq!(
-            (u64::from(node.files), u64::from(node.dirs)),
+            (u64::from(node.files()), u64::from(node.dirs())),
             (files, dirs),
-            "counts of {i}"
+            "counts of {id}"
+        );
+
+        // METR-012: at most one unique inode per counted name; directories
+        // and secondaries add none of their own.
+        let own_inodes = u64::from(node.inodes()).saturating_sub(inodes);
+        if node.kind() == NodeKind::Dir || secondary {
+            assert_eq!(own_inodes, 0, "inode count of {id}");
+        } else {
+            assert!(own_inodes <= 1, "at most one inode per name at {id}");
+        }
+        assert!(
+            u64::from(node.inodes()) <= u64::from(node.files()),
+            "inodes are a subset of names at {id}"
         );
 
         // Completeness propagates to all ancestors, and only from real causes.
         if incomplete_child {
             assert!(
-                node.flags.contains(NodeFlags::INCOMPLETE),
-                "ancestor {i} incomplete"
+                node.flags().contains(NodeFlags::INCOMPLETE),
+                "ancestor {id} incomplete"
             );
         }
         if unknown_child {
-            assert!(node.flags.contains(NodeFlags::ALLOC_UNKNOWN));
+            assert!(node.flags().contains(NodeFlags::ALLOC_UNKNOWN));
         }
         if node
-            .error
+            .error()
             .is_some_and(|k| k != EntryErrorKind::BrokenSymlink)
         {
             assert!(
-                node.flags.contains(NodeFlags::INCOMPLETE),
-                "error node {i} incomplete"
+                node.flags().contains(NodeFlags::INCOMPLETE),
+                "error node {id} incomplete"
             );
         }
-        if node.flags.contains(NodeFlags::INCOMPLETE) && node.error.is_none() {
-            assert!(incomplete_child, "incomplete without cause at {i}");
+        if node.flags().contains(NodeFlags::INCOMPLETE) && node.error().is_none() {
+            assert!(incomplete_child, "incomplete without cause at {id}");
         }
     }
     secondaries
 }
 
-/// Children are sorted by allocated desc, apparent desc, name.
-fn check_order(r: &ScanResult) {
-    let nodes = r.nodes();
-    for i in 0..nodes.len() {
-        let ids: Vec<NodeId> = r.children(id_of(i)).collect();
+/// Children are sorted by allocated desc, then name bytes (ADR-0005 §5).
+fn check_order(r: &Snapshot) {
+    for (id, _) in r.nodes() {
+        let ids: Vec<NodeId> = r.children(id).collect();
         for pair in ids.windows(2) {
             let key = |id: NodeId| {
-                let n = &nodes[id.index()];
-                (
-                    std::cmp::Reverse(n.total_allocated),
-                    std::cmp::Reverse(n.total_apparent),
-                    r.name_bytes(id),
-                )
+                let n = r.node(id).unwrap();
+                (Reverse(n.alloc_total()), r.name_bytes(id))
             };
             assert!(key(pair[0]) <= key(pair[1]));
         }
     }
 }
 
-fn check_invariants(r: &ScanResult, fs: &FakeFs) {
+fn check_invariants(r: &Snapshot, fs: &FakeFs) {
     check_layout(r);
     let secondaries = check_aggregation(r);
     check_order(r);
 
     // Totals equal the sum over unique inodes plus directory own sizes.
-    let nodes = r.nodes();
+    let (_, root) = r
+        .nodes()
+        .next()
+        .unwrap_or_else(|| panic!("snapshot is empty"));
     let e = oracle(fs);
-    let root = &nodes[0];
-    assert_eq!(root.total_apparent, e.apparent);
-    assert_eq!(root.total_allocated, e.allocated);
+    assert_eq!(root.apparent_total(), e.apparent);
+    assert_eq!(root.alloc_total(), e.allocated);
     assert_eq!(
-        root.flags.contains(NodeFlags::ALLOC_UNKNOWN),
+        root.flags().contains(NodeFlags::ALLOC_UNKNOWN),
         e.alloc_unknown
     );
-    assert_eq!(root.flags.contains(NodeFlags::INCOMPLETE), e.incomplete);
+    assert_eq!(root.flags().contains(NodeFlags::INCOMPLETE), e.incomplete);
     assert_eq!(
-        (u64::from(root.files), u64::from(root.dirs)),
+        (u64::from(root.files()), u64::from(root.dirs())),
         (e.files, e.dirs)
     );
-    // Exactly one name per inode carries the bytes.
+    // METR-012: unique inodes attributed to the whole tree, and exactly one
+    // name per inode carries the bytes.
+    assert_eq!(u64::from(root.inodes()), e.inodes);
     assert_eq!(secondaries, e.names - e.inodes);
+    assert_eq!(
+        u64::from(root.files()) - u64::from(root.inodes()),
+        (e.files - e.names) + secondaries
+    );
     // The error list agrees with the per-node errors, sorted by node.
-    let with_error: Vec<NodeId> = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.error.is_some())
-        .map(|(i, _)| id_of(i))
+    let with_error: Vec<NodeId> = r
+        .nodes()
+        .filter(|(_, n)| n.error().is_some())
+        .map(|(id, _)| id)
         .collect();
-    let listed: Vec<NodeId> = r.errors().iter().map(|x| x.node).collect();
+    let listed: Vec<NodeId> = r.errors().rows().iter().map(|(id, _)| *id).collect();
     assert_eq!(listed, with_error);
     assert_eq!(
-        r.error_counts().values().sum::<u64>(),
+        r.error_counts().iter().sum::<u64>(),
         r.errors().len() as u64
     );
 }
@@ -264,7 +282,7 @@ fn spec_strategy() -> impl Strategy<Value = GenSpec> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, failure_persistence: None, ..ProptestConfig::default() })]
 
-    // covers: METR-010, METR-011, SCAN-031, SCAN-030, SCAN-020
+    // covers: METR-010, METR-011, METR-012, SCAN-031, SCAN-030, SCAN-020
     #[test]
     fn aggregation_invariants_and_scheduling_independence(spec in spec_strategy()) {
         let fs = generate(&spec);
@@ -290,7 +308,7 @@ proptest! {
     }
 }
 
-// covers: METR-011
+// covers: METR-011, METR-012
 #[test]
 fn hard_link_heavy_trees_are_deterministic_across_many_schedules() {
     let spec = GenSpec {

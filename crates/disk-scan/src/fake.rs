@@ -27,7 +27,7 @@ use disk_core::ports::{
 };
 
 use crate::config::CancelToken;
-use crate::model::to_u32;
+use crate::to_u32;
 
 /// Mount token of the root of every fake filesystem.
 pub const ROOT_MOUNT: MountToken = MountToken::new(1);

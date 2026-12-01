@@ -20,11 +20,12 @@ use disk_core::ports::{
     DirReader, EntryError, EntryErrorKind, EntryKind, FileId, FsToken, MountClass, MountInfo,
     MountToken, RawEntry, RawMeta,
 };
+use disk_core::snapshot::NodeFlags;
 
 use crate::config::{CancelToken, MountPolicy, ScanConfig};
 use crate::event::ScanWarning;
-use crate::model::{NodeFlags, to_u32};
 use crate::progress::{Shared, lock};
+use crate::to_u32;
 
 /// Cancellation is polled every this many entries (ADR-0002).
 const CANCEL_STRIDE: usize = 256;
@@ -39,6 +40,13 @@ pub(crate) struct Rec {
     pub mtime: Option<SystemTime>,
     pub own_apparent: u64,
     pub own_allocated: Option<u64>,
+    /// Identity of the entry, if the platform reported one (METR-010).
+    pub file_id: Option<FileId>,
+    /// Mount the entry lives on, if its metadata was read.
+    pub mount: Option<MountToken>,
+    /// Whether metadata was available: only then does the entry carry bytes
+    /// and count as a unique inode (METR-012).
+    pub meta_known: bool,
     pub symlink: Option<Box<Result<PathBuf, EntryError>>>,
     /// Id of the directory record when the entry is a directory that was
     /// descended into (or whose opening failed).
@@ -83,6 +91,9 @@ fn fill_own(rec: &mut Rec, meta: &RawMeta) {
     rec.mtime = meta.mtime;
     rec.own_apparent = meta.apparent;
     rec.own_allocated = meta.allocated;
+    rec.file_id = meta.file_id;
+    rec.mount = Some(meta.mount);
+    rec.meta_known = true;
     if meta.flags.dataless {
         rec.flags |= NodeFlags::DATALESS;
     }
@@ -254,6 +265,9 @@ const fn new_rec(name: OsString, kind: EntryKind) -> Rec {
         mtime: None,
         own_apparent: 0,
         own_allocated: None,
+        file_id: None,
+        mount: None,
+        meta_known: false,
         symlink: None,
         child: None,
     }

@@ -1,12 +1,14 @@
 //! Scanner matrix of docs/testing.md §3 against the fake filesystem.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use disk_core::ports::{EntryErrorKind, EntryKind};
+use disk_core::ports::EntryErrorKind;
+use disk_core::snapshot::{NodeFlags, NodeId, NodeKind};
 
-use super::{at, config, exists, run};
+use super::{at, config, error_count, exists, node, root, run};
 use crate::fake::{ALL_ERROR_KINDS, DIR_SIZE, FakeFsBuilder, error};
-use crate::{CancelToken, Exclusions, NodeFlags, ScanOutcome, ScanWarning, scan};
+use crate::{CancelToken, Exclusions, ScanOutcome, ScanWarning, scan};
 
 fn build(f: impl FnOnce(&mut FakeFsBuilder)) -> crate::fake::FakeFs {
     let mut b = FakeFsBuilder::new();
@@ -20,12 +22,12 @@ fn empty_directory() {
     let fs = build(|_| {});
     let r = run(&fs, &config(2));
     assert_eq!(r.len(), 1);
-    let root = r.root();
-    assert_eq!((root.files, root.dirs), (0, 1));
-    assert_eq!(root.total_apparent, DIR_SIZE);
-    assert_eq!(root.total_allocated, DIR_SIZE);
-    assert_eq!(root.subtree_len, 1);
-    assert_eq!(root.flags, NodeFlags::EMPTY);
+    let root = root(&r);
+    assert_eq!((root.files(), root.dirs()), (0, 1));
+    assert_eq!(root.apparent_total(), DIR_SIZE);
+    assert_eq!(root.alloc_total(), DIR_SIZE);
+    assert_eq!(root.subtree_len(), 1);
+    assert_eq!(root.flags(), NodeFlags::EMPTY);
 }
 
 // covers: SCAN-010, METR-001, METR-002
@@ -39,14 +41,17 @@ fn nested_directories_sum_up_with_directory_own_sizes() {
     });
     let r = run(&fs, &config(4));
     // dirs: /, a, b, c, empty = 5 own sizes of 4096.
-    assert_eq!(r.root().dirs, 5);
-    assert_eq!(r.root().files, 3);
-    assert_eq!(r.root().total_apparent, 100 + 5000 + 1 + 5 * DIR_SIZE);
-    assert_eq!(r.root().total_allocated, 4096 + 8192 + 4096 + 5 * DIR_SIZE);
-    let b = r.node(at(&r, "/a/b"));
-    assert_eq!((b.files, b.dirs), (2, 2));
-    assert_eq!(b.total_apparent, 100 + 5000 + 2 * DIR_SIZE);
-    assert_eq!(r.path(at(&r, "/a/b/c/f1")), PathBuf::from("/a/b/c/f1"));
+    assert_eq!(root(&r).dirs(), 5);
+    assert_eq!(root(&r).files(), 3);
+    assert_eq!(root(&r).apparent_total(), 100 + 5000 + 1 + 5 * DIR_SIZE);
+    assert_eq!(root(&r).alloc_total(), 4096 + 8192 + 4096 + 5 * DIR_SIZE);
+    let b = node(&r, at(&r, "/a/b"));
+    assert_eq!((b.files(), b.dirs()), (2, 2));
+    assert_eq!(b.apparent_total(), 100 + 5000 + 2 * DIR_SIZE);
+    assert_eq!(
+        r.path(at(&r, "/a/b/c/f1")),
+        Some(PathBuf::from("/a/b/c/f1"))
+    );
 }
 
 // covers: SCAN-010, METR-001
@@ -58,9 +63,9 @@ fn huge_and_empty_files() {
         b.file("/zero", 0, Some(0));
     });
     let r = run(&fs, &config(2));
-    assert_eq!(r.root().total_apparent, 2 << 50 | DIR_SIZE);
-    assert_eq!(r.node(at(&r, "/zero")).total_apparent, 0);
-    assert_eq!(r.node(at(&r, "/zero")).own_allocated, Some(0));
+    assert_eq!(root(&r).apparent_total(), 2 << 50 | DIR_SIZE);
+    assert_eq!(node(&r, at(&r, "/zero")).apparent_total(), 0);
+    assert_eq!(r.own_alloc(at(&r, "/zero")), Some(0));
 }
 
 // covers: METR-001, METR-002
@@ -70,9 +75,9 @@ fn sparse_file_keeps_apparent_and_allocated_apart() {
         b.file("/sparse", 10 << 30, Some(4096));
     });
     let r = run(&fs, &config(1));
-    let n = r.node(at(&r, "/sparse"));
-    assert_eq!(n.total_apparent, 10 << 30);
-    assert_eq!(n.total_allocated, 4096);
+    let n = node(&r, at(&r, "/sparse"));
+    assert_eq!(n.apparent_total(), 10 << 30);
+    assert_eq!(n.alloc_total(), 4096);
 }
 
 // covers: METR-010, METR-011, SCAN-013
@@ -85,18 +90,20 @@ fn hard_links_counted_once_canonical_is_smallest_path() {
     });
     for workers in [1, 8] {
         let r = run(&fs, &config(workers));
-        let first = r.node(at(&r, "/a/first"));
-        let second = r.node(at(&r, "/b/second"));
-        let third = r.node(at(&r, "/c/third"));
-        assert!(!first.flags.contains(NodeFlags::HARDLINK_SECONDARY));
-        assert!(second.flags.contains(NodeFlags::HARDLINK_SECONDARY));
-        assert!(third.flags.contains(NodeFlags::HARDLINK_SECONDARY));
-        assert_eq!(first.total_allocated, 4096);
-        assert_eq!((second.total_apparent, second.total_allocated), (0, 0));
+        let first = node(&r, at(&r, "/a/first"));
+        let second = node(&r, at(&r, "/b/second"));
+        let third = node(&r, at(&r, "/c/third"));
+        assert!(!first.flags().contains(NodeFlags::HARDLINK_SECONDARY));
+        assert!(second.flags().contains(NodeFlags::HARDLINK_SECONDARY));
+        assert!(third.flags().contains(NodeFlags::HARDLINK_SECONDARY));
+        assert_eq!(first.alloc_total(), 4096);
+        assert_eq!((second.apparent_total(), second.alloc_total()), (0, 0));
         // Secondaries still count as names.
-        assert_eq!(r.root().files, 3);
-        assert_eq!(r.root().total_apparent, 1000 + 4 * DIR_SIZE);
-        assert!(!first.flags.contains(NodeFlags::EXTERNAL_LINKS));
+        assert_eq!(root(&r).files(), 3);
+        // ... but only the canonical name contributes an inode (METR-012).
+        assert_eq!(root(&r).inodes(), 1);
+        assert_eq!(root(&r).apparent_total(), 1000 + 4 * DIR_SIZE);
+        assert!(!first.flags().contains(NodeFlags::EXTERNAL_LINKS));
         assert_eq!(r.warnings(), []);
     }
 }
@@ -111,13 +118,13 @@ fn canonical_name_compares_components_not_path_strings() {
     });
     let r = run(&fs, &config(3));
     assert!(
-        !r.node(at(&r, "/a/f"))
-            .flags
+        !node(&r, at(&r, "/a/f"))
+            .flags()
             .contains(NodeFlags::HARDLINK_SECONDARY)
     );
     assert!(
-        r.node(at(&r, "/a-b/f"))
-            .flags
+        node(&r, at(&r, "/a-b/f"))
+            .flags()
             .contains(NodeFlags::HARDLINK_SECONDARY)
     );
 }
@@ -135,12 +142,14 @@ fn hard_links_partly_outside_the_tree_are_flagged_external() {
     let r = run(&fs, &config(2));
     for p in ["/x/one", "/x/two", "/solo"] {
         assert!(
-            r.node(at(&r, p)).flags.contains(NodeFlags::EXTERNAL_LINKS),
+            node(&r, at(&r, p))
+                .flags()
+                .contains(NodeFlags::EXTERNAL_LINKS),
             "{p}"
         );
     }
     // The bytes are still counted once.
-    assert_eq!(r.node(at(&r, "/x")).total_apparent, 100 + DIR_SIZE);
+    assert_eq!(node(&r, at(&r, "/x")).apparent_total(), 100 + DIR_SIZE);
 }
 
 // covers: METR-010, SCAN-013
@@ -152,7 +161,7 @@ fn unknown_file_id_with_links_warns_and_counts_normally() {
         b.unknown_file_id("/a");
     });
     let r = run(&fs, &config(2));
-    assert_eq!(r.root().total_apparent, 1000 + DIR_SIZE);
+    assert_eq!(root(&r).apparent_total(), 1000 + DIR_SIZE);
     assert_eq!(r.warnings().len(), 2);
     assert!(
         r.warnings()
@@ -160,8 +169,8 @@ fn unknown_file_id_with_links_warns_and_counts_normally() {
             .all(|w| matches!(w, ScanWarning::MissingFileId { link_count: 2, .. }))
     );
     assert!(
-        !r.node(at(&r, "/a"))
-            .flags
+        !node(&r, at(&r, "/a"))
+            .flags()
             .contains(NodeFlags::HARDLINK_SECONDARY)
     );
 }
@@ -177,16 +186,16 @@ fn symlinks_are_recorded_not_followed() {
     let r = run(&fs, &config(2));
     // The link's target directory was listed once only (as /dir itself).
     assert_eq!(fs.list_calls(), 2); // "/" and "/dir"
-    let link = r.node(at(&r, "/link_to_dir"));
-    assert_eq!(link.kind, EntryKind::Symlink);
-    assert_eq!(link.total_apparent, "/dir".len() as u64);
+    let link = node(&r, at(&r, "/link_to_dir"));
+    assert_eq!(link.kind(), NodeKind::Symlink);
+    assert_eq!(link.apparent_total(), "/dir".len() as u64);
     assert_eq!(r.children(at(&r, "/link_to_dir")).count(), 0);
     assert_eq!(
         r.symlink_target(at(&r, "/link_to_dir")),
         Some(&Ok(PathBuf::from("/dir")))
     );
-    assert!(!link.flags.contains(NodeFlags::BROKEN_SYMLINK));
-    assert_eq!(r.root().total_apparent, 1_000_000 + 2 * DIR_SIZE + 4 + 8);
+    assert!(!link.flags().contains(NodeFlags::BROKEN_SYMLINK));
+    assert_eq!(root(&r).apparent_total(), 1_000_000 + 2 * DIR_SIZE + 4 + 8);
 }
 
 // covers: SCAN-030, SCAN-011
@@ -196,15 +205,12 @@ fn broken_symlink_is_flagged_and_counted_as_error_but_not_incomplete() {
         b.symlink("/d/dangling", "/missing", false);
     });
     let r = run(&fs, &config(2));
-    let n = r.node(at(&r, "/d/dangling"));
-    assert!(n.flags.contains(NodeFlags::BROKEN_SYMLINK));
-    assert_eq!(n.error, Some(EntryErrorKind::BrokenSymlink));
-    assert!(!n.flags.contains(NodeFlags::INCOMPLETE));
-    assert!(!r.root().flags.contains(NodeFlags::INCOMPLETE));
-    assert_eq!(
-        r.error_counts().get(&EntryErrorKind::BrokenSymlink),
-        Some(&1)
-    );
+    let n = node(&r, at(&r, "/d/dangling"));
+    assert!(n.flags().contains(NodeFlags::BROKEN_SYMLINK));
+    assert_eq!(n.error(), Some(EntryErrorKind::BrokenSymlink));
+    assert!(!n.flags().contains(NodeFlags::INCOMPLETE));
+    assert!(!root(&r).flags().contains(NodeFlags::INCOMPLETE));
+    assert_eq!(error_count(&r, EntryErrorKind::BrokenSymlink), 1);
 }
 
 // covers: SCAN-030
@@ -216,8 +222,8 @@ fn symlink_target_read_failure_is_recorded() {
     let r = run(&fs, &config(1));
     let l = at(&r, "/l");
     assert_eq!(r.symlink_target(l), Some(&Err(error(EntryErrorKind::Io))));
-    assert_eq!(r.node(l).error, Some(EntryErrorKind::Io));
-    assert!(!r.node(l).flags.contains(NodeFlags::INCOMPLETE));
+    assert_eq!(node(&r, l).error(), Some(EntryErrorKind::Io));
+    assert!(!node(&r, l).flags().contains(NodeFlags::INCOMPLETE));
 }
 
 // covers: SCAN-010
@@ -228,9 +234,9 @@ fn special_files_are_recorded_and_counted_as_files() {
         b.special("/dev/fifo", 0);
     });
     let r = run(&fs, &config(2));
-    assert_eq!(r.node(at(&r, "/dev/null")).kind, EntryKind::Special);
-    assert_eq!(r.root().files, 2);
-    assert_eq!(r.root().dirs, 2);
+    assert_eq!(node(&r, at(&r, "/dev/null")).kind(), NodeKind::Special);
+    assert_eq!(root(&r).files(), 2);
+    assert_eq!(root(&r).dirs(), 2);
 }
 
 // covers: SCAN-031, SCAN-030
@@ -245,27 +251,23 @@ fn unreadable_directory_makes_it_and_all_ancestors_incomplete() {
     let r = run(&fs, &config(4));
     for p in ["/", "/a", "/a/b", "/a/b/c", "/a/b/c/secret"] {
         assert!(
-            r.node(at(&r, p)).flags.contains(NodeFlags::INCOMPLETE),
+            node(&r, at(&r, p)).flags().contains(NodeFlags::INCOMPLETE),
             "{p}"
         );
     }
     for p in ["/a/ok", "/z", "/a/ok/f"] {
         assert!(
-            !r.node(at(&r, p)).flags.contains(NodeFlags::INCOMPLETE),
+            !node(&r, at(&r, p)).flags().contains(NodeFlags::INCOMPLETE),
             "{p}"
         );
     }
     // The unreadable directory itself still contributes its own size, never an invented 0.
-    let secret = r.node(at(&r, "/a/b/c/secret"));
-    assert_eq!(secret.total_apparent, DIR_SIZE);
+    let secret = node(&r, at(&r, "/a/b/c/secret"));
+    assert_eq!(secret.apparent_total(), DIR_SIZE);
     assert!(!exists(&r, "/a/b/c/secret/f"));
-    assert_eq!(
-        r.error_counts()
-            .get(&EntryErrorKind::PermissionDenied(None)),
-        Some(&1)
-    );
+    assert_eq!(error_count(&r, EntryErrorKind::PermissionDenied(None)), 1);
     assert_eq!(r.errors().len(), 1);
-    assert_eq!(r.errors()[0].node, at(&r, "/a/b/c/secret"));
+    assert_eq!(r.errors().rows()[0].0, at(&r, "/a/b/c/secret"));
 }
 
 // covers: SCAN-031
@@ -277,12 +279,20 @@ fn failed_metadata_marks_incomplete_and_is_not_zero_size() {
         b.file("/e/good", 1, Some(4096));
     });
     let r = run(&fs, &config(2));
-    let bad = r.node(at(&r, "/d/bad"));
-    assert!(bad.flags.contains(NodeFlags::INCOMPLETE));
-    assert_eq!(bad.own_allocated, None);
-    assert!(r.node(at(&r, "/d")).flags.contains(NodeFlags::INCOMPLETE));
-    assert!(r.root().flags.contains(NodeFlags::INCOMPLETE));
-    assert!(!r.node(at(&r, "/e")).flags.contains(NodeFlags::INCOMPLETE));
+    let bad = node(&r, at(&r, "/d/bad"));
+    assert!(bad.flags().contains(NodeFlags::INCOMPLETE));
+    assert_eq!(r.own_alloc(at(&r, "/d/bad")), None);
+    assert!(
+        node(&r, at(&r, "/d"))
+            .flags()
+            .contains(NodeFlags::INCOMPLETE)
+    );
+    assert!(root(&r).flags().contains(NodeFlags::INCOMPLETE));
+    assert!(
+        !node(&r, at(&r, "/e"))
+            .flags()
+            .contains(NodeFlags::INCOMPLETE)
+    );
     assert!(r.summary().incomplete);
 }
 
@@ -295,25 +305,25 @@ fn unknown_allocated_size_is_never_zero_and_propagates() {
         b.file("/b/known", 10, Some(4096));
     });
     let r = run(&fs, &config(2));
-    let u = r.node(at(&r, "/a/unknown"));
-    assert_eq!(u.own_allocated, None);
-    assert!(u.flags.contains(NodeFlags::ALLOC_UNKNOWN));
-    assert_eq!(u.total_apparent, 20);
+    let u = node(&r, at(&r, "/a/unknown"));
+    assert_eq!(r.own_alloc(at(&r, "/a/unknown")), None);
+    assert!(u.flags().contains(NodeFlags::ALLOC_UNKNOWN));
+    assert_eq!(u.apparent_total(), 20);
     assert!(
-        r.node(at(&r, "/a"))
-            .flags
+        node(&r, at(&r, "/a"))
+            .flags()
             .contains(NodeFlags::ALLOC_UNKNOWN)
     );
-    assert!(r.root().flags.contains(NodeFlags::ALLOC_UNKNOWN));
+    assert!(root(&r).flags().contains(NodeFlags::ALLOC_UNKNOWN));
     assert!(
-        !r.node(at(&r, "/b"))
-            .flags
+        !node(&r, at(&r, "/b"))
+            .flags()
             .contains(NodeFlags::ALLOC_UNKNOWN)
     );
     assert!(r.summary().allocated_unknown);
     // A lower bound, not an invented value.
-    assert_eq!(r.root().total_allocated, 4096 * 2 + 3 * DIR_SIZE);
-    assert!(!r.root().flags.contains(NodeFlags::INCOMPLETE));
+    assert_eq!(root(&r).alloc_total(), 4096 * 2 + 3 * DIR_SIZE);
+    assert!(!root(&r).flags().contains(NodeFlags::INCOMPLETE));
 }
 
 // covers: SCAN-016
@@ -343,10 +353,10 @@ fn entries_vanishing_during_the_scan_are_warnings_not_aborts() {
     assert_eq!(warned.len(), 4);
     assert!(warned.contains(&("/changed".into(), EntryErrorKind::ChangedDuringScan)));
     assert!(warned.contains(&("/vanished_dir".into(), EntryErrorKind::NotFound)));
-    assert!(r.root().flags.contains(NodeFlags::INCOMPLETE));
+    assert!(root(&r).flags().contains(NodeFlags::INCOMPLETE));
     assert!(
-        r.node(at(&r, "/vanished_dir"))
-            .flags
+        node(&r, at(&r, "/vanished_dir"))
+            .flags()
             .contains(NodeFlags::INCOMPLETE)
     );
     // Warnings are sorted by path (deterministic).
@@ -372,15 +382,24 @@ fn every_error_kind_is_classified_and_counted() {
         }
     });
     let r = run(&fs, &config(4));
-    // BrokenSymlink-kind injected failures are plain errors here (only symlink
-    // targets produce the flag), so each kind appears once per file and per dir.
+    // All three permission variants share one error bucket (`error_code`), so
+    // each permission entry is counted three times per file and per directory.
+    let permission_variants = ALL_ERROR_KINDS
+        .iter()
+        .filter(|kind| matches!(kind, EntryErrorKind::PermissionDenied(_)))
+        .count() as u64;
     for kind in ALL_ERROR_KINDS {
-        assert_eq!(r.error_counts().get(&kind), Some(&2), "{kind:?}");
+        let expected = if matches!(kind, EntryErrorKind::PermissionDenied(_)) {
+            2 * permission_variants
+        } else {
+            2
+        };
+        assert_eq!(error_count(&r, kind), expected, "{kind:?}");
     }
     assert_eq!(r.errors().len(), 2 * ALL_ERROR_KINDS.len());
     assert_eq!(r.summary().errors, r.errors().len() as u64);
     // Sorted by node id.
-    assert!(r.errors().windows(2).all(|w| w[0].node < w[1].node));
+    assert!(r.errors().rows().windows(2).all(|w| w[0].0 < w[1].0));
 }
 
 // covers: PLAT-003
@@ -397,13 +416,13 @@ fn names_with_spaces_control_characters_and_unicode() {
         b.file("/.hidden/.f", 6, Some(4096));
     });
     let r = run(&fs, &config(2));
-    assert_eq!(r.root().files, 6);
+    assert_eq!(root(&r).files(), 6);
     // NFC and NFD names are different byte strings: both exist.
     assert!(exists(&r, format!("/{nfc}")));
     assert!(exists(&r, format!("/{nfd}")));
     assert!(exists(&r, "/.hidden/.f")); // SCAN-012: hidden entries are included
     assert_eq!(
-        r.name(at(&r, "/tab\tname")).as_encoded_bytes(),
+        r.name(at(&r, "/tab\tname")).unwrap().as_encoded_bytes(),
         b"tab\tname"
     );
 }
@@ -424,9 +443,9 @@ fn non_utf8_names_round_trip() {
     let fs = b.build().unwrap();
     let r = run(&fs, &config(2));
     let id = at(&r, &p);
-    assert_eq!(r.name(id).as_bytes(), &[b'b', 0xff, 0xfe, b'd']);
-    assert_eq!(r.path(id), p);
-    assert_eq!(r.node(id).total_apparent, 42);
+    assert_eq!(r.name(id).unwrap().as_bytes(), &[b'b', 0xff, 0xfe, b'd']);
+    assert_eq!(r.path(id), Some(p));
+    assert_eq!(node(&r, id).apparent_total(), 42);
 }
 
 // covers: SCAN-015
@@ -454,17 +473,17 @@ fn exclusions_by_name_and_path_are_not_descended_or_counted() {
         "/other/node_modules",
         "/node_modules/pkg",
     ] {
-        let n = r.node(at(&r, p));
-        assert!(n.flags.contains(NodeFlags::EXCLUDED), "{p}");
-        assert_eq!((n.total_apparent, n.files, n.dirs), (0, 0, 0), "{p}");
+        let n = node(&r, at(&r, p));
+        assert!(n.flags().contains(NodeFlags::EXCLUDED), "{p}");
+        assert_eq!((n.apparent_total(), n.files(), n.dirs()), (0, 0, 0), "{p}");
     }
     assert!(!fs.was_listed("/target"));
     assert!(!fs.was_listed("/other/node_modules"));
     assert!(!fs.was_listed("/node_modules/pkg"));
     // `*/node_modules` is anchored at the root: "/node_modules" itself is not excluded.
     assert!(
-        !r.node(at(&r, "/node_modules"))
-            .flags
+        !node(&r, at(&r, "/node_modules"))
+            .flags()
             .contains(NodeFlags::EXCLUDED)
     );
     // `target` is anchored too: nested target dirs are kept.
@@ -472,7 +491,7 @@ fn exclusions_by_name_and_path_are_not_descended_or_counted() {
     assert!(exists(&r, "/nested/target/debug/big"));
     assert!(!exists(&r, "/target/debug"));
     // Excluded entries do not make anything incomplete.
-    assert!(!r.root().flags.contains(NodeFlags::INCOMPLETE));
+    assert!(!root(&r).flags().contains(NodeFlags::INCOMPLETE));
     let expect = 100 + 7; // a.txt and the nested big file
     let dirs = [
         "/",
@@ -484,7 +503,7 @@ fn exclusions_by_name_and_path_are_not_descended_or_counted() {
         "/other",
     ];
     assert_eq!(
-        r.root().total_apparent,
+        root(&r).apparent_total(),
         expect + dirs.len() as u64 * DIR_SIZE
     );
 }
@@ -501,20 +520,20 @@ fn scan_root_can_be_a_subdirectory_a_file_or_a_symlink() {
     cfg.root = "/a/b".into();
     let r = run(&fs, &cfg);
     assert_eq!(r.root_path(), std::path::Path::new("/a/b"));
-    assert_eq!(r.root().files, 1);
-    assert_eq!(r.path(at(&r, "f")), PathBuf::from("/a/b/f"));
-    assert_eq!(r.name(crate::NodeId::ROOT), "b");
+    assert_eq!(root(&r).files(), 1);
+    assert_eq!(r.path(at(&r, "f")), Some(PathBuf::from("/a/b/f")));
+    assert_eq!(r.name(NodeId::ROOT), Some(OsStr::new("b")));
 
     cfg.root = "/a/g".into();
     let r = run(&fs, &cfg);
     assert_eq!(
-        (r.len(), r.root().files, r.root().kind),
-        (1, 1, EntryKind::File)
+        (r.len(), root(&r).files(), root(&r).kind()),
+        (1, 1, NodeKind::File)
     );
 
     cfg.root = "/ln".into();
     let r = run(&fs, &cfg);
-    assert_eq!(r.root().kind, EntryKind::Symlink);
+    assert_eq!(root(&r).kind(), NodeKind::Symlink);
     assert_eq!(fs.list_calls(), 1);
 }
 
@@ -549,13 +568,13 @@ fn unlistable_root_is_a_result_with_an_incomplete_root() {
     });
     let r = run(&fs, &config(2));
     assert_eq!(r.len(), 1);
-    assert!(r.root().flags.contains(NodeFlags::INCOMPLETE));
+    assert!(root(&r).flags().contains(NodeFlags::INCOMPLETE));
     assert_eq!(r.errors().len(), 1);
 }
 
 // covers: SCAN-010, METR-003
 #[test]
-fn children_are_ordered_by_allocated_then_apparent_then_name() {
+fn children_are_ordered_by_allocated_then_name() {
     let fs = build(|b| {
         b.file("/d/small", 10, Some(4096));
         b.file("/d/big", 10, Some(8192));
@@ -568,12 +587,12 @@ fn children_are_ordered_by_allocated_then_apparent_then_name() {
     let r = run(&fs, &config(2));
     let names: Vec<String> = r
         .children(at(&r, "/d"))
-        .map(|c| r.name(c).to_string_lossy().into_owned())
+        .map(|c| r.name(c).unwrap().to_string_lossy().into_owned())
         .collect();
     assert_eq!(
         names,
         [
-            "big", "c_tie", "a_tie", "b_tie", "same_a", "same_b", "small"
+            "big", "a_tie", "b_tie", "c_tie", "same_a", "same_b", "small"
         ]
     );
 }
@@ -586,9 +605,9 @@ fn dataless_flag_is_carried_without_special_treatment() {
         b.dataless("/cloud/doc");
     });
     let r = run(&fs, &config(1));
-    let n = r.node(at(&r, "/cloud/doc"));
-    assert!(n.flags.contains(NodeFlags::DATALESS));
-    assert_eq!(n.total_allocated, 0);
+    let n = node(&r, at(&r, "/cloud/doc"));
+    assert!(n.flags().contains(NodeFlags::DATALESS));
+    assert_eq!(n.alloc_total(), 0);
 }
 
 // covers: SCAN-010
@@ -597,12 +616,12 @@ fn very_deep_tree_does_not_overflow_the_stack() {
     let fs = crate::fake::generate(&crate::fake::GenSpec::deep(7, 2500));
     let r = run(&fs, &config(4));
     assert!(r.len() > 2500);
-    assert_eq!(r.root().subtree_len as usize, r.len());
+    assert_eq!(root(&r).subtree_len() as usize, r.len());
     let deepest = r
         .nodes()
-        .iter()
-        .rposition(|n| n.kind == EntryKind::Dir)
-        .unwrap_or(0);
-    let deepest = crate::model::to_u32(deepest);
-    assert!(r.path(crate::NodeId(deepest)).components().count() > 2000);
+        .filter(|(_, n)| n.kind() == NodeKind::Dir)
+        .map(|(id, _)| id)
+        .last()
+        .unwrap_or(NodeId::ROOT);
+    assert!(r.path(deepest).unwrap().components().count() > 2000);
 }
