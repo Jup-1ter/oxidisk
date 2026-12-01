@@ -578,6 +578,45 @@ fn human_output_lists_the_required_figures() {
     }
 }
 
+// covers: SCAN-001 (tree output), METR-032 (age buckets in the tree)
+#[test]
+fn tree_output_lists_nodes_with_age_buckets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("tree");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    write_bytes(&root.join("a.txt"), 100);
+    write_bytes(&root.join("sub").join("b.txt"), 200);
+
+    let out = cli(&[OsStr::new("scan"), OsStr::new("--tree"), root.as_os_str()]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines = text.lines();
+    let first = lines.next().expect("root line");
+    // The freshly created files are younger than a day.
+    assert!(first.starts_with(&*root.to_string_lossy()), "{text}");
+    assert!(first.contains("2 files  2 dirs"), "{text}");
+    assert!(first.contains("age: < 1 day 100%"), "{text}");
+    let lines: Vec<&str> = lines.collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines.iter().any(|l| l.starts_with("  sub/")), "{text}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("a.txt") && l.contains("100 B")),
+        "{text}"
+    );
+
+    // --tree and --json exclude each other (clap usage error).
+    let both = cli(&[
+        OsStr::new("scan"),
+        OsStr::new("--tree"),
+        OsStr::new("--json"),
+        root.as_os_str(),
+    ]);
+    assert_eq!(both.status.code(), Some(2));
+}
+
 /// Number of live threads of `pid` whose name starts with `dscan-w`.
 #[cfg(target_os = "linux")]
 fn scan_workers_alive(pid: u32) -> usize {

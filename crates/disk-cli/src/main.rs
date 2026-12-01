@@ -13,6 +13,7 @@ mod cli;
 mod platform;
 mod report;
 mod scan_cmd;
+mod tree;
 
 use std::process::ExitCode;
 

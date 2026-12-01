@@ -211,8 +211,9 @@ pub enum AgeEstimate {
 }
 
 /// Whole seconds from `mtime` to `reference_time`; negative when the mtime is
-/// in the future.
-fn age_seconds(reference_time: SystemTime, mtime: SystemTime) -> i64 {
+/// in the future (ADR-0007 §2).
+#[must_use]
+pub fn age_seconds(reference_time: SystemTime, mtime: SystemTime) -> i64 {
     match reference_time.duration_since(mtime) {
         Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
         Err(before) => -i64::try_from(before.duration().as_secs()).unwrap_or(i64::MAX),

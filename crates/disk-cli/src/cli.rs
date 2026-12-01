@@ -59,6 +59,15 @@ pub(crate) struct ScanArgs {
     /// Print the result as JSON on stdout.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Print the tree with sizes and age buckets instead of the totals.
+    #[arg(long, conflicts_with = "json")]
+    pub(crate) tree: bool,
+    /// Deepest tree level to print; the root is level 0 (default: all).
+    #[arg(long, value_name = "N", requires = "tree")]
+    pub(crate) depth: Option<usize>,
+    /// Show at most K children per directory, largest allocated first.
+    #[arg(long, value_name = "K", requires = "tree")]
+    pub(crate) top: Option<usize>,
     /// Number of worker threads (default: available parallelism, at most 16).
     #[arg(short = 't', long, value_name = "N")]
     pub(crate) threads: Option<NonZeroUsize>,

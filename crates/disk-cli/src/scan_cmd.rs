@@ -39,8 +39,13 @@ pub(crate) fn run(args: &ScanArgs) -> anyhow::Result<ExitCode> {
 
     match platform::scan(&config, &cancel, &on_event)? {
         ScanOutcome::Completed(result) => {
-            let report = Report::from_result(&result);
-            match write_report(&report, args.json) {
+            let written = if args.tree {
+                write_tree(&result, args)
+            } else {
+                let report = Report::from_result(&result);
+                write_report(&report, args.json)
+            };
+            match written {
                 Ok(()) => Ok(ExitCode::SUCCESS),
                 // The reader went away (`disk-cli scan | head`): this is not
                 // an error, and reporting it on stderr would be noise
@@ -64,6 +69,16 @@ pub(crate) fn run(args: &ScanArgs) -> anyhow::Result<ExitCode> {
                 .map_or_else(|| "unknown".to_owned(), |c| c.to_string())
         ),
     }
+}
+
+/// Writes the tree to stdout.
+fn write_tree(result: &disk_core::snapshot::Snapshot, args: &ScanArgs) -> std::io::Result<()> {
+    let options = crate::tree::TreeOptions {
+        depth: args.depth,
+        top: args.top,
+    };
+    let text = crate::tree::render(result, options);
+    std::io::stdout().lock().write_all(text.as_bytes())
 }
 
 /// Writes the report to stdout. Only I/O errors can occur here: the JSON value
