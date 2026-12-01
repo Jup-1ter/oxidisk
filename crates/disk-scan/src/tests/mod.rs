@@ -13,11 +13,13 @@ mod props;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use disk_core::ports::EntryErrorKind;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use disk_core::ports::{DirReader, EntryErrorKind, MountInfo};
 use disk_core::snapshot::{NodeId, NodeRec, Snapshot};
 
 use crate::fake::FakeFs;
-use crate::{CancelToken, ScanConfig, ScanOutcome, scan};
+use crate::{CancelToken, ScanConfig, ScanOutcome, scan_at};
 
 /// Config rooted at `/` with `workers` threads.
 pub(super) fn config(workers: usize) -> ScanConfig {
@@ -26,9 +28,30 @@ pub(super) fn config(workers: usize) -> ScanConfig {
     c
 }
 
+/// Fixed reference time for age values, so tests never depend on the clock
+/// (ADR-0007).
+pub(super) fn reference() -> SystemTime {
+    UNIX_EPOCH + Duration::from_hours(500_000)
+}
+
 /// Scans `fs` with `cfg`; panics unless the scan completes.
 pub(super) fn run(fs: &FakeFs, cfg: &ScanConfig) -> Snapshot {
-    let out = scan(fs, fs.mounts(), cfg, &CancelToken::new(), &|_| {});
+    run_at(fs, cfg, reference())
+}
+
+/// Scans `fs` with an injected reference time.
+pub(super) fn run_at(fs: &FakeFs, cfg: &ScanConfig, reference: SystemTime) -> Snapshot {
+    run_reader(fs, fs.mounts(), cfg, reference)
+}
+
+/// Scans any reader with an injected reference time.
+pub(super) fn run_reader<R: DirReader>(
+    reader: &R,
+    mounts: &[MountInfo],
+    cfg: &ScanConfig,
+    reference: SystemTime,
+) -> Snapshot {
+    let out = scan_at(reader, mounts, cfg, &CancelToken::new(), &|_| {}, reference);
     match out {
         ScanOutcome::Completed(r) => r,
         other => panic!("scan did not complete: {other:?}"),

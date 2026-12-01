@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use disk_core::age::AgeHist;
 use disk_core::ports::{Capabilities, EntryKind, FileId, FsToken, MountInfo, MountToken};
 use disk_core::snapshot::{
     FsInfo, NodeFlags, NodeId, NodeKind, NodeSpec, ScanWarning, SideTable, Snapshot,
@@ -206,7 +207,17 @@ fn dedup_links(pre: &mut [Pre], links: &[LinkEntry]) -> Vec<(u32, u32)> {
 
 /// Phase 3: bottom-up aggregation. Children have larger indices than their
 /// parent, so one reverse pass suffices.
-fn aggregate(pre: &mut [Pre]) {
+///
+/// The age histogram is accumulated in a map keyed by preorder index: a file
+/// adds its own entry directly to its parent's histogram (creating it on
+/// demand), and a finished directory merges its histogram into its parent's.
+/// Only directories keep an entry, so the map costs one histogram per
+/// directory, not per node (ADR-0007 §5).
+///
+/// Returns the final histogram of every directory, keyed by preorder index
+/// (ADR-0007: parent = Σ children + own files).
+fn aggregate(pre: &mut [Pre], reference_time: SystemTime) -> HashMap<u32, AgeHist> {
+    let mut dir_age: HashMap<u32, AgeHist> = HashMap::new();
     for i in (0..pre.len()).rev() {
         let Some(p) = pre.get_mut(i) else { continue };
         let is_dir = p.rec.kind == EntryKind::Dir;
@@ -217,9 +228,15 @@ fn aggregate(pre: &mut [Pre]) {
             } else {
                 p.files = p.files.saturating_add(1);
                 // A failure to read the metadata leaves no size and no
-                // identity: such a name is not a unique inode (METR-012).
+                // identity: such a name is not a unique inode (METR-012) and
+                // carries no age (ADR-0007 §4).
                 if !secondary && p.rec.meta_known {
                     p.inodes = p.inodes.saturating_add(1);
+                    dir_age.entry(p.parent).or_default().add_entry(
+                        p.rec.own_allocated,
+                        p.rec.mtime,
+                        reference_time,
+                    );
                 }
             }
             if !secondary {
@@ -253,7 +270,18 @@ fn aggregate(pre: &mut [Pre]) {
             q.inodes = q.inodes.saturating_add(inodes);
             q.rec.flags |= propagated;
         }
+        if is_dir {
+            // The subtree is complete here: take the accumulated histogram,
+            // merge it into the parent's and keep it for the side table.
+            let index = to_u32(i);
+            let hist = dir_age.remove(&index).unwrap_or_default();
+            if parent != NO_PARENT {
+                dir_age.entry(parent).or_default().merge(&hist);
+            }
+            dir_age.insert(index, hist);
+        }
     }
+    dir_age
 }
 
 /// Phase 4a: final preorder with children by allocated total descending,
@@ -331,6 +359,7 @@ impl FsIndex {
 fn emit(
     mut pre: Vec<Pre>,
     order: &[u32],
+    dir_age: &HashMap<u32, AgeHist>,
     links: &[LinkEntry],
     secondaries: &[(u32, u32)],
     mounts: &[MountInfo],
@@ -355,6 +384,7 @@ fn emit(
     let mut errors = Vec::new();
     let mut file_ids: Vec<(NodeId, FileId)> = Vec::new();
     let mut filesystems: Vec<(NodeId, u32)> = Vec::new();
+    let mut age_rows: Vec<(NodeId, AgeHist)> = Vec::new();
 
     for &old in order {
         let Some(p) = pre.get_mut(old as usize) else {
@@ -392,6 +422,9 @@ fn emit(
             && let Some(file_id) = p.rec.file_id
         {
             file_ids.push((id, file_id));
+        }
+        if let Some(age) = dir_age.get(&old) {
+            age_rows.push((id, age.clone()));
         }
 
         // Filesystem of the node; a row is stored where it differs from the
@@ -432,11 +465,13 @@ fn emit(
     hardlinks.sort_by_key(|(id, _)| *id);
     file_ids.sort_by_key(|(id, _)| *id);
     filesystems.sort_by_key(|(id, _)| *id);
+    age_rows.sort_by_key(|(id, _)| *id);
 
     builder.set_symlinks(SideTable::from_rows(symlinks));
     builder.set_errors(SideTable::from_rows(errors));
     builder.set_hardlinks(SideTable::from_rows(hardlinks));
     builder.set_file_ids(SideTable::from_rows(file_ids));
+    builder.set_dir_age(SideTable::from_rows(age_rows));
     builder.set_filesystems(SideTable::from_rows(filesystems));
     builder.set_fs(fs_table.list);
     builder.set_warnings(warnings);
@@ -463,11 +498,12 @@ pub(crate) fn finalize(
     }
     let Layout { mut pre, links } = layout_by_name(root_rec, records, total_entries);
     let secondaries = dedup_links(&mut pre, &links);
-    aggregate(&mut pre);
+    let dir_age = aggregate(&mut pre, reference_time);
     let order = order_by_size(&pre);
     emit(
         pre,
         &order,
+        &dir_age,
         &links,
         &secondaries,
         mounts,

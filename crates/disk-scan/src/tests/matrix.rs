@@ -3,10 +3,11 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use disk_core::age::AgeHist;
 use disk_core::ports::EntryErrorKind;
 use disk_core::snapshot::{NodeFlags, NodeId, NodeKind};
 
-use super::{at, config, error_count, exists, node, root, run};
+use super::{at, config, error_count, exists, node, reference, root, run, run_at};
 use crate::fake::{ALL_ERROR_KINDS, DIR_SIZE, FakeFsBuilder, error};
 use crate::{CancelToken, Exclusions, ScanOutcome, ScanWarning, scan};
 
@@ -661,4 +662,106 @@ fn very_deep_tree_does_not_overflow_the_stack() {
         .last()
         .unwrap_or(NodeId::ROOT);
     assert!(r.path(deepest).unwrap().components().count() > 2000);
+}
+
+// covers: METR-031, METR-032
+#[test]
+fn age_buckets_use_upper_exclusive_bounds() {
+    let reference_secs = 1_800_000_000_u64;
+    let fs = build(|b| {
+        // Ages chosen exactly around the fixed bucket bounds (ADR-0007 §3).
+        for (name, age) in [
+            ("a_last_of_day", 86_399_u64),
+            ("b_first_of_week", 86_400),
+            ("c_last_of_years", 157_766_399),
+            ("d_first_of_eternity", 157_766_400),
+        ] {
+            b.file(format!("/{name}"), 1, Some(4096));
+            b.mtime(format!("/{name}"), Some(reference_secs - age));
+        }
+    });
+    let r = run_at(&fs, &config(2), reference());
+    let hist = r.dir_age(NodeId::ROOT).expect("root has a histogram");
+    let mut expected = AgeHist::new();
+    expected.alloc[0] = 4096;
+    expected.alloc[1] = 4096;
+    expected.alloc[7] = 4096;
+    expected.alloc[8] = 4096;
+    expected.files = [1, 1, 0, 0, 0, 0, 0, 1, 1];
+    expected.age_weighted = 315_705_598 * 4096;
+    assert_eq!(hist, &expected);
+    assert_eq!(hist.known_alloc(), 4 * 4096);
+    assert_eq!(hist.unknown_alloc, 0);
+    assert_eq!(hist.future_files, 0);
+    let weighted: u128 = 315_705_598_u128 * 4096;
+    assert_eq!(hist.age_weighted, weighted);
+    assert_eq!(hist.mean(), Some(315_705_598_u64 / 4));
+    assert_eq!(hist.older_than(0), 3 * 4096);
+}
+
+// covers: METR-031, METR-032
+#[test]
+fn future_mtime_is_in_the_first_bucket_and_flagged() {
+    let fs = build(|b| {
+        b.file("/now", 1, Some(4096));
+        b.mtime("/now", Some(1_800_000_000));
+        b.file("/future", 1, Some(2048));
+        b.mtime("/future", Some(1_800_000_000 + 3_600));
+    });
+    let r = run_at(&fs, &config(1), reference());
+    let hist = r.dir_age(NodeId::ROOT).expect("root has a histogram");
+    // Both entries are in bucket 0, but only one has an mtime in the future.
+    assert_eq!(hist.files[0], 2);
+    assert_eq!(hist.alloc[0], 4096 + 2048);
+    assert_eq!(hist.future_files, 1);
+    // The future entry adds no age weight; the present one adds none either.
+    assert_eq!(hist.age_weighted, 0);
+    assert_eq!(hist.unknown_files, 0);
+}
+
+// covers: METR-031, METR-032
+#[test]
+fn unknown_mtime_goes_to_the_unknown_counters() {
+    let fs = build(|b| {
+        b.file("/known", 1, Some(4096));
+        b.mtime("/known", Some(1_800_000_000 - 1_000));
+        b.file("/unknown", 1, Some(2048));
+        b.mtime("/unknown", None);
+    });
+    let r = run_at(&fs, &config(1), reference());
+    let hist = r.dir_age(NodeId::ROOT).expect("root has a histogram");
+    assert_eq!((hist.unknown_files, hist.unknown_alloc), (1, 2048));
+    assert_eq!(hist.files[0], 1);
+    assert_eq!(hist.alloc[0], 4096);
+    assert_eq!(hist.known_alloc(), 4096);
+    assert_eq!(hist.future_files, 0);
+    // Every unique inode is either bucketed or unknown (METR-032).
+    assert_eq!(
+        u64::from(hist.files.iter().sum::<u32>() + hist.unknown_files),
+        u64::from(root(&r).inodes())
+    );
+}
+
+// covers: METR-032
+#[test]
+fn directories_and_secondaries_stay_out_of_the_histogram() {
+    let fs = build(|b| {
+        b.file("/d/one", 1, Some(4096));
+        b.mtime("/d/one", Some(1_800_000_000 - 2_000_000));
+        b.hard_link("/d/two", "/d/one");
+        b.file("/d/three", 1, Some(4096));
+        b.mtime("/d/three", Some(1_800_000_000 - 2_000_000));
+    });
+    let r = run_at(&fs, &config(2), reference());
+    let hist = r.dir_age(at(&r, "/d")).expect("directory has a histogram");
+    // Three names, one inode shared by two of them: the secondary adds neither
+    // bytes nor a count.
+    assert_eq!(hist.files.iter().sum::<u32>(), 2);
+    assert_eq!(hist.known_alloc(), 2 * 4096);
+    assert_eq!(hist.alloc[2], 2 * 4096);
+    // The directory's own size is not part of the histogram (ADR-0007 §4).
+    assert_eq!(
+        r.dir_age(NodeId::ROOT).map(AgeHist::known_alloc),
+        Some(2 * 4096)
+    );
 }

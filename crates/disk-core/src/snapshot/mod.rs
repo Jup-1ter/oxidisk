@@ -32,6 +32,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::age::AgeHist;
 use crate::names::{NameArena, NameId};
 use crate::ports::{Capabilities, EntryError, FileId, FsToken};
 
@@ -129,6 +130,13 @@ pub enum SnapshotError {
         /// Offending node.
         id: NodeId,
     },
+    /// The age side table has a row for a node that is not a directory
+    /// (METR-032).
+    #[error("node {id} has an age histogram but is not a directory")]
+    AgeOnNonDirectory {
+        /// Offending node.
+        id: NodeId,
+    },
     /// The snapshot has more than `u32::MAX` nodes.
     #[error("snapshot exceeds the supported node count")]
     TooManyNodes,
@@ -174,6 +182,7 @@ pub struct Snapshot {
     pub(crate) errors: SideTable<EntryError>,
     pub(crate) hardlinks: SideTable<NodeId>,
     pub(crate) file_ids: SideTable<FileId>,
+    pub(crate) dir_age: SideTable<AgeHist>,
     pub(crate) filesystems: SideTable<u32>,
     pub(crate) fs: Vec<FsInfo>,
     pub(crate) root_path: PathBuf,
@@ -350,6 +359,15 @@ impl Snapshot {
         self.file_ids.get(id).copied()
     }
 
+    /// Additive age histogram of a directory subtree (METR-032, ADR-0007).
+    ///
+    /// Only directories have a row; a directory whose scan could not finish
+    /// still carries the empty histogram of the part that was read.
+    #[must_use]
+    pub fn dir_age(&self, id: NodeId) -> Option<&AgeHist> {
+        self.dir_age.get(id)
+    }
+
     /// Index into [`Self::fs`] of the filesystem holding `id`: the nearest
     /// ancestor-or-self with a row in the `filesystems` side table.
     #[must_use]
@@ -432,6 +450,7 @@ impl Snapshot {
             && self.errors == other.errors
             && self.hardlinks == other.hardlinks
             && self.file_ids == other.file_ids
+            && self.dir_age == other.dir_age
             && self.filesystems == other.filesystems
             && self.fs == other.fs
             && self.root_path == other.root_path

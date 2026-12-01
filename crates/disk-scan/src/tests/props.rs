@@ -4,11 +4,12 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
 
+use disk_core::age::AgeHist;
 use disk_core::ports::EntryErrorKind;
 use disk_core::snapshot::{NodeFlags, NodeId, NodeKind, NodeRec, Snapshot};
 use proptest::prelude::*;
 
-use super::{config, run};
+use super::{config, reference, run, run_reader};
 use crate::fake::{FakeFs, GenSpec, Jittery, generate};
 
 /// Totals computed straight from the fake filesystem, independently of the scanner.
@@ -212,10 +213,68 @@ fn check_order(r: &Snapshot) {
     }
 }
 
+/// Age histograms: additivity, the ADR-0007 §4 identity and the absence of
+/// rows on non-directories.
+fn check_age(r: &Snapshot) {
+    fn own_bytes(r: &Snapshot, id: NodeId) -> u64 {
+        let mut sum = r.own_alloc(id).unwrap_or(0);
+        for child in r.children(id) {
+            if r.node(child).is_some_and(|n| n.kind() == NodeKind::Dir) {
+                sum = sum.saturating_add(own_bytes(r, child));
+            }
+        }
+        sum
+    }
+
+    fn own_hist(r: &Snapshot, id: NodeId) -> AgeHist {
+        let mut hist = AgeHist::new();
+        let Some(node) = r.node(id) else {
+            return hist;
+        };
+        if node.kind() != NodeKind::Dir && node.inodes() == 1 {
+            hist.add_entry(r.own_alloc(id), node.mtime(), r.reference_time());
+        }
+        hist
+    }
+
+    for (id, node) in r.nodes() {
+        let hist = r.dir_age(id);
+        if node.kind() != NodeKind::Dir {
+            assert!(hist.is_none(), "age row on non-directory {id}");
+            continue;
+        }
+        let Some(hist) = hist else {
+            panic!("directory {id} has no age histogram");
+        };
+        let mut expected = AgeHist::new();
+        for child in r.children(id) {
+            if r.node(child).is_some_and(|n| n.kind() == NodeKind::Dir) {
+                expected.merge(r.dir_age(child).unwrap_or_else(|| panic!("child {child}")));
+            } else {
+                expected.merge(&own_hist(r, child));
+            }
+        }
+        assert_eq!(hist, &expected, "age histogram of {id}");
+        // ADR-0007 §4: buckets + unknown = subtree bytes minus directory own
+        // sizes. Unknown allocated sizes contribute 0 to both sides.
+        assert_eq!(
+            hist.known_alloc().saturating_add(hist.unknown_alloc),
+            node.alloc_total().saturating_sub(own_bytes(r, id)),
+            "age identity at {id}"
+        );
+        assert!(
+            hist.files.iter().map(|&n| u64::from(n)).sum::<u64>() + u64::from(hist.unknown_files)
+                == u64::from(node.inodes()),
+            "every unique inode has an age at {id}"
+        );
+    }
+}
+
 fn check_invariants(r: &Snapshot, fs: &FakeFs) {
     check_layout(r);
     let secondaries = check_aggregation(r);
     check_order(r);
+    check_age(r);
 
     // Totals equal the sum over unique inodes plus directory own sizes.
     let (_, root) = r
@@ -294,16 +353,12 @@ proptest! {
 
         // A reader that randomly delays directories gives the same result.
         let jittery = Jittery::new(generate(&spec), spec.seed, 300);
-        let out = crate::scan(
+        let jit = run_reader(
             &jittery,
             jittery.inner().mounts(),
             &config(5),
-            &crate::CancelToken::new(),
-            &|_| {},
+            reference(),
         );
-        let crate::ScanOutcome::Completed(jit) = out else {
-            return Err(TestCaseError::fail("jittery scan did not complete"));
-        };
         prop_assert!(one.same_content_as(&jit));
     }
 }
@@ -316,20 +371,16 @@ fn hard_link_heavy_trees_are_deterministic_across_many_schedules() {
         ..GenSpec::wide(11, 3000)
     };
     let fs = generate(&spec);
-    let reference = run(&fs, &config(1));
-    check_invariants(&reference, &fs);
+    let first = run(&fs, &config(1));
+    check_invariants(&first, &fs);
     for seed in 0..12 {
         let jittery = Jittery::new(generate(&spec), seed, 200);
-        let out = crate::scan(
+        let r = run_reader(
             &jittery,
             jittery.inner().mounts(),
             &config(2 + usize::try_from(seed % 7).unwrap_or(0)),
-            &crate::CancelToken::new(),
-            &|_| {},
+            reference(),
         );
-        let crate::ScanOutcome::Completed(r) = out else {
-            panic!("not completed");
-        };
-        assert!(reference.same_content_as(&r), "seed {seed}");
+        assert!(first.same_content_as(&r), "seed {seed}");
     }
 }

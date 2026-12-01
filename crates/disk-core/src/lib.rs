@@ -4,6 +4,7 @@
 //! Operating-system access is described by the traits in [`ports`] and
 //! implemented by the `disk-platform-*` crates.
 
+pub mod age;
 pub mod names;
 pub mod ports;
 pub mod snapshot;

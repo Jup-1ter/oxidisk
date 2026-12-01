@@ -32,6 +32,11 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.3 | `--json` gains a top-level `inodes`; human output gains `unique inodes:`. The value is the root's counter (unique non-directories with known metadata, secondaries excluded). | METR-012 keeps names, unique inodes and attributed bytes apart; the oracle keys are only added to, never changed. |
 | 2026-12-01 | T2.3 | Attributed bytes stay `allocated_bytes` (the tree total); `hard_links.deduped_*` remain the per-name subtraction. | No new field needed; the oracle checks `inodes = files − secondary_names`. |
 | 2026-12-01 | T2.4 | A dataless directory is recorded, counted with its own size, flagged `DATALESS` and never listed; the same applies when it is the scan root. | MAC-003; its contents are not on this device. This is not an error, so no `INCOMPLETE`. macOS runtime behavior still needs the §9 manual check. |
+| 2026-12-01 | T2.5 | Age histograms count the same set as `inodes`: non-directories with known metadata that are not hard-link secondaries; unknown allocated size contributes 0 to bytes but still counts as a file. | ADR-0007 §4; keeps METR-032 additive and consistent with METR-012. |
+| 2026-12-01 | T2.5 | Future mtimes (negative age) go to bucket 0 and to `future_files`; they add no `age_weighted` weight. Unknown mtimes go to `unknown_files`/`unknown_alloc`, never to a bucket. | ADR-0007 §3–§5; the two cases must stay distinguishable, and a negative age must not pull the mean down. |
+| 2026-12-01 | T2.5 | Median interpolation uses the reached bucket's bounds and the fraction of bytes still needed; the unbounded last bucket returns `AgeEstimate::AtLeast(157_766_400)`. `older_than(i)` sums buckets above bound `i`. | METR-033; the value is approximate by construction, and the last bucket has no finite midpoint. |
+| 2026-12-01 | T2.5 | `scan` keeps taking the wall clock; tests call the crate-private `scan_at(..., started_at)` with a fixed reference (`UNIX_EPOCH + 500 000 h`). `same_content_as` now also compares `dir_age`. | METR-031 determinism; age assertions must not race the clock, and two scans of the same tree must compare equal. |
+| 2026-12-01 | T2.5 | Histograms are accumulated in a map keyed by preorder index: files add their entry directly to the parent's histogram, a finished directory merges its histogram into the parent's and keeps its row. No histogram is stored per node during finalize. | Keeps the transient cost at one histogram per directory instead of ~144 bytes per node; measured about 18% slower than T2.2 on the 1M synthetic bench. |
 
 ## Gate G2 status
 
@@ -57,6 +62,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.1 | `e164f2a` | `disk_core::snapshot` types and builder; 28 `disk-core` tests green, quick check green. |
 | T2.2 | `2d296c5` | `finalize` emits `Snapshot`; warnings/summary moved to core; workspace tests green (49 `disk-scan`); 1M fake entries: 522–623 ms; quick check green. |
 | T2.3 | `7a72f8e` | CLI prints `unique inodes:` and `--json` has `inodes`; oracle asserts `inodes = files − secondaries`; `disk-cli`/`disk-scan` green. |
+| T2.4 | `3efc0bf` | dataless dirs are recorded, sized and never listed (root included); `disk-scan` 50 tests green. |
+| T2.5 | pending | `disk_core::age` (buckets, histogram, mean/median/older_than); `dir_age` side table from `finalize`; fixed-reference test helpers; `disk-core` 37 and `disk-scan` 54 tests green. |
 
 ## Full-verification checklist
 

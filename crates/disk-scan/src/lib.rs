@@ -106,11 +106,25 @@ pub fn scan<R: DirReader>(
     cancel: &CancelToken,
     on_event: &(dyn Fn(ScanEvent) + Sync),
 ) -> ScanOutcome {
+    scan_at(reader, mounts, config, cancel, on_event, SystemTime::now())
+}
+
+/// [`scan`] with the reference time of age values injected (ADR-0007).
+///
+/// Tests use this to make age assertions independent of the wall clock; the
+/// public scanner always uses the wall clock at scan start.
+pub(crate) fn scan_at<R: DirReader>(
+    reader: &R,
+    mounts: &[MountInfo],
+    config: &ScanConfig,
+    cancel: &CancelToken,
+    on_event: &(dyn Fn(ScanEvent) + Sync),
+    started_at: SystemTime,
+) -> ScanOutcome {
     if cancel.is_cancelled() {
         return ScanOutcome::Cancelled;
     }
     let start = Instant::now();
-    let started_at = SystemTime::now();
     on_event(ScanEvent::Started);
 
     let (mut root_raw, root_dir) = match reader.root(&config.root) {

@@ -12,6 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::age::AgeHist;
 use crate::ports::{AccessHint, Capabilities, EntryError, EntryErrorKind, FileId, FsToken};
 use crate::snapshot::node::{NodeFlags, NodeId};
 use crate::snapshot::side::SideTable;
@@ -390,6 +391,25 @@ fn own_alloc_is_unknown_where_the_own_size_was_unknown() {
     // The root's own size is known; only the child is unknown.
     assert_eq!(snapshot.own_alloc(root), Some(0));
     assert_eq!(snapshot.own_apparent(bad), Some(0));
+}
+
+#[test]
+fn dir_age_rows_must_reference_directories() {
+    let (mut builder, root, file) = two_nodes();
+    builder.set_file_ids(file_ids(&[root]));
+    let hist = AgeHist::new();
+    builder.set_dir_age(SideTable::from_rows(vec![(file, hist.clone())]));
+    assert_eq!(
+        builder.build().unwrap_err(),
+        SnapshotError::AgeOnNonDirectory { id: file }
+    );
+
+    let (mut builder, root, _) = two_nodes();
+    builder.set_file_ids(file_ids(&[root]));
+    builder.set_dir_age(SideTable::from_rows(vec![(root, hist.clone())]));
+    let snapshot = builder.build().unwrap();
+    assert_eq!(snapshot.dir_age(root), Some(&hist));
+    assert_eq!(snapshot.dir_age(NodeId::from_index(99)), None);
 }
 
 #[test]

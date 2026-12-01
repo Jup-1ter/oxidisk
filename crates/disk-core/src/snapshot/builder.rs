@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::age::AgeHist;
 use crate::names::NameArena;
 use crate::ports::{Capabilities, EntryError, EntryErrorKind, FileId};
 use crate::snapshot::node::{ERROR_KIND_COUNT, NodeFlags, NodeId, NodeKind, NodeRec, error_code};
@@ -97,6 +98,7 @@ pub struct SnapshotBuilder {
     errors: SideTable<EntryError>,
     hardlinks: SideTable<NodeId>,
     file_ids: SideTable<FileId>,
+    dir_age: SideTable<AgeHist>,
     filesystems: SideTable<u32>,
     fs: Vec<FsInfo>,
     root_path: PathBuf,
@@ -121,6 +123,7 @@ impl SnapshotBuilder {
             errors: SideTable::new(),
             hardlinks: SideTable::new(),
             file_ids: SideTable::new(),
+            dir_age: SideTable::new(),
             filesystems: SideTable::new(),
             fs: Vec::new(),
             root_path,
@@ -191,6 +194,11 @@ impl SnapshotBuilder {
         self.file_ids = table;
     }
 
+    /// Sets the per-directory age histogram side table (METR-032).
+    pub fn set_dir_age(&mut self, table: SideTable<AgeHist>) {
+        self.dir_age = table;
+    }
+
     /// Sets the filesystem-boundary side table: node → index into the `fs`
     /// list.
     pub fn set_filesystems(&mut self, table: SideTable<u32>) {
@@ -228,6 +236,7 @@ impl SnapshotBuilder {
             errors,
             hardlinks,
             file_ids,
+            dir_age,
             filesystems,
             fs,
             root_path,
@@ -247,7 +256,7 @@ impl SnapshotBuilder {
             &filesystems,
             &fs,
         )?;
-        let error_counts = validate_consistency(&nodes, &errors, &hardlinks, &file_ids)?;
+        let error_counts = validate_consistency(&nodes, &errors, &hardlinks, &file_ids, &dir_age)?;
 
         let mut warnings = warnings;
         warnings.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
@@ -272,6 +281,7 @@ impl SnapshotBuilder {
             errors,
             hardlinks,
             file_ids,
+            dir_age,
             filesystems,
             fs,
             root_path,
@@ -404,7 +414,22 @@ fn validate_consistency(
     errors: &SideTable<EntryError>,
     hardlinks: &SideTable<NodeId>,
     file_ids: &SideTable<FileId>,
+    dir_age: &SideTable<AgeHist>,
 ) -> Result<[u64; ERROR_KIND_COUNT], SnapshotError> {
+    // The age table is validated here rather than in `validate_tables` to keep
+    // that function within clippy's argument limit; the checks are the same.
+    match dir_age.validate(nodes.len()) {
+        Ok(()) => {}
+        Err(SideTableError::OutOfRange) => {
+            return Err(SnapshotError::SideTableOutOfRange { table: "dir_age" });
+        }
+        Err(SideTableError::Unsorted) => {
+            return Err(SnapshotError::SideTableUnsorted { table: "dir_age" });
+        }
+        Err(SideTableError::Duplicate) => {
+            return Err(SnapshotError::SideTableDuplicate { table: "dir_age" });
+        }
+    }
     for (index, node) in nodes.iter().enumerate() {
         let id = id_at(index);
         if let Some(parent_id) = node.parent() {
@@ -471,6 +496,15 @@ fn validate_consistency(
             && file_ids.get(id).is_none()
         {
             return Err(SnapshotError::FileIdMissing { id });
+        }
+    }
+
+    for (id, _) in dir_age.iter() {
+        if !nodes
+            .get(id.index())
+            .is_some_and(|node| node.kind() == NodeKind::Dir)
+        {
+            return Err(SnapshotError::AgeOnNonDirectory { id });
         }
     }
 
