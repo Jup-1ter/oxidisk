@@ -27,6 +27,8 @@ criterion = { version = "0.7", default-features = false, features = ["cargo_benc
 # POSIX syscalls without `unsafe` (platform crates only, AGENTS.md).
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
+# Normalization-insensitive name matching (FIND-001, disk-core only).
+unicode-normalization = "0.1"
 # Command-line front end (disk-cli only).
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 ctrlc = { version = "3", features = ["termination"] }

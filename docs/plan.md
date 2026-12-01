@@ -85,7 +85,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 - [x] Dataless flag (MAC-003)
 - [x] Aggregates: sizes, counts, completeness, per-directory age histogram
 - [x] Derived age values (weighted mean, approximate median, bytes older than T)
-- [ ] Search and filter engine over snapshots
+- [x] Search and filter engine over snapshots
 - [ ] Selection and mark normalization primitives
 - [ ] Memory benchmark (MEM-001) at 100k and 1M nodes
 
@@ -94,6 +94,8 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 **Exit:** property tests (testing.md §4) pass; MEM-001 and PERF-006 measured; `disk-cli` can print a tree with aggregates and age buckets from a snapshot.
 
 **Measured** (`cargo bench -p disk-scan`, criterion 0.7, medians, `scan` + `finalize` on 1 000 000 fake entries): 736 ms with 1 worker, 647 ms with 4, 630 ms with 8, 644 ms with 16, age histograms included (T2.5). Before T2.5 the same benchmark was 623/538/522/535 ms, so building the per-directory age side table costs about 18%. The compact snapshot is built inside this measurement, so this is the PERF-006 reference from M2 on. Numbers are from the developer's machine and are not a CI gate.
+
+**Search** over the same 1M-node snapshot (`cargo bench -p disk-scan --bench search`, T2.8): 184 ms for a name substring (NFC-normalizing and lowercasing every name, 5.4 M nodes/s) and 5.2 ms for a size filter alone. The name cost is dominated by normalizing all names, not by the subtree walk.
 
 ## M3 — Treemap engine (parallel track)
 

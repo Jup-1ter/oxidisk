@@ -41,6 +41,9 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.6 | `--depth N` counts the root as level 0; `--top K` keeps the first K children of each directory (snapshot order = allocated desc) and prints `… n more`; both require `--tree`, which conflicts with `--json`. | Predictable text output; truncation must say it happened. `--tree` writes only the tree, so its text has no timing fields and is testable exactly. |
 | 2026-12-01 | T2.7 | `Snapshot::errors_of_kind` filters by error class, so the three permission variants match each other (as they do in the per-kind counts); CLI `--errors` groups rows by class in `ERROR_KINDS` order with `name (count)` headers and path lines. | SCAN-032 wants counting and navigation; grouping by class keeps the CLI text aligned with the JSON counts, and the stored hint stays available through `errors()`. |
 | 2026-12-01 | T2.7 | `--errors` is exclusive with `--json` and `--tree` and prints only the listing (`errors: N` even when empty). | A listing mode must not mix with the totals or the tree; a stable empty output keeps scripts simple. |
+| 2026-12-01 | T2.8 | A `Query` is a conjunction of the conditions that are set; an all-unset query matches every node. `min_size` compares the node's subtree `alloc_total`, so directories qualify through their contents. | FIND-001/002; a query without conditions filters nothing, and "size of a directory" in a disk analyzer is its subtree. |
+| 2026-12-01 | T2.8 | Both the needle and every name are NFC-normalized and lowercased with `str::to_lowercase` unless `case_sensitive` is set. Non-UTF-8 names are matched on their lossy form. | FIND-001 (macOS stores decomposed names); one normalization path for needle and name avoids asymmetric matches. The per-name normalization cost is measured by the search bench. |
+| 2026-12-01 | T2.8 | `MatchSet` keeps matches in preorder plus a separate ancestor bitset computed in one reverse pass. `is_ancestor_of_match` is true only when a match lies strictly below the node, so a matching directory is not marked as its own ancestor. | Views need the path to each match (FIND-003 read-only); the strict definition keeps "matched" and "on the path" distinguishable. O(n) time, one bit per node plus 4 bytes per match. |
 
 ## Gate G2 status
 
@@ -69,7 +72,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.4 | `3efc0bf` | dataless dirs are recorded, sized and never listed (root included); `disk-scan` 50 tests green. |
 | T2.5 | `972e394` | `disk_core::age` (buckets, histogram, mean/median/older_than); `dir_age` side table from `finalize`; fixed-reference test helpers; `disk-core` 37 and `disk-scan` 54 tests green. |
 | T2.6 | `48a1626` | `scan --tree [--depth N] [--top K]`; exact-text renderer tests on a built snapshot plus an end-to-end fixture test; `disk-cli` 7 unit + 14 oracle tests green. |
-| T2.7 | pending | `Snapshot::errors_of_kind`; `scan --errors` groups by kind with paths; `disk-cli` 9 unit + 15 oracle tests green. |
+| T2.7 | `33a20c7` | `Snapshot::errors_of_kind`; `scan --errors` groups by kind with paths; `disk-cli` 9 unit + 15 oracle tests green. |
+| T2.8 | pending | `disk_core::find` (`Query`, `matches`, `MatchSet` with ancestor bitset); normalization/case/non-UTF-8/min-size tests; search bench for 1M nodes recorded in `plan.md`. |
 
 ## Full-verification checklist
 

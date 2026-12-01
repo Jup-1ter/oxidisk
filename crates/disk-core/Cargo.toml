@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# Normalization-insensitive name matching (FIND-001).
+unicode-normalization.workspace = true
 
 [lints]
 workspace = true
