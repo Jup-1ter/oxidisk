@@ -6,7 +6,7 @@ use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
 ///
 /// # Errors
 /// Fails if the mount table cannot be read, or the platform has no reader yet.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn scan(
     config: &ScanConfig,
     cancel: &CancelToken,
@@ -14,25 +14,27 @@ pub(crate) fn scan(
 ) -> anyhow::Result<ScanOutcome> {
     use anyhow::Context as _;
     use disk_core::ports::MountTable as _;
-    use disk_platform_linux::{LinuxDirReader, LinuxMountTable};
+    #[cfg(target_os = "linux")]
+    use disk_platform_linux::{LinuxDirReader as HostDirReader, LinuxMountTable as HostMountTable};
+    #[cfg(target_os = "macos")]
+    use disk_platform_macos::{MacDirReader as HostDirReader, MacMountTable as HostMountTable};
 
     // Without the table pseudo filesystems would not be recognised.
-    let mounts = LinuxMountTable
+    let mounts = HostMountTable
         .mounts()
         .context("cannot read the mount table")?;
-    let reader = LinuxDirReader::new();
+    let reader = HostDirReader::new();
     Ok(disk_scan::scan(&reader, &mounts, config, cancel, on_event))
 }
 
 /// Whether `error` means "this platform has no scanner yet".
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const fn is_unsupported(_error: &anyhow::Error) -> bool {
     false
 }
 
-/// The macOS `DirReader` is not wired in yet (plan M1); `disk-platform-macos`
-/// is being written separately.
-#[cfg(not(target_os = "linux"))]
+/// Marker error: no scanner for this platform.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod unsupported {
     /// Marker error: no scanner for this platform.
     #[derive(Debug)]
@@ -51,7 +53,7 @@ mod unsupported {
 ///
 /// # Errors
 /// Always returns the "unsupported" error.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn scan(
     _config: &ScanConfig,
     _cancel: &CancelToken,
@@ -61,7 +63,7 @@ pub(crate) fn scan(
 }
 
 /// Whether `error` means "this platform has no scanner yet".
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn is_unsupported(error: &anyhow::Error) -> bool {
     error.is::<unsupported::Unsupported>()
 }

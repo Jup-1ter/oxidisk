@@ -290,6 +290,7 @@ dependencies = [
  "ctrlc",
  "disk-core",
  "disk-platform-linux",
+ "disk-platform-macos",
  "disk-scan",
  "rustix",
  "serde_json",

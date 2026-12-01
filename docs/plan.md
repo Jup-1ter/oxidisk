@@ -44,17 +44,16 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - [x] `DirReader` fake (in-memory FS) for tests (`disk-scan::fake`, feature `fake-fs`)
 - [x] `disk-platform-unix`: fd-relative readdir/fstatat helpers (`OpenDir`, `lstat_at`, `read_link_at`, `target_exists_at`, errno classification, `statvfs`); macOS check pending (testing.md §9)
 - [~] Linux `DirReader` (statx, mount token, pseudo-fs exclusion, automounts): `LinuxDirReader`, `LinuxMountTable` (mountinfo classes), `LinuxFsStats` done; automount trigger and bind/Btrfs/tmpfs mount fixtures need the privileged VM layer (ADR-0003 verification)
-- [~] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint): `MacDirReader`, `MacMountTable` (`getfsstat`), `MacFsStats` (`statfs`) in `disk-platform-macos`; pure logic unit-tested on Linux, cross-target clippy clean; **no macOS behavior verified**, manual Mac check pending (testing.md §9.1); firmlink token merge needs an ADR-0003 amendment
+- [~] macOS `DirReader` (mount token, firmlinks, autofs, TCC error hint): `MacDirReader`, `MacMountTable` (`getfsstat`), `MacFsStats` (`statfs`) in `disk-platform-macos`; pure logic unit-tested on Linux, cross-target clippy clean, wired into `disk-cli` (T1.3); **no macOS behavior verified**, manual Mac check pending (testing.md §9.1, §9.2); firmlink token merge needs an ADR-0003 amendment
 - [x] Walker: recursion, symlinks, special files, hidden, exclusions, boundaries (against the fake FS; real readers pending)
 - [x] Error classification, completeness flags
 - [x] Hard-link dedup in a minimal `finalize` (ADR-0006; needed for the `du` oracle); compact snapshot follows in M2
 - [x] Worker pool, bounded parallelism, cancellation, coalesced progress
-- [x] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors by kind, completeness, elapsed; `--json`, `--threads`, `--mounts`, `--include-pseudo`, `--exclude`, `--exclude-path`; Ctrl-C cancels (exit 130); Linux only, macOS prints "unsupported yet" (exit 2) until the macOS `DirReader` lands
-- [x] `du` oracle on Linux (`crates/disk-cli/tests/oracle.rs`, deviations in testing.md §3) and one large real tree (`/nix/store`, PERF-001 sandbox numbers below); macOS oracle pending the macOS `DirReader` and the manual Mac run (testing.md §9)
+- [x] `disk-cli scan <path>`: files, dirs, apparent, allocated, hard links, errors by kind, completeness, elapsed; `--json`, `--threads`, `--mounts`, `--include-pseudo`, `--exclude`, `--exclude-path`; Ctrl-C cancels (exit 130); Linux and macOS (`MacDirReader`/`MacMountTable` wired in T1.3; macOS behavior pending the manual run, testing.md §9.2)
+- [x] `du` oracle on Linux (`crates/disk-cli/tests/oracle.rs`, deviations in testing.md §3) and one large real tree (`/nix/store`, PERF-001 sandbox numbers below); the oracle tests now also compile for macOS, the macOS run is pending (testing.md §9.2)
 - [x] Benchmark harness and synthetic corpus generator (fake-FS generator and `scan_fake` bench; real-tree corpus `/nix/store` and `du` comparison measured below)
 
 **Open items (2026-11-29):**
-- `disk-cli scan` on macOS: wire `MacDirReader`/`MacMountTable` (currently "unsupported yet", exit 2).
 - ADR-0003 proposed amendment (merge the APFS data volume's `st_dev` into the system volume's token so firmlinked `/Users` etc. are not skipped) needs the developer's approval and the Mac run.
 - Port gaps found by the macOS reader, not changed: no "do not enter" signal for dataless directories; `FsSpace` cannot express APFS shared container / purgeable space (M4).
 - 16 workers slower than 4 on `/nix/store` under host load; not investigated (ADR-0002 default).

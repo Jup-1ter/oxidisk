@@ -142,3 +142,23 @@ nix develop -c cargo test -p disk-platform-macos -- --ignored --nocapture probe_
 7. Hung mounts: `getfsstat` and `statfs` figures are cached (`MNT_NOWAIT`); on a Mac with an unresponsive network mount the scan must still start (no hang).
 
 Known gaps, not testable here: no `getattrlistbulk` path (ADR-0014); paths longer than 1024 bytes (`PATH_MAX`) fail with `Io`; a symlink chain that ends in an automount can still trigger it through the existence check.
+
+### 9.2 `disk-cli` oracle on macOS (M1, T1.3) — pending, nothing below has run
+
+T1.3 wires `MacDirReader`/`MacMountTable` into `disk-cli`; the oracle tests now also compile for macOS. On an Apple Silicon Mac, from a clean checkout in the dev shell (`du` on `PATH` is GNU coreutils from the flake):
+
+```sh
+nix develop -c cargo test -p disk-cli
+```
+
+**Expected:** the unit tests, `tests/broken_pipe.rs` and `tests/oracle.rs` pass. `oracle.rs` runs the real `disk-cli scan --json` against fixture trees in temp directories and compares with GNU `du -s -x -B1` (allocated) and `du -s -x --apparent-size -B1` (apparent); the only allowed differences are the deviations in §3. Linux-only parts of the fixture and tests (non-UTF-8 name, FIFO, SIGINT cancellation test) are compiled out with `cfg(target_os = "linux")`, so the Mac fixture has no FIFO.
+
+Separately, the ADR-0014 benchmark: build the CLI and time it against `du -s` on a warm home directory (PERF-001 gate 1.5×; record the load):
+
+```sh
+nix develop -c cargo build --release -p disk-cli
+time ./target/release/disk-cli scan "$HOME"
+time du -s "$HOME"
+```
+
+Record both results with a `macOS check:` line in `plan.md`.

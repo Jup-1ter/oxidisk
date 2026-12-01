@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 disk-core = { path = "crates/disk-core" }
 disk-platform-linux = { path = "crates/disk-platform-linux" }
+disk-platform-macos = { path = "crates/disk-platform-macos" }
 disk-platform-unix = { path = "crates/disk-platform-unix" }
 disk-scan = { path = "crates/disk-scan" }
 thiserror = "2"

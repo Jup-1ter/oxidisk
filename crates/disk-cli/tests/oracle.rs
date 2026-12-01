@@ -17,7 +17,12 @@
 //!    `-x`, and the fixtures contain no mount point.
 //! 5. Broken and looping symbolic links are errors (`broken_symlink`) in the
 //!    scanner and do not make the scan incomplete; `du` ignores the problem.
-#![cfg(target_os = "linux")]
+//!
+//! Linux-only parts (non-UTF-8 names, the FIFO, the SIGINT test) are marked
+//! `cfg(target_os = "linux")`; the macOS variant of the run is pending the
+//! manual check in docs/testing.md §9. `du` is GNU coreutils from the dev
+//! shell on both platforms (testing.md §3), so the flags are the same.
+#![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,13 +34,17 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 use serde_json::Value;
 
@@ -267,6 +276,9 @@ fn build_fixture(unreadable: bool) -> Fixture {
     // Special files: FIFO and socket.
     let special = tree.join("special");
     fs::create_dir(&special).unwrap();
+    // rustix has no `mknodat`/`mkfifoat` on apple targets; the Mac fixture
+    // skips the FIFO (pending Mac check).
+    #[cfg(target_os = "linux")]
     mknodat(
         CWD,
         special.join("fifo"),
@@ -284,11 +296,16 @@ fn build_fixture(unreadable: bool) -> Fixture {
         OsString::from("with space"),
         OsString::from("new\nline"),
         OsString::from("tab\there"),
-        OsString::from_vec(b"bad\xff\xfe".to_vec()),
         OsString::from("\u{65e5}\u{672c}\u{8a9e}.txt"),
     ] {
         write_bytes(&names.join(name), 100);
     }
+    // APFS rejects names that are not valid UTF-8 (testing.md §3).
+    #[cfg(target_os = "linux")]
+    write_bytes(
+        &names.join(OsString::from_vec(b"bad\xff\xfe".to_vec())),
+        100,
+    );
 
     // A directory without permissions (content created beforehand).
     let restore = unreadable.then(|| {
@@ -546,6 +563,7 @@ fn human_output_lists_the_required_figures() {
 }
 
 /// Number of live threads of `pid` whose name starts with `dscan-w`.
+#[cfg(target_os = "linux")]
 fn scan_workers_alive(pid: u32) -> usize {
     let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
         return 0;
@@ -558,6 +576,7 @@ fn scan_workers_alive(pid: u32) -> usize {
 }
 
 // covers: REL-004, PERF-005 (Ctrl-C cancels cleanly within 500 ms)
+#[cfg(target_os = "linux")]
 #[test]
 fn sigint_cancels_the_scan_with_exit_code_130() {
     use rustix::process::{Pid, Signal, kill_process};
