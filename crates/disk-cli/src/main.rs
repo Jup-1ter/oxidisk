@@ -10,6 +10,7 @@
 )]
 
 mod cli;
+mod errors;
 mod platform;
 mod report;
 mod scan_cmd;

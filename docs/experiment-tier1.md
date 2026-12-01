@@ -39,6 +39,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.5 | Histograms are accumulated in a map keyed by preorder index: files add their entry directly to the parent's histogram, a finished directory merges its histogram into the parent's and keeps its row. No histogram is stored per node during finalize. | Keeps the transient cost at one histogram per directory instead of ~144 bytes per node; measured about 18% slower than T2.2 on the 1M synthetic bench. |
 | 2026-12-01 | T2.6 | Tree lines are `name  alloc  apparent  N files  M dirs[+] [incomplete]  age: …`; directories show nonzero bucket shares of known+unknown allocated bytes, files their own bucket label. The root line prints the scan path. | One line must carry every figure the M2 exit asks for; shares use one denominator so unknown bytes are visible, and zero buckets would only add noise. |
 | 2026-12-01 | T2.6 | `--depth N` counts the root as level 0; `--top K` keeps the first K children of each directory (snapshot order = allocated desc) and prints `… n more`; both require `--tree`, which conflicts with `--json`. | Predictable text output; truncation must say it happened. `--tree` writes only the tree, so its text has no timing fields and is testable exactly. |
+| 2026-12-01 | T2.7 | `Snapshot::errors_of_kind` filters by error class, so the three permission variants match each other (as they do in the per-kind counts); CLI `--errors` groups rows by class in `ERROR_KINDS` order with `name (count)` headers and path lines. | SCAN-032 wants counting and navigation; grouping by class keeps the CLI text aligned with the JSON counts, and the stored hint stays available through `errors()`. |
+| 2026-12-01 | T2.7 | `--errors` is exclusive with `--json` and `--tree` and prints only the listing (`errors: N` even when empty). | A listing mode must not mix with the totals or the tree; a stable empty output keeps scripts simple. |
 
 ## Gate G2 status
 
@@ -66,7 +68,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.3 | `7a72f8e` | CLI prints `unique inodes:` and `--json` has `inodes`; oracle asserts `inodes = files − secondaries`; `disk-cli`/`disk-scan` green. |
 | T2.4 | `3efc0bf` | dataless dirs are recorded, sized and never listed (root included); `disk-scan` 50 tests green. |
 | T2.5 | `972e394` | `disk_core::age` (buckets, histogram, mean/median/older_than); `dir_age` side table from `finalize`; fixed-reference test helpers; `disk-core` 37 and `disk-scan` 54 tests green. |
-| T2.6 | pending | `scan --tree [--depth N] [--top K]`; exact-text renderer tests on a built snapshot plus an end-to-end fixture test; `disk-cli` 7 unit + 14 oracle tests green. |
+| T2.6 | `48a1626` | `scan --tree [--depth N] [--top K]`; exact-text renderer tests on a built snapshot plus an end-to-end fixture test; `disk-cli` 7 unit + 14 oracle tests green. |
+| T2.7 | pending | `Snapshot::errors_of_kind`; `scan --errors` groups by kind with paths; `disk-cli` 9 unit + 15 oracle tests green. |
 
 ## Full-verification checklist
 

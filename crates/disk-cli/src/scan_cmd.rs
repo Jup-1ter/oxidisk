@@ -41,6 +41,8 @@ pub(crate) fn run(args: &ScanArgs) -> anyhow::Result<ExitCode> {
         ScanOutcome::Completed(result) => {
             let written = if args.tree {
                 write_tree(&result, args)
+            } else if args.errors {
+                write_errors(&result)
             } else {
                 let report = Report::from_result(&result);
                 write_report(&report, args.json)
@@ -78,6 +80,12 @@ fn write_tree(result: &disk_core::snapshot::Snapshot, args: &ScanArgs) -> std::i
         top: args.top,
     };
     let text = crate::tree::render(result, options);
+    std::io::stdout().lock().write_all(text.as_bytes())
+}
+
+/// Writes the error listing to stdout.
+fn write_errors(result: &disk_core::snapshot::Snapshot) -> std::io::Result<()> {
+    let text = crate::errors::render(result);
     std::io::stdout().lock().write_all(text.as_bytes())
 }
 

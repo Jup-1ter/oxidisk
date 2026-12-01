@@ -617,6 +617,31 @@ fn tree_output_lists_nodes_with_age_buckets() {
     assert_eq!(both.status.code(), Some(2));
 }
 
+// covers: SCAN-032 (errors are countable per kind and navigable to nodes)
+#[test]
+fn errors_output_lists_unreadable_and_broken_entries_with_paths() {
+    let fx = build_fixture(true);
+    let out = cli(&[
+        OsStr::new("scan"),
+        OsStr::new("--errors"),
+        fx.tree.as_os_str(),
+    ]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("errors: 3\n"), "{text}");
+    assert!(text.contains("permission_denied (1)\n"), "{text}");
+    assert!(text.contains("broken_symlink (2)\n"), "{text}");
+    let locked = fx.tree.join("locked");
+    assert!(
+        text.contains(&format!("  {}\n", locked.display())),
+        "{text}"
+    );
+    for name in ["broken", "loop"] {
+        let path = fx.tree.join("symlinks").join(name);
+        assert!(text.contains(&format!("  {}\n", path.display())), "{text}");
+    }
+}
+
 /// Number of live threads of `pid` whose name starts with `dscan-w`.
 #[cfg(target_os = "linux")]
 fn scan_workers_alive(pid: u32) -> usize {

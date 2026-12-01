@@ -53,6 +53,10 @@ impl From<MountsArg> for MountPolicy {
 
 /// Arguments of `scan`.
 #[derive(Debug, Parser)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "these are independent command-line switches, not a state"
+)]
 pub(crate) struct ScanArgs {
     /// Directory (or file) to scan.
     pub(crate) path: PathBuf,
@@ -62,6 +66,9 @@ pub(crate) struct ScanArgs {
     /// Print the tree with sizes and age buckets instead of the totals.
     #[arg(long, conflicts_with = "json")]
     pub(crate) tree: bool,
+    /// List entries that failed to read, with paths, instead of the totals.
+    #[arg(long, conflicts_with_all = ["json", "tree"])]
+    pub(crate) errors: bool,
     /// Deepest tree level to print; the root is level 0 (default: all).
     #[arg(long, value_name = "N", requires = "tree")]
     pub(crate) depth: Option<usize>,

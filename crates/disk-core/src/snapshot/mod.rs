@@ -34,7 +34,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::age::AgeHist;
 use crate::names::{NameArena, NameId};
-use crate::ports::{Capabilities, EntryError, FileId, FsToken};
+use crate::ports::{Capabilities, EntryError, EntryErrorKind, FileId, FsToken};
 
 /// One filesystem seen during the scan (ADR-0005 §7).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,6 +485,21 @@ impl Snapshot {
     #[must_use]
     pub const fn errors(&self) -> &SideTable<EntryError> {
         &self.errors
+    }
+
+    /// Errors of the same class as `kind`, in preorder, with their node
+    /// (SCAN-032).
+    ///
+    /// The permission variants (plain, permissions hint, privacy-protection
+    /// hint) form one class, matching the per-kind counts.
+    pub fn errors_of_kind(
+        &self,
+        kind: EntryErrorKind,
+    ) -> impl Iterator<Item = (NodeId, &EntryError)> {
+        let code = node::error_code(kind);
+        self.errors
+            .iter()
+            .filter(move |(_, error)| node::error_code(error.kind) == code)
     }
 
     /// All hard-link side-table rows (secondary → canonical).

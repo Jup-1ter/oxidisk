@@ -413,6 +413,21 @@ fn dir_age_rows_must_reference_directories() {
 }
 
 #[test]
+fn errors_of_kind_groups_the_permission_hints_into_one_class() {
+    let Tree { snapshot, b, .. } = build_tree();
+    let rows: Vec<_> = snapshot
+        .errors_of_kind(EntryErrorKind::PermissionDenied(None))
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, b);
+    assert_eq!(
+        rows[0].1.kind,
+        EntryErrorKind::PermissionDenied(Some(AccessHint::PrivacyProtection))
+    );
+    assert_eq!(snapshot.errors_of_kind(EntryErrorKind::Io).count(), 0);
+}
+
+#[test]
 fn side_tables_are_reachable_through_accessors() {
     let Tree {
         snapshot,
