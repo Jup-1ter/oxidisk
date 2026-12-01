@@ -40,15 +40,16 @@ pub(crate) fn run(args: &ScanArgs) -> anyhow::Result<ExitCode> {
     match platform::scan(&config, &cancel, &on_event)? {
         ScanOutcome::Completed(result) => {
             let report = Report::from_result(&result);
-            let mut out = std::io::stdout().lock();
-            if args.json {
-                serde_json::to_writer_pretty(&mut out, &report.to_json())
-                    .context("cannot write the result")?;
-                writeln!(out).context("cannot write the result")?;
-            } else {
-                write!(out, "{}", report.render_human()).context("cannot write the result")?;
+            match write_report(&report, args.json) {
+                Ok(()) => Ok(ExitCode::SUCCESS),
+                // The reader went away (`disk-cli scan | head`): this is not
+                // an error, and reporting it on stderr would be noise
+                // (REL-001).
+                Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(error) => Err(error).context("cannot write the result"),
             }
-            Ok(ExitCode::SUCCESS)
         }
         ScanOutcome::Cancelled => {
             eprintln!("disk-cli: scan cancelled");
@@ -63,6 +64,21 @@ pub(crate) fn run(args: &ScanArgs) -> anyhow::Result<ExitCode> {
                 .map_or_else(|| "unknown".to_owned(), |c| c.to_string())
         ),
     }
+}
+
+/// Writes the report to stdout. Only I/O errors can occur here: the JSON value
+/// is serialized before stdout is touched, so a closed pipe surfaces as
+/// [`std::io::ErrorKind::BrokenPipe`] rather than as a serializer error.
+fn write_report(report: &Report, json: bool) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    if json {
+        let bytes = serde_json::to_vec_pretty(&report.to_json()).map_err(std::io::Error::other)?;
+        out.write_all(&bytes)?;
+        out.write_all(b"\n")?;
+    } else {
+        out.write_all(report.render_human().as_bytes())?;
+    }
+    out.flush()
 }
 
 /// Ctrl-C (and SIGTERM/SIGHUP) cancels the scan cooperatively (REL-004,

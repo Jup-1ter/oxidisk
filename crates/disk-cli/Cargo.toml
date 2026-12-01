@@ -22,6 +22,8 @@ disk-platform-linux.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
 tempfile.workspace = true
 
 [lints]
