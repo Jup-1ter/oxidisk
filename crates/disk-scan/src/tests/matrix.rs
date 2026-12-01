@@ -150,6 +150,12 @@ fn hard_links_partly_outside_the_tree_are_flagged_external() {
     }
     // The bytes are still counted once.
     assert_eq!(node(&r, at(&r, "/x")).apparent_total(), 100 + DIR_SIZE);
+    // METR-012: two names inside share one inode; one name with links outside
+    // the tree is one name and one inode.
+    let x = node(&r, at(&r, "/x"));
+    assert_eq!((x.files(), x.inodes()), (2, 1));
+    let solo = node(&r, at(&r, "/solo"));
+    assert_eq!((solo.files(), solo.inodes()), (1, 1));
 }
 
 // covers: METR-010, SCAN-013

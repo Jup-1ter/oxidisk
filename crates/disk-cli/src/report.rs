@@ -33,6 +33,8 @@ pub(crate) struct Report {
     pub(crate) root: PathBuf,
     /// Non-directory names, hard-link secondaries included.
     pub(crate) files: u64,
+    /// Unique inodes behind those names (METR-012).
+    pub(crate) inodes: u64,
     /// Directories, the root included.
     pub(crate) dirs: u64,
     pub(crate) apparent_bytes: u64,
@@ -59,6 +61,9 @@ impl Report {
         let mut report = Self {
             root: result.root_path().to_path_buf(),
             files: summary.files,
+            inodes: result
+                .node(result.root())
+                .map_or(0, |node| u64::from(node.inodes())),
             dirs: summary.dirs,
             apparent_bytes: summary.apparent_bytes,
             allocated_bytes: summary.allocated_bytes,
@@ -120,6 +125,7 @@ impl Report {
             "root": self.root.to_string_lossy(),
             "complete": self.complete,
             "files": self.files,
+            "inodes": self.inodes,
             "dirs": self.dirs,
             "apparent_bytes": self.apparent_bytes,
             "allocated_bytes": self.allocated_bytes,
@@ -151,6 +157,7 @@ impl Report {
         // Writing to a String cannot fail.
         let _ = writeln!(s, "Scanned {}", self.root.display());
         let _ = writeln!(s, "  files:          {}", self.files);
+        let _ = writeln!(s, "  unique inodes:  {}", self.inodes);
         let _ = writeln!(s, "  directories:    {}", self.dirs);
         let _ = writeln!(
             s,
@@ -247,6 +254,7 @@ mod tests {
         Report {
             root: PathBuf::from("/data"),
             files: 3,
+            inodes: 2,
             dirs: 2,
             apparent_bytes: 2048,
             allocated_bytes: 4096,
@@ -268,6 +276,8 @@ mod tests {
     fn json_has_every_error_kind_and_stable_keys() {
         let v = sample().to_json();
         assert_eq!(v["apparent_bytes"], 2048);
+        assert_eq!(v["files"], 3);
+        assert_eq!(v["inodes"], 2);
         assert_eq!(v["complete"], false);
         assert_eq!(v["errors"]["total"], 2);
         assert_eq!(v["errors"]["by_kind"]["permission_denied"], 1);
@@ -285,6 +295,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("permission_denied 1, io 1"), "{text}");
+        assert!(text.contains("unique inodes:  2"), "{text}");
         assert!(text.contains("incomplete"), "{text}");
     }
 }

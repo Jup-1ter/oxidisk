@@ -363,6 +363,12 @@ fn full_fixture_matches_du() {
     let c = census(&fx.tree, &no_exclusions);
     assert_eq!(num(&v, &["dirs"]), c.dirs, "directories, root included");
     assert_eq!(num(&v, &["files"]), c.files, "non-directory names");
+    // METR-012: unique inodes = names minus hard-link secondaries.
+    assert_eq!(
+        num(&v, &["inodes"]),
+        c.files - num(&v, &["hard_links", "secondary_names"]),
+        "unique inodes behind the names"
+    );
 
     // The unreadable directory is the only permission error and makes the
     // scan incomplete; the broken and looping links are the other errors.
@@ -407,6 +413,15 @@ fn hard_links_are_counted_once_and_reported() {
     );
     // ext (1 name) and ext2_x/ext2_y (2 names) have links outside the tree.
     assert_eq!(num(&v, &["hard_links", "external_link_names"]), 3);
+    // METR-012: names, unique inodes and attributed bytes.
+    assert_eq!(
+        num(&v, &["inodes"]),
+        num(&v, &["files"]) - num(&v, &["hard_links", "secondary_names"])
+    );
+    assert!(
+        num(&v, &["allocated_bytes"]) > num(&v, &["hard_links", "deduped_allocated_bytes"]),
+        "the tree total includes the canonical names: {v}"
+    );
 }
 
 // covers: METR-011, SCAN-020
@@ -550,6 +565,7 @@ fn human_output_lists_the_required_figures() {
     let text = String::from_utf8(out.stdout).unwrap();
     for label in [
         "files:",
+        "unique inodes:",
         "directories:",
         "apparent size:",
         "allocated size:",

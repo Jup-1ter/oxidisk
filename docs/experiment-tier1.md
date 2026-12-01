@@ -29,6 +29,8 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.2 | `own_alloc` returns `None` when the node is `ALLOC_UNKNOWN` and all children are known; own sizes stay unstored (ADR-0005 §3). | SCAN-031: an entry whose metadata failed must not read as size 0. The scan never lists a directory after a metadata failure, so the rule is exact for scanner output. |
 | 2026-12-01 | T2.2 | `file_ids` get rows for every directory and every hard-link candidate; `filesystems` gets a row for the root and each node whose fs token differs from its parent's; `fs` lists only mount-table entries the walk saw. | ADR-0005 §6; unknown tokens stay unknown (SCAN-031). |
 | 2026-12-01 | T2.2 | Children are ordered by allocated total desc, then name bytes asc, then preorder; `inodes` counts non-directories with known metadata that are not hard-link secondaries. | ADR-0005 §5 and §4 (METR-012). |
+| 2026-12-01 | T2.3 | `--json` gains a top-level `inodes`; human output gains `unique inodes:`. The value is the root's counter (unique non-directories with known metadata, secondaries excluded). | METR-012 keeps names, unique inodes and attributed bytes apart; the oracle keys are only added to, never changed. |
+| 2026-12-01 | T2.3 | Attributed bytes stay `allocated_bytes` (the tree total); `hard_links.deduped_*` remain the per-name subtraction. | No new field needed; the oracle checks `inodes = files − secondary_names`. |
 
 ## Gate G2 status
 
@@ -52,6 +54,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T1.3 | `65d8bc9` | macOS reader wired; oracle compiles cross-target; macOS run pending. |
 | T1.4 | same docs commit as the G2 record | reminder added to `plan.md` open items; default unchanged. |
 | T2.1 | `e164f2a` | `disk_core::snapshot` types and builder; 28 `disk-core` tests green, quick check green. |
+| T2.2 | `2d296c5` | `finalize` emits `Snapshot`; warnings/summary moved to core; workspace tests green (49 `disk-scan`); 1M fake entries: 522–623 ms; quick check green. |
 
 ## Full-verification checklist
 
