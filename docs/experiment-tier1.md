@@ -79,7 +79,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | T2.8 | `28a3589` | `disk_core::find` (`Query`, `matches`, `MatchSet` with ancestor bitset); normalization/case/non-UTF-8/min-size tests; search bench for 1M nodes recorded in `plan.md`. |
 | T2.9 | `0894b7d` | `disk_core::selection` (`normalize`, `total_of`); unit tests plus a prop test that the result is a covering antichain whose total equals the union of the selected subtrees. |
 | T2.10 | `62b3003` | `Snapshot::memory_usage` with a per-table breakdown; `cargo bench -p disk-scan --bench memory` reports 56 B/record and 94.1 MiB at 1M nodes, so MEM-001 is met; recorded in `plan.md`. |
-| T2.11 | pending | §4 coverage verified (no gaps left); full `scripts/check.sh` green on Linux; M2 ticked in `plan.md`; gate G4 (Mac run) pending. |
+| T2.11 | `d94ff59` | §4 coverage verified (no gaps left); full `scripts/check.sh` green on Linux; M2 ticked in `plan.md`; gate G4 (Mac run) pending. |
 
 ## M2 property coverage (testing.md §4)
 
@@ -94,6 +94,38 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 T2.11 found no uncovered item: the scanner properties landed with T2.2/T2.5, the treemap properties with M3, and the normalization property with T2.9. No test was duplicated.
 
 The first full check of T2.11 failed in `disk-scan/tests/cancel_threads.rs`: `scan` waits for every worker's exit handler, but `/proc/<pid>/task` can list the task for a scheduling interval longer than that. The test now polls for up to 2 s instead of asserting immediately; it still fails if a worker really leaks. Test-only change, no library behaviour touched.
+
+## Gate G4 request (M2 exit)
+
+Linux side is done at `d94ff59`: full `scripts/check.sh` green (fmt,
+clippy for Linux and `aarch64-apple-darwin`, `cargo deny`, `nix flake
+check`, all tests). `cargo test --workspace -- --list` reports 241 test
+entries: `disk-core` 49, `disk-scan` 55 (54 unit + `cancel_threads`),
+`disk-cli` 26 (9 unit + 2 `broken_pipe` + 15 oracle), `disk-treemap` 26,
+`disk-platform-*` 85 (the macOS crate's 24 are portable unit tests;
+`tests/macos.rs` is empty outside macOS).
+
+Mac side is **pending**; the developer deferred the G2 runs, so G4
+re-requests them for the M2 commit:
+
+1. `nix develop -c scripts/check.sh`
+2. `nix develop -c cargo test --workspace -- --ignored` (mount tests on
+   disk images, when present)
+3. `nix develop -c cargo test -p disk-cli` — the `du` oracle on APFS
+   (testing.md §9.2)
+4. The §9.1 manual items from G2: firmlink probe (ADR-0003), TCC hint,
+   dataless file, scan `/` versus `du`, automount, disk image boundary,
+   hung mounts
+5. Record the result as a `macOS check:` line under M2 in `plan.md` and
+   update the ADR-0003 verification result.
+
+MEM-001 and the search/scan benches are fake-FS numbers and do not need
+a Mac rerun; only the CLI oracle and platform checks do.
+
+One run covers two milestones: M3 (treemap, finished before M2 exited and
+also without a `macOS check:` line) has no platform code, and its tests
+and benchmark run inside `scripts/check.sh`, so the same Mac run gives
+`plan.md` its M3 line as well.
 
 ## Full-verification checklist
 
