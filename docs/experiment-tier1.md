@@ -150,7 +150,8 @@ is unset instead of panicking.
 Still open, and the reason M2's `macOS check:` is not a pass yet:
 
 1. Rerun `nix develop -c scripts/check.sh` and
-   `nix develop -c cargo test --workspace -- --ignored` at `b6d14ab`.
+   `nix develop -c cargo test --workspace -- --ignored` on the current
+   head (`4fd431b` or later; `b6d14ab` contains the two test fixes).
 2. `scan /` versus `du -sx /` and `du -sx /System/Volumes/Data`, then
    record whether `/Users` is entered and the data volume is not
    counted twice (MAC-001).
@@ -158,12 +159,46 @@ Still open, and the reason M2's `macOS check:` is not a pass yet:
    disk image boundary, hung mounts.
 4. Open question from the probe: whether two files on different
    volumes of the group can share `(st_dev, ino)` now that all report
-   the data volume's device. If they can, the hard-link key (METR-010,
-   METR-011) needs the `statfs` fsid instead of `st_dev`. Not a
-   confirmed defect.
+   the data volume's device. See the risk section below.
 
 MEM-001 and the search/scan benches are fake-FS numbers and do not need
 a Mac rerun; only the CLI oracle and platform checks do.
+
+## Risks flagged for the reviewer
+
+**REVIEWER:** this section is addressed to the model that writes the
+experiment report. Please state an opinion on each item (blocking or
+not, and why) instead of only citing it.
+
+1. **Hard-link identity across the macOS volume group.** `FileId` is
+   `(st_dev, ino)` (ADR-0005 §4) and `disk-scan` uses it to mark a
+   repeated name as a hard-link secondary with zero size (METR-010,
+   METR-011). The first Mac run showed that on macOS 26 the system and
+   data volumes report the same `st_dev` (`0x100000f`), while their
+   `statfs` fsids differ (`0x1000014` and `0x100000f`). If APFS inode
+   numbers are still allocated per volume, a system-volume file and a
+   data-volume file can share `(st_dev, ino)`; the scanner would then
+   count the second one as a secondary, silently dropping its bytes.
+   This is a hypothesis, not a confirmed defect: no collision was
+   observed (within `$HOME` all files are on one volume, and that scan
+   reported `files - secondary_names = unique inodes` exactly). It
+   matters only for a scan of `/`, which has not run yet. Checks that
+   would settle it: the probe's new `/usr` and `/nix` lines (a
+   per-volume `st_dev` outside the group means the group is a special
+   case, not a global loss of device identity), and
+   `stat -f '%d %i %l %N' /usr/bin/true /bin/ls "$HOME"` on the Mac.
+   If inode numbers are per volume, the fix is to take `FileId.volume`
+   from the directory's `statfs` fsid on macOS (one `fstatfs` per
+   directory, no per-file syscall) — a port-level change that needs
+   ADR-0005 §4 approval, so it was not made unsolicited. The reviewer
+   should say whether this blocks M2 or belongs to the M1/M4 follow-up.
+2. **Mount boundaries outside the volume group on macOS 26.** The same
+   shared-`st_dev` observation, applied to `/nix` (a separate APFS
+   volume, mount token `16777235`), would make entry tokens from
+   `st_dev` collapse to the group token and hide that boundary. The
+   probe's `/nix` line tests it. If it collapses, mount detection needs
+   the same `statfs` fsid source as item 1, and the "stay on mount"
+   policy (SCAN-017, MAC-001) is affected for scans of `/`.
 
 ## Full-verification checklist
 
@@ -173,3 +208,5 @@ a Mac rerun; only the CLI oracle and platform checks do.
 - [ ] Milestone exit: full `scripts/check.sh` on Linux.
 - [ ] macOS run (G2 checklist above) and `macOS check:` lines in `plan.md`.
 - [ ] `docs/plan.md` status matches the actual state.
+- [ ] The reviewer states a position on both items in "Risks flagged for
+      the reviewer".
