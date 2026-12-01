@@ -142,15 +142,18 @@ pub fn scan<R: DirReader>(
         shared
             .finalizing
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let result = finalize::finalize(
+        let mut result = finalize::finalize(
             root_rec,
             records,
             config.root.clone(),
             started_at,
-            start.elapsed(),
             shared.take_warnings(),
-        );
-        result.map(Some).map_err(|_| io_error())
+        )
+        .map_err(|_| io_error())?;
+        // Taken after `finalize` returns so that the reported wall time covers
+        // the whole scan, aggregation included (spec SCAN-022).
+        result.elapsed = start.elapsed();
+        Ok(Some(result))
     });
 
     match finalized {

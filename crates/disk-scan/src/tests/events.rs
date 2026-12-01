@@ -164,6 +164,24 @@ impl disk_core::ports::DirReader for SlowReader {
     }
 }
 
+// covers: SCAN-022
+#[test]
+fn reported_elapsed_covers_the_scan_call_including_finalize() {
+    let fs = generate(&GenSpec::wide(3, 2000));
+    let cfg = config(4);
+    let start = Instant::now();
+    let out = scan(&fs, fs.mounts(), &cfg, &CancelToken::new(), &|_| {});
+    let measured = start.elapsed();
+    let ScanOutcome::Completed(r) = out else {
+        panic!("not completed");
+    };
+    let elapsed = r.summary().elapsed;
+    assert!(
+        elapsed + Duration::from_millis(5) >= measured,
+        "reported {elapsed:?} is more than 5 ms below the measured {measured:?}"
+    );
+}
+
 // covers: SCAN-021, REL-004
 #[test]
 fn cancellation_at_any_point_returns_no_result() {

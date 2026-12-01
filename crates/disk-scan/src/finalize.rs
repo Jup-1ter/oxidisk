@@ -272,12 +272,14 @@ fn order_by_size(pre: &[Pre]) -> Vec<u32> {
 }
 
 /// Phase 4b: moves the data into the final model in the given order.
+///
+/// `elapsed` is left at zero here; [`scan`](crate::scan) sets it after this
+/// function returns, so the value covers the whole finalize pass (SCAN-022).
 fn emit(
     mut pre: Vec<Pre>,
     order: &[u32],
     root_path: PathBuf,
     started_at: SystemTime,
-    elapsed: Duration,
     mut warnings: Vec<ScanWarning>,
 ) -> Result<ScanResult, TooLarge> {
     let n = pre.len();
@@ -342,7 +344,7 @@ fn emit(
         warnings,
         root_path,
         started_at,
-        elapsed,
+        elapsed: Duration::ZERO,
     })
 }
 
@@ -352,7 +354,6 @@ pub(crate) fn finalize(
     records: Vec<Option<DirRecord>>,
     root_path: PathBuf,
     started_at: SystemTime,
-    elapsed: Duration,
     warnings: Vec<ScanWarning>,
 ) -> Result<ScanResult, TooLarge> {
     let total_entries: usize = 1 + records
@@ -367,5 +368,5 @@ pub(crate) fn finalize(
     dedup_links(&mut pre, links);
     aggregate(&mut pre);
     let order = order_by_size(&pre);
-    emit(pre, &order, root_path, started_at, elapsed, warnings)
+    emit(pre, &order, root_path, started_at, warnings)
 }

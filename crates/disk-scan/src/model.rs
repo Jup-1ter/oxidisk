@@ -301,7 +301,7 @@ impl ScanResult {
         self.started_at
     }
 
-    /// Wall time of the scan.
+    /// Wall time of the whole scan, including `finalize` (spec SCAN-022).
     #[must_use]
     pub const fn elapsed(&self) -> Duration {
         self.elapsed

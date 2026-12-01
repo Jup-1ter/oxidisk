@@ -57,7 +57,6 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 - `disk-cli scan` on macOS: wire `MacDirReader`/`MacMountTable` (currently "unsupported yet", exit 2).
 - ADR-0003 proposed amendment (merge the APFS data volume's `st_dev` into the system volume's token so firmlinked `/Users` etc. are not skipped) needs the developer's approval and the Mac run.
 - Port gaps found by the macOS reader, not changed: no "do not enter" signal for dataless directories; `FsSpace` cannot express APFS shared container / purgeable space (M4).
-- `ScanSummary::elapsed` is taken before `finalize` (2–3 s low on `/nix/store`).
 - 16 workers slower than 4 on `/nix/store` under host load; not investigated (ADR-0002 default).
 - Broken pipe on stdout (`| head`) exits 1 with a message; should exit quietly.
 
@@ -74,7 +73,7 @@ Suggested releases: **0.1 after M4** (read-only explorer), **0.2 after M5** (cle
 | scan, 4 threads | 10.3 s | 8.8 s | 7.1 s |
 | scan, 16 threads | 12.0 s | 9.1 s | 9.0 s |
 
-Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72 with 16 threads (the default), 1.47 with 1 thread. PERF-001 ("no slower than `du -s`", gate at 1.5x) holds for the default worker count and is just inside the gate for one thread. 16 threads is slower than 4 here; likely contention on this btrfs/host load (hypothesis, not investigated). The `elapsed_ms` field of the scan (4.6 to 16.2 s) is lower than the wall time by 2.0 to 3.4 s because `ScanSummary::elapsed` is taken before `finalize` runs (`disk-scan::scan` passes `start.elapsed()` as an argument); wall time is the number compared here. Round 1 of `du` ran on a cold cache, so its 45.4 s is not comparable with the scans that followed.
+Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72 with 16 threads (the default), 1.47 with 1 thread. PERF-001 ("no slower than `du -s`", gate at 1.5x) holds for the default worker count and is just inside the gate for one thread. 16 threads is slower than 4 here; likely contention on this btrfs/host load (hypothesis, not investigated). The `elapsed_ms` field of the scan (4.6 to 16.2 s) was then lower than the wall time by 2.0 to 3.4 s because `ScanSummary::elapsed` was taken before `finalize` ran; T1.1 now takes it after `finalize` returns (SCAN-022), so these older figures no longer show that gap. Wall time is the number compared here. Round 1 of `du` ran on a cold cache, so its 45.4 s is not comparable with the scans that followed.
 
 **Totals against `du`** (all runs, all thread counts identical): allocated 103 423 836 160 bytes = `du -s -x -B1`. Apparent 98 472 322 799 bytes = `du -s -x --apparent-size -B1` (98 293 886 247) + 178 436 552 bytes of directory sizes (deviation 1, testing.md §3; the figure equals `find /nix/store -xdev -type d -printf '%s\n'` summed over the same 668 763 directories). The scan reported 9 812 `broken_symlink` errors (deviation 5), no permission errors, `complete: true`.
 

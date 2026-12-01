@@ -93,7 +93,7 @@ pub struct ScanSummary {
     pub allocated_unknown: bool,
     /// Some part of the tree could not be read; totals are lower bounds.
     pub incomplete: bool,
-    /// Wall time of the whole scan.
+    /// Wall time of the whole scan, including `finalize`.
     pub elapsed: Duration,
 }
 
