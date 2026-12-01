@@ -82,7 +82,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 
 - [x] Builder → `finalize()` → `Snapshot` (preorder, name arena, side tables)
 - [x] External-link flag and name/inode/byte metrics (METR-012) on the compact snapshot
-- [ ] Dataless flag (MAC-003)
+- [x] Dataless flag (MAC-003)
 - [ ] Aggregates: sizes, counts, completeness, per-directory age histogram
 - [ ] Derived age values (weighted mean, approximate median, bytes older than T)
 - [ ] Search and filter engine over snapshots

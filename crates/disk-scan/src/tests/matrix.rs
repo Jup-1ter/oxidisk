@@ -605,7 +605,7 @@ fn children_are_ordered_by_allocated_then_name() {
 
 // covers: MAC-003
 #[test]
-fn dataless_flag_is_carried_without_special_treatment() {
+fn dataless_file_is_recorded_with_its_own_size() {
     let fs = build(|b| {
         b.file("/cloud/doc", 1 << 20, Some(0));
         b.dataless("/cloud/doc");
@@ -613,7 +613,38 @@ fn dataless_flag_is_carried_without_special_treatment() {
     let r = run(&fs, &config(1));
     let n = node(&r, at(&r, "/cloud/doc"));
     assert!(n.flags().contains(NodeFlags::DATALESS));
+    assert!(!n.flags().contains(NodeFlags::INCOMPLETE));
+    assert_eq!(n.apparent_total(), 1 << 20);
     assert_eq!(n.alloc_total(), 0);
+}
+
+// covers: MAC-003
+#[test]
+fn dataless_directory_is_counted_but_not_entered() {
+    let fs = build(|b| {
+        b.file("/cloud/doc", 1 << 20, Some(4096));
+        b.dataless("/cloud");
+        b.file("/local/f", 10, Some(4096));
+    });
+    let r = run(&fs, &config(2));
+    let cloud = node(&r, at(&r, "/cloud"));
+    assert!(cloud.flags().contains(NodeFlags::DATALESS));
+    // Not entered is not an error: the contents are simply not on this device.
+    assert!(!cloud.flags().contains(NodeFlags::INCOMPLETE));
+    assert_eq!(cloud.error(), None);
+    // Recorded as a directory with its own size; its contents are absent.
+    assert_eq!((cloud.files(), cloud.dirs()), (0, 1));
+    assert_eq!(cloud.alloc_total(), DIR_SIZE);
+    assert_eq!(root(&r).files(), 1);
+    assert!(!exists(&r, "/cloud/doc"));
+    assert!(!fs.was_listed("/cloud"));
+    // The same holds when the dataless directory is the scan root.
+    let mut root_cfg = config(2);
+    root_cfg.root = "/cloud".into();
+    let r = run(&fs, &root_cfg);
+    assert!(root(&r).flags().contains(NodeFlags::DATALESS));
+    assert_eq!(root(&r).subtree_len(), 1);
+    assert!(!fs.was_listed("/cloud"));
 }
 
 // covers: SCAN-010

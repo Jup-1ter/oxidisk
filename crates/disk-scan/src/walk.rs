@@ -148,9 +148,9 @@ impl<'a, R: DirReader> Walk<'a, R> {
         }
         if raw.kind == EntryKind::Dir {
             self.shared.dirs.fetch_add(1, Ordering::Relaxed);
-            if has_dir {
+            if has_dir && !rec.flags.contains(NodeFlags::DATALESS) {
                 rec.child = Some(0);
-            } else {
+            } else if !has_dir {
                 rec.flags |= NodeFlags::INCOMPLETE;
             }
         } else {
@@ -341,6 +341,12 @@ impl<R: DirReader> Walk<'_, R> {
                     }
                     self.count_entry(true);
                     self.count_meta(&m);
+                    if m.flags.dataless {
+                        // MAC-003: recorded and its own size counted, but the
+                        // contents are not on this device; never list it.
+                        st.recs.push(rec);
+                        return;
+                    }
                     self.descend(scope, ctx, st, &mut rec);
                 } else {
                     self.count_entry(false);

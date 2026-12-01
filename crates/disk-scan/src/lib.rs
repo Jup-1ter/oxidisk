@@ -122,6 +122,8 @@ pub fn scan<R: DirReader>(
         Err(e) => return ScanOutcome::Failed(e.clone()),
     };
     let root_is_dir = root_raw.kind == EntryKind::Dir;
+    // MAC-003: a dataless root is recorded but never listed.
+    let root_dataless = root_raw.meta.as_ref().is_ok_and(|meta| meta.flags.dataless);
 
     let shared = progress::Shared::default();
     let stop = progress::Stop::default();
@@ -135,7 +137,7 @@ pub fn scan<R: DirReader>(
         let _stop_on_exit = progress::StopOnDrop(&stop);
 
         let records = match (root_dir, root_is_dir) {
-            (Some(dir), true) => match run_pool(walk, dir, config, cancel) {
+            (Some(dir), true) if !root_dataless => match run_pool(walk, dir, config, cancel) {
                 Ok(Some(records)) => records,
                 Ok(None) => return Ok(None),
                 Err(e) => return Err(e),
