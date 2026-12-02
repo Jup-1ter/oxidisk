@@ -4,9 +4,14 @@
 //! GUI; [`App::poll`] applies background results without blocking. The GUI
 //! crate contains rendering and input only (spec GUI-002).
 
+pub mod map;
 pub mod text;
 pub mod tree;
 
+pub use map::{
+    Category, CategoryTable, CellStyle, ColourScheme, MapSettings, Metric, Overlay, Rgb,
+    SnapshotTree,
+};
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
 use std::path::PathBuf;
@@ -16,6 +21,7 @@ use std::thread::JoinHandle;
 
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
+use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
 /// A callback that asks the GUI to repaint.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -71,6 +77,10 @@ pub enum Command {
     ExpandAll(NodeId),
     /// Sorts the tree view by `column` in `order` (TREE-001).
     SortBy(Column, Order),
+    /// Sets the area metric of the treemap (MAP-001).
+    SetMetric(Metric),
+    /// Sets the colour scheme of the treemap; the layout stays cached (MAP-002).
+    SetColourScheme(ColourScheme),
 }
 
 /// How a selection command combines with the current selection.
@@ -282,6 +292,8 @@ pub struct AppState {
     pub history: History,
     /// Visible tree rows, expansion and sort order (TREE-001/002/003).
     pub tree: TreeModel,
+    /// Treemap metric, colour scheme and level of detail (MAP-001/002/005).
+    pub map: MapSettings,
     /// Pane that receives keyboard movement.
     pub focus: Pane,
     /// Increments when the snapshot or the view root changes; never on a
@@ -301,6 +313,21 @@ pub struct App {
     running: Option<Running>,
     /// Directory whose expand-all was refused until the user confirms.
     pending_expand_all: Option<NodeId>,
+    /// Layouts keyed by snapshot generation, view root, bounds, metric and
+    /// level of detail (ADR-0015).
+    map_cache: LayoutCache<NodeId, MapKey>,
+    /// Increments when a new snapshot is installed, so cached layouts of the
+    /// previous one are never reused.
+    map_epoch: u64,
+    /// Extension to category mapping (MAP-008); settings override it (T4.5).
+    categories: CategoryTable,
+}
+
+/// Cache tag of the treemap layout: snapshot identity and area metric.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MapKey {
+    snapshot: u64,
+    metric: Metric,
 }
 
 struct Running {
@@ -327,6 +354,9 @@ impl App {
             rx,
             running: None,
             pending_expand_all: None,
+            map_cache: LayoutCache::default(),
+            map_epoch: 0,
+            categories: CategoryTable::new(),
         }
     }
 
@@ -379,6 +409,55 @@ impl App {
             .collect()
     }
 
+    /// Treemap layout for `bounds`, cached until the snapshot, view root,
+    /// bounds, metric or level of detail change (ADR-0015, PERF-004).
+    ///
+    /// Returns `None` before the first snapshot.
+    #[must_use]
+    pub fn map_layout(&mut self, bounds: Rect) -> Option<Arc<Layout<NodeId>>> {
+        let snapshot = self.state.snapshot.clone()?;
+        let root = self.state.view_root.unwrap_or_else(|| snapshot.root());
+        let settings = self.state.map;
+        let tree = SnapshotTree::new(&snapshot, settings.metric);
+        let key = MapKey {
+            snapshot: self.map_epoch,
+            metric: settings.metric,
+        };
+        Some(
+            self.map_cache
+                .get_or_layout(&tree, root, bounds, key, &settings.lod),
+        )
+    }
+
+    /// Fill and overlay of one treemap cell (MAP-002, MAP-008).
+    ///
+    /// Selection and incompleteness are overlays: they never change the
+    /// layout.
+    #[must_use]
+    pub fn cell_style(&self, cell: &Cell<NodeId>) -> CellStyle {
+        let Some(snapshot) = self.state.snapshot.as_deref() else {
+            return CellStyle {
+                fill: map::OTHER_CELL_COLOUR,
+                overlay: Overlay::None,
+            };
+        };
+        CellStyle {
+            fill: map::fill(self.state.map.colour, &self.categories, snapshot, cell),
+            overlay: map::overlay(snapshot, self.state.selection.ids(), cell),
+        }
+    }
+
+    /// Extension table of the Type colour scheme (MAP-008).
+    #[must_use]
+    pub const fn categories(&self) -> &CategoryTable {
+        &self.categories
+    }
+
+    /// Extension table for applying user settings (T4.5).
+    pub const fn categories_mut(&mut self) -> &mut CategoryTable {
+        &mut self.categories
+    }
+
     /// Applies one command.
     pub fn handle(&mut self, command: Command) {
         match command {
@@ -408,6 +487,8 @@ impl App {
             }
             Command::ExpandAll(id) => self.expand_all(id),
             Command::SortBy(column, order) => self.sort_by(column, order),
+            Command::SetMetric(metric) => self.state.map.metric = metric,
+            Command::SetColourScheme(colour) => self.state.map.colour = colour,
         }
     }
 
@@ -505,6 +586,7 @@ impl App {
                 self.state.snapshot = Some(Arc::new(snapshot));
                 self.state.view_root = Some(root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+                self.map_epoch = self.map_epoch.saturating_add(1);
                 self.state.history.reset(NodePath::new());
                 self.state.scan = ScanStatus::Idle;
                 if let Some(snapshot) = self.state.snapshot.clone() {

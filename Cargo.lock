@@ -288,6 +288,7 @@ dependencies = [
  "criterion",
  "disk-core",
  "disk-scan",
+ "disk-treemap",
  "proptest",
  "tracing",
 ]

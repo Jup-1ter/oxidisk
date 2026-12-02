@@ -17,6 +17,7 @@ disk-platform-linux = { path = "crates/disk-platform-linux" }
 disk-platform-macos = { path = "crates/disk-platform-macos" }
 disk-platform-unix = { path = "crates/disk-platform-unix" }
 disk-scan = { path = "crates/disk-scan" }
+disk-treemap = { path = "crates/disk-treemap" }
 thiserror = "2"
 anyhow = "1"
 rayon = "1"

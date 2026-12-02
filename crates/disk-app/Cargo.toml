@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 disk-core.workspace = true
 disk-scan.workspace = true
+disk-treemap.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

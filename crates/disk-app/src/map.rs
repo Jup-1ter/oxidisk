@@ -1,0 +1,493 @@
+//! Treemap adapter and cell styling (MAP-001, MAP-002, MAP-008).
+//!
+//! The snapshot is exposed to [`disk_treemap`] through [`SnapshotTree`], one
+//! weight function per area metric, so the layout engine stays independent of
+//! the snapshot model. [`MapSettings`] holds the metric, the colour scheme and
+//! the level of detail; the colour scheme never influences the layout
+//! (MAP-002).
+
+use std::collections::HashMap;
+
+use disk_core::age::{self, AgeEstimate, AgeHist, BUCKET_COUNT};
+use disk_core::snapshot::{NodeFlags, NodeId, NodeKind, Snapshot};
+use disk_treemap::{Cell, CellKind, Lod, WeightTree};
+
+/// Area metric of the treemap (MAP-001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Metric {
+    /// Allocated bytes; the default.
+    #[default]
+    Allocated,
+    /// Apparent bytes.
+    Apparent,
+    /// Number of non-directory entries in the subtree.
+    Files,
+}
+
+impl Metric {
+    /// Weight of `id` under this metric; zero when the node is unknown.
+    #[must_use]
+    pub fn weight(self, snapshot: &Snapshot, id: NodeId) -> u64 {
+        snapshot.node(id).map_or(0, |node| match self {
+            Self::Allocated => node.alloc_total(),
+            Self::Apparent => node.apparent_total(),
+            Self::Files => u64::from(node.files()),
+        })
+    }
+}
+
+/// Colour scheme of the treemap (MAP-002).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColourScheme {
+    /// Colour by the type category of the name (MAP-008).
+    #[default]
+    Type,
+    /// Colour by age bucket; directories use their median bucket (ADR-0007 §7).
+    Age,
+    /// Colour by the depth of the cell in the layout.
+    Depth,
+}
+
+/// Treemap settings owned by the app state (ADR-0015).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct MapSettings {
+    /// Area metric.
+    pub metric: Metric,
+    /// Colour scheme, independent of the metric (MAP-002).
+    pub colour: ColourScheme,
+    /// Level of detail (MAP-005).
+    pub lod: Lod,
+}
+
+/// The snapshot as a weighted hierarchy for [`disk_treemap`].
+///
+/// The adapter is cheap to construct: aggregates are read from the snapshot,
+/// so every [`WeightTree::weight`] call is O(1).
+#[derive(Debug, Clone, Copy)]
+pub struct SnapshotTree<'a> {
+    snapshot: &'a Snapshot,
+    metric: Metric,
+}
+
+impl<'a> SnapshotTree<'a> {
+    /// Wraps `snapshot` with the weight function of `metric`.
+    #[must_use]
+    pub const fn new(snapshot: &'a Snapshot, metric: Metric) -> Self {
+        Self { snapshot, metric }
+    }
+}
+
+impl WeightTree for SnapshotTree<'_> {
+    type Id = NodeId;
+
+    fn weight(&self, id: Self::Id) -> u64 {
+        self.metric.weight(self.snapshot, id)
+    }
+
+    fn children(&self, id: Self::Id) -> impl Iterator<Item = Self::Id> {
+        self.snapshot.children(id)
+    }
+}
+
+/// An 8-bit-per-channel colour; the GUI maps it to its own type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    /// Red channel.
+    pub r: u8,
+    /// Green channel.
+    pub g: u8,
+    /// Blue channel.
+    pub b: u8,
+}
+
+impl Rgb {
+    /// Creates a colour from its channels.
+    #[must_use]
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+/// An overlay drawn on top of a cell's fill (MAP-002).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Overlay {
+    /// Nothing on top of the fill.
+    None,
+    /// The node is selected.
+    Selection,
+    /// The node's subtree was partly unreadable (SCAN-031).
+    Incomplete,
+}
+
+/// How the GUI draws one cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CellStyle {
+    /// Base colour.
+    pub fill: Rgb,
+    /// Overlay drawn on top.
+    pub overlay: Overlay,
+}
+
+/// File type category derived from the extension (MAP-008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// Compressed archives and packages.
+    Archives,
+    /// Raster and vector images.
+    Images,
+    /// Video containers.
+    Video,
+    /// Audio files.
+    Audio,
+    /// Text and office documents.
+    Documents,
+    /// Source code and configuration.
+    Source,
+    /// Executables and launchers.
+    Executables,
+    /// Shared and static libraries.
+    Libraries,
+    /// Caches, temporary and backup files.
+    Cache,
+    /// Anything else, including files without an extension.
+    Other,
+}
+
+impl Category {
+    /// All categories, in display order.
+    pub const ALL: [Self; 10] = [
+        Self::Archives,
+        Self::Images,
+        Self::Video,
+        Self::Audio,
+        Self::Documents,
+        Self::Source,
+        Self::Executables,
+        Self::Libraries,
+        Self::Cache,
+        Self::Other,
+    ];
+
+    /// English label of the category.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Archives => "Archives",
+            Self::Images => "Images",
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Documents => "Documents",
+            Self::Source => "Source",
+            Self::Executables => "Executables",
+            Self::Libraries => "Libraries",
+            Self::Cache => "Cache",
+            Self::Other => "Other",
+        }
+    }
+}
+
+/// Longest extension accepted by the table, in bytes.
+const MAX_EXTENSION: usize = 16;
+
+/// Built-in extension table (MAP-008), extendable from settings.
+///
+/// Extensions are ASCII, case-insensitive and stored without the leading dot.
+/// Files without an extension and names that start with a dot map to
+/// [`Category::Other`].
+#[derive(Debug, Clone)]
+pub struct CategoryTable {
+    extensions: HashMap<Box<[u8]>, Category>,
+}
+
+impl Default for CategoryTable {
+    fn default() -> Self {
+        let mut table = Self {
+            extensions: HashMap::new(),
+        };
+        for (category, extensions) in DEFAULTS {
+            for extension in *extensions {
+                let _ = table.set_extension(extension, *category);
+            }
+        }
+        table
+    }
+}
+
+impl CategoryTable {
+    /// Creates the built-in table.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Category of a file name, from its extension bytes.
+    #[must_use]
+    pub fn category_of(&self, name: &[u8]) -> Category {
+        let Some(extension) = extension_bytes(name) else {
+            return Category::Other;
+        };
+        if extension.len() > MAX_EXTENSION {
+            return Category::Other;
+        }
+        let mut lower = [0_u8; MAX_EXTENSION];
+        for (slot, &byte) in lower.iter_mut().zip(extension) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        self.extensions
+            .get(&lower[..extension.len()])
+            .copied()
+            .unwrap_or(Category::Other)
+    }
+
+    /// Overrides the category of an extension; `false` if it is not ASCII, is
+    /// empty or is longer than 16 bytes.
+    pub fn set_extension(&mut self, extension: &str, category: Category) -> bool {
+        let extension = extension.trim_start_matches('.');
+        if extension.is_empty() || !extension.is_ascii() || extension.len() > MAX_EXTENSION {
+            return false;
+        }
+        let key = extension
+            .to_ascii_lowercase()
+            .into_bytes()
+            .into_boxed_slice();
+        self.extensions.insert(key, category);
+        true
+    }
+}
+
+/// The bytes after the last dot, if the name has an extension.
+fn extension_bytes(name: &[u8]) -> Option<&[u8]> {
+    let dot = name.iter().rposition(|&byte| byte == b'.')?;
+    if dot == 0 || dot + 1 == name.len() {
+        return None;
+    }
+    name.get(dot + 1..)
+}
+
+/// Built-in extension lists per category.
+const DEFAULTS: &[(Category, &[&str])] = &[
+    (
+        Category::Archives,
+        &[
+            "7z", "bz2", "cab", "gz", "iso", "lz4", "lzma", "rar", "tar", "tbz", "tgz", "txz",
+            "xz", "zip", "zst",
+        ],
+    ),
+    (
+        Category::Images,
+        &[
+            "avif", "bmp", "cr2", "dng", "gif", "heic", "ico", "jpeg", "jpg", "nef", "png", "raw",
+            "svg", "tif", "tiff", "webp",
+        ],
+    ),
+    (
+        Category::Video,
+        &[
+            "avi", "flv", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "ts", "webm", "wmv",
+        ],
+    ),
+    (
+        Category::Audio,
+        &[
+            "aac", "aiff", "alac", "flac", "m4a", "mp3", "ogg", "opus", "wav", "wma",
+        ],
+    ),
+    (
+        Category::Documents,
+        &[
+            "djvu", "doc", "docx", "epub", "md", "odp", "ods", "odt", "pdf", "ppt", "pptx", "rtf",
+            "tex", "txt", "xls", "xlsx",
+        ],
+    ),
+    (
+        Category::Source,
+        &[
+            "bash", "c", "cc", "cmake", "cpp", "cs", "css", "fish", "go", "gradle", "h", "hpp",
+            "html", "java", "js", "json", "jsx", "kt", "kts", "lua", "m", "mk", "mm", "nix", "php",
+            "py", "rb", "rs", "scss", "sh", "sql", "swift", "toml", "ts", "tsx", "xml", "yaml",
+            "yml", "zsh",
+        ],
+    ),
+    (
+        Category::Executables,
+        &[
+            "appimage", "bat", "bin", "cmd", "com", "exe", "msi", "run", "wasm",
+        ],
+    ),
+    (
+        Category::Libraries,
+        &[
+            "a", "dll", "dylib", "jar", "lib", "o", "obj", "rlib", "so", "whl",
+        ],
+    ),
+    (
+        Category::Cache,
+        &[
+            "bak",
+            "cache",
+            "crdownload",
+            "lock",
+            "log",
+            "old",
+            "part",
+            "pid",
+            "swp",
+            "swo",
+            "temp",
+            "tmp",
+        ],
+    ),
+];
+
+/// Colour of a type category.
+#[must_use]
+pub const fn category_colour(category: Category) -> Rgb {
+    match category {
+        Category::Archives => Rgb::new(0x8d, 0x6e, 0x63),
+        Category::Images => Rgb::new(0x42, 0xa5, 0xf5),
+        Category::Video => Rgb::new(0x7e, 0x57, 0xc2),
+        Category::Audio => Rgb::new(0x26, 0xa6, 0x9a),
+        Category::Documents => Rgb::new(0xff, 0xb3, 0x00),
+        Category::Source => Rgb::new(0x66, 0xbb, 0x6a),
+        Category::Executables => Rgb::new(0xef, 0x53, 0x50),
+        Category::Libraries => Rgb::new(0xab, 0x47, 0xbc),
+        Category::Cache => Rgb::new(0x9e, 0x9e, 0x9e),
+        Category::Other => Rgb::new(0xbd, 0xbd, 0xbd),
+    }
+}
+
+/// Colour of a directory cell in the Type scheme.
+pub const DIRECTORY_COLOUR: Rgb = Rgb::new(0x60, 0x7d, 0x8b);
+
+/// Colour of a synthetic cell that merges small siblings (MAP-005).
+pub const OTHER_CELL_COLOUR: Rgb = Rgb::new(0x75, 0x75, 0x75);
+
+/// Colour used when the age is unknown.
+pub const AGE_UNKNOWN_COLOUR: Rgb = Rgb::new(0x9e, 0x9e, 0x9e);
+
+/// Colours of the age buckets, newest first (ADR-0007 §7).
+pub const AGE_COLOURS: [Rgb; BUCKET_COUNT] = [
+    Rgb::new(0x2e, 0x7d, 0x32),
+    Rgb::new(0x55, 0x8b, 0x2f),
+    Rgb::new(0x9e, 0x9d, 0x24),
+    Rgb::new(0xf9, 0xa8, 0x25),
+    Rgb::new(0xef, 0x6c, 0x00),
+    Rgb::new(0xe6, 0x4a, 0x19),
+    Rgb::new(0xd8, 0x43, 0x15),
+    Rgb::new(0xc6, 0x28, 0x28),
+    Rgb::new(0x8e, 0x00, 0x00),
+];
+
+/// Colours of the Depth scheme, cycled by depth.
+pub const DEPTH_COLOURS: [Rgb; 8] = [
+    Rgb::new(0x1e, 0x88, 0xe5),
+    Rgb::new(0x43, 0xa0, 0x47),
+    Rgb::new(0xfd, 0xd8, 0x35),
+    Rgb::new(0xfb, 0x8c, 0x00),
+    Rgb::new(0xe5, 0x39, 0x35),
+    Rgb::new(0x8e, 0x24, 0xaa),
+    Rgb::new(0x00, 0xac, 0xc1),
+    Rgb::new(0x6d, 0x4c, 0x41),
+];
+
+/// Colour of an age bucket; unknown buckets get [`AGE_UNKNOWN_COLOUR`].
+#[must_use]
+pub fn age_colour(bucket: usize) -> Rgb {
+    AGE_COLOURS
+        .get(bucket)
+        .copied()
+        .unwrap_or(AGE_UNKNOWN_COLOUR)
+}
+
+/// Median bucket of a directory histogram, or `None` without known bytes.
+#[must_use]
+pub fn median_bucket(histogram: &AgeHist) -> Option<usize> {
+    histogram.median().map(|estimate| match estimate {
+        AgeEstimate::Seconds(seconds) => {
+            i64::try_from(seconds).map_or(BUCKET_COUNT - 1, age::bucket_of)
+        }
+        AgeEstimate::AtLeast(_) => BUCKET_COUNT - 1,
+    })
+}
+
+/// Fill of a node under the Type scheme.
+#[must_use]
+pub fn type_colour(table: &CategoryTable, snapshot: &Snapshot, id: NodeId) -> Rgb {
+    match snapshot.node(id).map(|node| node.kind()) {
+        Some(NodeKind::Dir) => DIRECTORY_COLOUR,
+        Some(_) => snapshot.name_bytes(id).map_or_else(
+            || category_colour(Category::Other),
+            |name| category_colour(table.category_of(name)),
+        ),
+        None => OTHER_CELL_COLOUR,
+    }
+}
+
+/// Fill of a node under the Age scheme (ADR-0007 §7).
+#[must_use]
+pub fn age_fill(snapshot: &Snapshot, id: NodeId) -> Rgb {
+    let Some(node) = snapshot.node(id) else {
+        return OTHER_CELL_COLOUR;
+    };
+    if node.kind() == NodeKind::Dir {
+        return snapshot
+            .dir_age(id)
+            .and_then(median_bucket)
+            .map_or(AGE_UNKNOWN_COLOUR, age_colour);
+    }
+    node.mtime().map_or(AGE_UNKNOWN_COLOUR, |mtime| {
+        age_colour(age::bucket_of(age::age_seconds(
+            snapshot.reference_time(),
+            mtime,
+        )))
+    })
+}
+
+/// Fill of a cell under the Depth scheme.
+#[must_use]
+pub fn depth_colour(depth: u16) -> Rgb {
+    let index = usize::from(depth) % DEPTH_COLOURS.len();
+    DEPTH_COLOURS
+        .get(index)
+        .copied()
+        .unwrap_or(OTHER_CELL_COLOUR)
+}
+
+/// Fill of a cell under `scheme`.
+#[must_use]
+pub fn fill(
+    scheme: ColourScheme,
+    table: &CategoryTable,
+    snapshot: &Snapshot,
+    cell: &Cell<NodeId>,
+) -> Rgb {
+    if cell.kind == CellKind::Other || cell.node.is_none() {
+        return OTHER_CELL_COLOUR;
+    }
+    let Some(id) = cell.node else {
+        return OTHER_CELL_COLOUR;
+    };
+    match scheme {
+        ColourScheme::Type => type_colour(table, snapshot, id),
+        ColourScheme::Age => age_fill(snapshot, id),
+        ColourScheme::Depth => depth_colour(cell.depth),
+    }
+}
+
+/// Overlay of a cell: selection wins over incompleteness (MAP-002).
+#[must_use]
+pub fn overlay(snapshot: &Snapshot, selected: &[NodeId], cell: &Cell<NodeId>) -> Overlay {
+    let Some(id) = cell.node else {
+        return Overlay::None;
+    };
+    if selected.contains(&id) {
+        return Overlay::Selection;
+    }
+    if snapshot
+        .node(id)
+        .is_some_and(|node| node.flags().contains(NodeFlags::INCOMPLETE))
+    {
+        return Overlay::Incomplete;
+    }
+    Overlay::None
+}
