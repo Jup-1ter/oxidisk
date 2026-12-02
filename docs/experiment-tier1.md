@@ -203,17 +203,17 @@ not, and why) instead of only citing it.
    zero size (METR-010, METR-011), but only for entries whose reported
    `nlink > 1` (`walk.rs`, `note_links`). On macOS 26 the whole volume
    group reports one `st_dev` (`0x100000f`), so the device no longer
-   separates the system and data volumes. New evidence from C5: system
-   inodes are in the 2^60 range (`/usr/bin/true`
-   `1152921500312572976`, `/bin/ls` `1152921500312571391`) while data
-   inodes are small (`/Users` 264 223, home files in the thousands), and
+   separates the system and data volumes. New evidence from C5: the file
+   inodes observed on the system volume are in the 2^60 range
+   (`/usr/bin/true` `1152921500312572976`, `/bin/ls`
+   `1152921500312571391`) while home files are in the thousands, and
    the intersection of multiply-linked inodes across `/usr` and `$HOME`
    is empty (4 637 vs 20 978 candidates). A collision would need a
-   data-volume inode equal to a system-volume inode, which these ranges
-   make implausible; the executor's position is therefore that this
-   does not block M2. It is still wrong by construction: `FileId` calls
-   `st_dev` the volume, which is no longer per-volume here. The proper
-   fix — `FileId.volume` from the directory's `statfs` fsid, one
+   home-volume file inode equal to a system-volume one, which these
+   ranges make implausible; the executor's position is therefore that
+   this does not block M2. It is still wrong by construction: `FileId`
+   calls `st_dev` the volume, which is no longer per-volume here. The
+   proper fix — `FileId.volume` from the directory's `statfs` fsid, one
    `fstatfs` per directory — is a port-level change that needs ADR-0005
    §4 approval and belongs to an M1/M4 follow-up. The reviewer should
    confirm or reject this assessment.
