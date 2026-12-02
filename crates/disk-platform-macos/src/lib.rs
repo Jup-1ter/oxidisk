@@ -7,6 +7,7 @@
 //! - [`MacFsStats`]: `FsStats` from `statfs(2)`.
 //! - [`MacMetadata`]: `MetadataReader` from `lstat`.
 //! - [`MacConfigDirs`]: `ConfigDirs` in the Library layout.
+//! - [`MacOpener`]: `Opener` through `NSWorkspace`.
 //!
 //! The platform-neutral logic lives in [`access`], [`entry`], [`mounts`],
 //! [`paths`] and [`space`]; it compiles and is unit-tested on every Unix. The
@@ -26,6 +27,8 @@ mod config;
 #[cfg(target_os = "macos")]
 mod details;
 #[cfg(target_os = "macos")]
+mod open;
+#[cfg(target_os = "macos")]
 mod reader;
 #[cfg(target_os = "macos")]
 mod stats;
@@ -38,6 +41,8 @@ mod table;
 pub use config::MacConfigDirs;
 #[cfg(target_os = "macos")]
 pub use details::MacMetadata;
+#[cfg(target_os = "macos")]
+pub use open::MacOpener;
 #[cfg(target_os = "macos")]
 pub use reader::{MacDir, MacDirReader};
 #[cfg(target_os = "macos")]

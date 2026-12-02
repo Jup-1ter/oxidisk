@@ -7,6 +7,7 @@
 //! - [`LinuxFsStats`]: `FsStats` from `statvfs`.
 //! - [`LinuxMetadata`]: `MetadataReader` from `statx`.
 //! - [`LinuxConfigDirs`]: `ConfigDirs` per the XDG specification.
+//! - [`LinuxOpener`]: `Opener` through `xdg-open`.
 //!
 //! Empty on other targets, so `cargo check --workspace` works everywhere.
 #![cfg(target_os = "linux")]
@@ -15,6 +16,7 @@ mod config;
 mod details;
 mod dir_reader;
 mod mountinfo;
+mod open;
 mod stats;
 
 pub use config::LinuxConfigDirs;
@@ -23,4 +25,5 @@ pub use dir_reader::{LinuxDir, LinuxDirReader};
 pub use mountinfo::{
     LinuxMountTable, MOUNTINFO_PATH, MountEntry, MountInfoError, classify_fs_type, parse_mountinfo,
 };
+pub use open::LinuxOpener;
 pub use stats::LinuxFsStats;

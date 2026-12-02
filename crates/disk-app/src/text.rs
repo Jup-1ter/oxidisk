@@ -23,6 +23,12 @@ pub enum Msg {
     SettingsLoadFailed,
     /// The settings file contains keys of a newer version.
     SettingsUnknownKeys,
+    /// macOS privacy protection denied access to some locations (MAC-002).
+    FullDiskAccessNeeded,
+    /// The platform has no file manager integration.
+    RevealUnavailable,
+    /// The file manager could not be asked to show the item.
+    RevealFailed,
 }
 
 /// Returns the English text of `msg`.
@@ -39,5 +45,12 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SettingsSaveFailed => "Could not save the settings.",
         Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
         Msg::SettingsUnknownKeys => "The settings file has keys this version does not know.",
+        Msg::FullDiskAccessNeeded => {
+            "Some folders were skipped because macOS privacy protection denied access. \
+             Grant Full Disk Access in System Settings > Privacy & Security > Full Disk Access, \
+             then scan again."
+        }
+        Msg::RevealUnavailable => "Showing items in the file manager is not available here.",
+        Msg::RevealFailed => "Could not show the item in the file manager.",
     }
 }

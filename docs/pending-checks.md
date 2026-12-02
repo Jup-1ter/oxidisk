@@ -405,6 +405,47 @@ stat -f 'path=%N dev=%d ino=%i size=%z mtime=%m ctime=%c' <file>
 
 Do not change code on the Mac; report the output.
 
+### C11 — GUI macOS specifics (T4.8)
+
+Goal: the TCC banner (MAC-002), package labels (MAC-004), Finder reveal and
+the native application menu (MAC-007) in the real GUI. Linux only checks that
+the code compiles and that the app layer behaves through fakes; the AppKit
+calls and menu installation are untested.
+
+State: **pending** — manual GUI steps, at the commit under test.
+
+```sh
+nix develop -c cargo run -p disk-gui
+```
+
+1. Without Full Disk Access for the terminal, scan `$HOME/Library/Mail`. Note
+   whether the scan finishes, the error count and the banner text; it must
+   name `System Settings > Privacy & Security > Full Disk Access` and the
+   number of skipped locations. Grant access, restart and rescan; the banner
+   must be gone.
+2. Scan `/Applications`. `.app` rows must show `Package` in Type and
+   `Package: yes` in Details; expanding one still lists its contents. Add
+   `mybundle = true` under `[package_extensions]` in
+   `~/Library/Application Support/disk-analyzer/settings.toml`, restart and
+   scan a `foo.mybundle` directory: `Package`. `app = false` must remove the
+   `.app` indicator.
+3. Select a file and reveal it from the toolbar, `File > Reveal in Finder`
+   (Cmd+Shift+R) and the tree/treemap context menu. Finder must open with the
+   item selected; with no selection the toolbar button is disabled and the
+   menu item does nothing.
+4. Check the menu bar: Disk Analyzer app menu (About, Services, Hide, Hide
+   Others, Show All, Quit), File (Open Directory… Cmd+O, Reveal in Finder
+   Cmd+Shift+R, Close Window Cmd+W), View (Search Cmd+F). Cmd+O opens the
+   chooser, Cmd+F focuses search, Cmd+Q quits, and no action fires twice.
+
+Record: the banner text, one example of each Type label, the Finder result,
+the menu item list, and any panic or assertion output.
+
+**Scenario on FAIL:** give the step number and the exact banner/menu text; for
+a missing package label include the directory name and the
+`[package_extensions]` section of the settings file. Do not change code on
+the Mac.
+
 ## Adding a check
 
 - One `C<n>` per question, numbered upwards, never reused.

@@ -167,3 +167,47 @@ Record both results with a `macOS check:` line in `plan.md`.
 **First run (2026-12-01, `75c773a`, macOS 26, Apple Silicon).** All 14 oracle tests and the 2 broken-pipe tests passed on APFS. On `$HOME`: `disk-cli scan` reported 770 447 files, 752 422 unique inodes, 81 107 directories, 667 647 014 545 B apparent (621.7 GiB) and 181 388 029 952 B allocated (168.9 GiB) in 8.5 s; `du -s` printed 354 275 576 blocks (181 389 094 912 B at 512 B/block), so allocated matched within 1 064 960 B (0.0006%) and the scan was faster (8.5 s versus 15.1 s wall). Apparent exceeds allocated because of dataless iCloud files and compression. The `du` binary was the system one, not the flake's GNU `du`; the block size was inferred from the match.
 
 **Data volume (2026-12-02, `ce60065`).** `scan /System/Volumes/Data` reported 242 690 924 544 B allocated; BSD `du -sx` on the same path reported 242 684 265 472 B, a difference of 6 659 072 B (0.003%). On `/` the comparison is not valid: BSD `du -sx /` reports 497 729 828 864 B because `-x` cannot stop inside the volume group and `du` walks the data volume twice, and GNU `du` cannot finish the walk at all (`fts_read failed` at `/System/Volumes/Data/Library`); see §3 deviation 8.
+
+### 9.3 `disk-gui` macOS specifics (M4, T4.8) — pending
+
+These steps cover the behaviour that has no automated test on Linux: the TCC
+banner, package labels, Finder reveal and the native menu. Run them on the Mac
+from a clean checkout, in a Terminal **without** Full Disk Access unless a step
+says otherwise. The app is started from the dev shell:
+
+```sh
+nix develop -c cargo run -p disk-gui
+```
+
+1. **Full Disk Access notice (MAC-002).** Scan `$HOME/Library/Mail` (or
+   `$HOME/Library/Safari`). Expected: the scan finishes, the status bar counts
+   errors, and a warning banner names the path
+   `System Settings > Privacy & Security > Full Disk Access` and the number of
+   skipped locations. The app must not try to bypass TCC. Grant the terminal
+   Full Disk Access, restart the app and scan again: the banner is gone.
+2. **Package indicator (MAC-004).** Scan `/Applications`. Expected: `.app`
+   directories show `Package` in the tree's Type column and `Package: yes` in
+   the Details panel. They are still directories, so expanding one lists its
+   contents. To check the configurable list, add
+   `mybundle = true` under `[package_extensions]` in
+   `~/Library/Application Support/disk-analyzer/settings.toml`, restart, and
+   scan a tree containing `foo.mybundle`; it must show `Package`. Setting
+   `app = false` turns the `.app` indicator off.
+3. **Reveal in Finder (MAC-007).** Select a file and use the toolbar
+   `Reveal in Finder`, `File > Reveal in Finder` (Cmd+Shift+R) and the
+   right-click menu on the tree and the treemap. Expected: Finder opens with
+   the item selected every time. With no selection the toolbar button is
+   disabled and the menu item does nothing.
+4. **Application menu (MAC-007).** Expected menu bar: the Disk Analyzer app
+   menu (About, Services, Hide, Hide Others, Show All, Quit), File (Open
+   Directory… Cmd+O, Reveal in Finder Cmd+Shift+R, Close Window Cmd+W) and View
+   (Search Cmd+F). Cmd+O opens the directory chooser, Cmd+F focuses the search
+   field and Cmd+Q quits. No action should fire twice.
+
+Record: the banner text, one example of each Type label, the Finder behaviour
+and the menu items, plus any panic or assertion output.
+
+**Scenario on FAIL:** note the step number, the exact banner/menu text and
+whether the app panicked. For a missing package label, include the directory
+name and the `[package_extensions]` section of the settings file. Do not change
+code on the Mac.

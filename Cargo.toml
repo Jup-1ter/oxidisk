@@ -48,6 +48,12 @@ rfd = "0.18"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Raw macOS syscalls that rustix lacks (getfsstat); target-specific, disk-platform-macos only.
 libc = "0.2"
+# macOS: Reveal in Finder through AppKit (disk-platform-macos, T4.8).
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-foundation = { version = "0.3", default-features = false }
+# macOS: native application menu (disk-gui, T4.8). The default `gtk3` backend
+# is only for Linux/BSD, where this dependency is not built.
+muda = { version = "0.22", default-features = false }
 
 [workspace.lints.rust]
 # Platform crates opt out per item with `#[expect(unsafe_code, reason = "...")]`.

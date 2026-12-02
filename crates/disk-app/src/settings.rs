@@ -29,6 +29,9 @@ pub struct Settings {
     pub colour: ColourScheme,
     /// Extension to category overrides for the Type scheme (MAP-008).
     pub categories: BTreeMap<String, Category>,
+    /// Package extension overrides (MAC-004): `true` adds an extension,
+    /// `false` removes a built-in one.
+    pub package_extensions: BTreeMap<String, bool>,
     /// Keys of a newer version; they are reported and dropped on save.
     #[serde(flatten, skip_serializing)]
     pub unknown: BTreeMap<String, toml::Value>,
@@ -107,6 +110,7 @@ mod tests {
             metric: Metric::Files,
             colour: ColourScheme::Age,
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
+            package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
             unknown: BTreeMap::new(),
         };
         settings.save(&path).unwrap();

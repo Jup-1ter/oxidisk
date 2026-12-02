@@ -6,6 +6,8 @@
 
 pub mod bench;
 pub mod format;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod platform;
 
 use std::path::PathBuf;
@@ -67,6 +69,9 @@ pub struct Gui {
     scripted_hover: Option<(f32, f32)>,
     /// Active benchmark run, if started with `--bench`.
     bench: Option<bench::BenchRun>,
+    /// Native application menu (macOS only, MAC-007).
+    #[cfg(target_os = "macos")]
+    menu: Option<macos::MacMenu>,
 }
 
 /// Cached drawing of one layout: fills and header labels.
@@ -86,8 +91,12 @@ impl Gui {
         platform: Platform,
         options: Option<bench::BenchOptions>,
     ) -> Self {
-        let ctx = cc.egui_ctx.clone();
-        let waker: Waker = Arc::new(move || ctx.request_repaint());
+        let waker: Waker = {
+            let ctx = cc.egui_ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        #[cfg(target_os = "macos")]
+        let menu_ctx = cc.egui_ctx.clone();
         let app = App::new(platform, waker);
         let state = app.state();
         let bench_mode = options.is_some();
@@ -102,6 +111,8 @@ impl Gui {
             scripted_hover: None,
             bench: options.map(bench::BenchRun::new),
             app,
+            #[cfg(target_os = "macos")]
+            menu: macos::MacMenu::new(&menu_ctx),
         };
         if bench_mode {
             // The synthetic backend ignores the path and returns the snapshot.
@@ -122,9 +133,12 @@ impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.app.poll();
+        #[cfg(target_os = "macos")]
+        self.menu_events(&ctx);
         self.bench_frame(&ctx);
         self.shortcuts(&ctx);
         self.toolbar(ui);
+        self.fda_banner(ui);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -199,6 +213,48 @@ impl Gui {
         }
     }
 
+    /// Dispatches menu items from the native macOS menu (MAC-007).
+    #[cfg(target_os = "macos")]
+    fn menu_events(&mut self, ctx: &egui::Context) {
+        let actions = self.menu.as_ref().map_or_default(macos::MacMenu::poll);
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            match action {
+                macos::Action::OpenDirectory => self.choose_directory(),
+                macos::Action::Search => self.focus_search = true,
+                macos::Action::Reveal => self.reveal_selection(),
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Shows the primary selection in the file manager (MAC-007).
+    fn reveal_selection(&mut self) {
+        let Some(id) = self.app.state().selection.primary() else {
+            return;
+        };
+        self.app.handle(Command::RevealInFileManager(id));
+    }
+
+    /// Explains a TCC-denied scan (MAC-002).
+    fn fda_banner(&self, ui: &mut egui::Ui) {
+        let count = self.app.state().privacy_denials;
+        if count == 0 {
+            return;
+        }
+        Panel::top("full-disk-access").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    text::en(text::Msg::FullDiskAccessNeeded),
+                );
+                ui.label(format!("{count} locations were skipped."));
+            });
+        });
+    }
+
     /// Zooms into the selected directory, if there is one (MAP-006, MAP-007).
     fn zoom_to_selection(&mut self) {
         let Some(id) = self.app.state().selection.primary() else {
@@ -227,13 +283,14 @@ impl Gui {
                 if ui.button("Choose directory…").clicked() {
                     self.choose_directory();
                 }
-                let (running, can_scan, back, forward) = {
+                let (running, can_scan, back, forward, can_reveal) = {
                     let state = self.app.state();
                     (
                         matches!(state.scan, ScanStatus::Running { .. }),
                         state.root.is_some(),
                         state.history.can_go_back(),
                         state.history.can_go_forward(),
+                        !state.selection.is_empty(),
                     )
                 };
                 if running {
@@ -260,6 +317,13 @@ impl Gui {
                     .clicked()
                 {
                     self.app.handle(Command::Forward);
+                }
+                if ui
+                    .add_enabled(can_reveal, egui::Button::new(reveal_label()))
+                    .on_hover_text("Show the selection in the system file manager")
+                    .clicked()
+                {
+                    self.reveal_selection();
                 }
                 ui.separator();
                 self.breadcrumbs(ui);
@@ -470,6 +534,9 @@ impl Gui {
                         .striped(true)
                         .show(ui, |ui| {
                             row(ui, "Kind", format!("{:?}", details.kind));
+                            if self.app.is_package(node) {
+                                row(ui, "Package", "yes".to_owned());
+                            }
                             row(ui, "Apparent", format::bytes(details.apparent));
                             if let Some(allocated) = details.allocated {
                                 row(ui, "Allocated", format::bytes(allocated));
@@ -620,6 +687,7 @@ impl Gui {
                         return;
                     };
                     let is_dir = node.kind() == NodeKind::Dir;
+                    let is_package = is_dir && self.app.is_package(id);
                     row.set_selected(state.selection.contains(id));
                     let mut toggled = false;
                     row.col(|ui| {
@@ -662,7 +730,11 @@ impl Gui {
                         ui.add(egui::Label::new(name).selectable(false).truncate());
                     });
                     row.col(|ui| {
-                        ui.label(kind_label(node.kind()));
+                        ui.label(if is_package {
+                            "Package"
+                        } else {
+                            kind_label(node.kind())
+                        });
                     });
                     row.col(|ui| {
                         ui.label(format::bytes(node.alloc_total()));
@@ -689,6 +761,7 @@ impl Gui {
                     });
 
                     let response = row.response();
+                    reveal_context_menu(&response, Some(id), commands);
                     if response.clicked() && !toggled {
                         commands.push(Command::SetFocus(Pane::Tree));
                         commands.push(Command::SelectId(id, select_mode(modifiers)));
@@ -798,6 +871,11 @@ impl Gui {
         {
             hover_tooltip(&self.app, cell).show(&response);
         }
+
+        let context_target = hovered
+            .and_then(|index| layout.cell(index).and_then(|cell| cell.node))
+            .or_else(|| self.app.state().selection.primary());
+        reveal_context_menu(&response, context_target, commands);
 
         if response.clicked() {
             commands.push(Command::SetFocus(Pane::Map));
@@ -919,6 +997,34 @@ const fn kind_label(kind: NodeKind) -> &'static str {
         NodeKind::Symlink => "Link",
         NodeKind::Special => "Special",
     }
+}
+
+/// Label of the reveal action, following the platform's file manager name.
+const fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else {
+        "Show in folder"
+    }
+}
+
+/// Adds the reveal action to a context menu (MAC-007).
+fn reveal_context_menu(
+    response: &egui::Response,
+    target: Option<NodeId>,
+    commands: &mut Vec<Command>,
+) {
+    response.context_menu(|ui| {
+        if ui
+            .add_enabled(target.is_some(), egui::Button::new(reveal_label()))
+            .clicked()
+        {
+            if let Some(id) = target {
+                commands.push(Command::RevealInFileManager(id));
+            }
+            ui.close();
+        }
+    });
 }
 
 fn to_rect(origin: Pos2, rect: LayoutRect) -> egui::Rect {

@@ -12,11 +12,12 @@ use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
 use disk_platform_linux::{
     LinuxConfigDirs as HostConfigDirs, LinuxDirReader as HostDirReader,
     LinuxFsStats as HostFsStats, LinuxMetadata as HostMetadata, LinuxMountTable as HostMountTable,
+    LinuxOpener as HostOpener,
 };
 #[cfg(target_os = "macos")]
 use disk_platform_macos::{
     MacConfigDirs as HostConfigDirs, MacDirReader as HostDirReader, MacFsStats as HostFsStats,
-    MacMetadata as HostMetadata, MacMountTable as HostMountTable,
+    MacMetadata as HostMetadata, MacMountTable as HostMountTable, MacOpener as HostOpener,
 };
 
 /// Platform services for the host OS, or `None` when it has no scanner yet.
@@ -27,6 +28,7 @@ pub fn platform() -> Option<Platform> {
         Platform::new(Box::new(HostScan))
             .with_metadata(Box::new(HostMetadata))
             .with_fs_stats(Box::new(HostFsStats))
+            .with_opener(Box::new(HostOpener))
             .with_config(Box::new(HostConfigDirs)),
     )
 }

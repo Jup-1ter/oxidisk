@@ -33,6 +33,7 @@ disk-platform-linux.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 disk-platform-macos.workspace = true
+muda.workspace = true
 
 [lints]
 workspace = true

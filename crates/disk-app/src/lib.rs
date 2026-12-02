@@ -5,6 +5,7 @@
 //! crate contains rendering and input only (spec GUI-002).
 
 pub mod map;
+pub mod package;
 pub mod settings;
 pub mod text;
 pub mod tree;
@@ -13,6 +14,7 @@ pub use map::{
     Category, CategoryTable, CellStyle, ColourScheme, MapSettings, Metric, Overlay, Rgb,
     SnapshotTree,
 };
+pub use package::PackageTable;
 pub use settings::{Settings, SettingsError};
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
@@ -23,7 +25,9 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 
 use disk_core::find::{self, MatchSet, Query};
-use disk_core::ports::{ConfigDirs, Details, FsSpace, FsStats, MetadataReader};
+use disk_core::ports::{
+    AccessHint, ConfigDirs, Details, EntryErrorKind, FsSpace, FsStats, MetadataReader, Opener,
+};
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 use disk_treemap::{Cell, Layout, LayoutCache, Rect};
@@ -39,6 +43,8 @@ pub struct Platform {
     pub metadata: Box<dyn MetadataReader + Send + Sync>,
     /// Filesystem statistics for the selected object (FS-001).
     pub fs_stats: Box<dyn FsStats + Send + Sync>,
+    /// Reveals items in the platform file manager (MAC-007), if available.
+    pub opener: Option<Box<dyn Opener + Send + Sync>>,
     /// Standard configuration directories (CFG-001).
     pub config: Box<dyn ConfigDirs + Send + Sync>,
 }
@@ -48,7 +54,8 @@ impl Platform {
     ///
     /// The composition root replaces them with
     /// [`with_metadata`](Self::with_metadata),
-    /// [`with_fs_stats`](Self::with_fs_stats) and
+    /// [`with_fs_stats`](Self::with_fs_stats),
+    /// [`with_opener`](Self::with_opener) and
     /// [`with_config`](Self::with_config).
     #[must_use]
     pub fn new(scan: Box<dyn ScanBackend>) -> Self {
@@ -56,6 +63,7 @@ impl Platform {
             scan,
             metadata: Box::new(UnavailableMetadata),
             fs_stats: Box::new(UnavailableFsStats),
+            opener: None,
             config: Box::new(UnavailableConfig),
         }
     }
@@ -71,6 +79,13 @@ impl Platform {
     #[must_use]
     pub fn with_fs_stats(mut self, fs_stats: Box<dyn FsStats + Send + Sync>) -> Self {
         self.fs_stats = fs_stats;
+        self
+    }
+
+    /// Replaces the file manager integration.
+    #[must_use]
+    pub fn with_opener(mut self, opener: Box<dyn Opener + Send + Sync>) -> Self {
+        self.opener = Some(opener);
         self
     }
 
@@ -174,6 +189,8 @@ pub enum Command {
     SetMinSize(Option<u64>),
     /// Reads fresh metadata for the Details panel (INFO-002).
     RequestDetails(NodeId),
+    /// Shows the node in the platform file manager (MAC-007).
+    RevealInFileManager(NodeId),
     /// Writes the settings file (CFG-001).
     SaveSettings,
 }
@@ -461,6 +478,9 @@ pub struct AppState {
     pub snapshot: Option<Arc<Snapshot>>,
     /// Status of the current or last scan.
     pub scan: ScanStatus,
+    /// Entries the scan skipped because a platform privacy mechanism denied
+    /// access (MAC-002).
+    pub privacy_denials: usize,
     /// Node shown as the root of the views.
     pub view_root: Option<NodeId>,
     /// Directory chosen for the next scan.
@@ -510,6 +530,8 @@ pub struct App {
     map_epoch: u64,
     /// Extension to category mapping (MAP-008); settings override it (T4.5).
     categories: CategoryTable,
+    /// Package (bundle) extensions (MAC-004); settings override them.
+    packages: PackageTable,
     /// Where settings are loaded from and saved to (CFG-001).
     settings_path: Option<PathBuf>,
     /// Generation of the last details request; older results are dropped.
@@ -558,6 +580,7 @@ impl App {
             .map(|dir| settings::path_in(&dir));
         let mut state = AppState::default();
         let mut categories = CategoryTable::new();
+        let mut packages = PackageTable::new();
         if let Some(path) = &settings_path {
             match Settings::load(path) {
                 Ok(loaded) => {
@@ -566,6 +589,9 @@ impl App {
                     state.map.colour = loaded.colour;
                     for (extension, category) in &loaded.categories {
                         let _ = categories.set_extension(extension, *category);
+                    }
+                    for (extension, enabled) in &loaded.package_extensions {
+                        let _ = packages.set_extension(extension, *enabled);
                     }
                     state.settings = loaded;
                     if !unknown.is_empty() {
@@ -593,6 +619,7 @@ impl App {
             map_cache: LayoutCache::default(),
             map_epoch: 0,
             categories,
+            packages,
             settings_path,
             details_generation: 0,
             fs_generation: 0,
@@ -716,6 +743,36 @@ impl App {
         true
     }
 
+    /// Whether `id` is a bundle directory per the package table (MAC-004).
+    #[must_use]
+    pub fn is_package(&self, id: NodeId) -> bool {
+        let Some(snapshot) = &self.state.snapshot else {
+            return false;
+        };
+        snapshot
+            .node(id)
+            .is_some_and(|node| node.kind() == NodeKind::Dir)
+            && snapshot
+                .name(id)
+                .is_some_and(|name| self.packages.is_package(name))
+    }
+
+    /// Adds or removes a package extension and records the override in the
+    /// settings (MAC-004, CFG-001).
+    ///
+    /// Returns `false` if `extension` is not a valid extension; the table is
+    /// then unchanged.
+    pub fn set_package_extension(&mut self, extension: &str, enabled: bool) -> bool {
+        let Some(extension) = self.packages.set_extension(extension, enabled) else {
+            return false;
+        };
+        self.state
+            .settings
+            .package_extensions
+            .insert(extension, enabled);
+        true
+    }
+
     /// Applies one command.
     pub fn handle(&mut self, command: Command) {
         match command {
@@ -762,6 +819,7 @@ impl App {
                 self.refresh_matches();
             }
             Command::RequestDetails(id) => self.request_details(id),
+            Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
         }
     }
@@ -865,6 +923,7 @@ impl App {
                 let dropped = self.state.selection.retain_resolved(&snapshot);
                 let root = snapshot.root();
                 self.state.tree.reset();
+                self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(Arc::new(snapshot));
                 self.state.view_root = Some(root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
@@ -1121,6 +1180,22 @@ impl App {
         }
     }
 
+    fn reveal(&mut self, id: NodeId) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(path) = snapshot.path(id) else {
+            return;
+        };
+        let Some(opener) = &self.platform.opener else {
+            self.push_notice(text::Msg::RevealUnavailable, None);
+            return;
+        };
+        if let Err(error) = opener.reveal(&path) {
+            self.push_notice(text::Msg::RevealFailed, Some(error.to_string()));
+        }
+    }
+
     fn apply_details(&mut self, generation: u64, node: NodeId, result: io::Result<Details>) {
         if generation != self.details_generation || self.state.details.node != Some(node) {
             return;
@@ -1321,6 +1396,21 @@ impl App {
         }
         self.state.messages.push(Notice { msg, detail });
     }
+}
+
+/// Number of entries the scan skipped because a privacy mechanism denied
+/// access (MAC-002).
+fn privacy_denials(snapshot: &Snapshot) -> usize {
+    snapshot
+        .errors()
+        .iter()
+        .filter(|(_, error)| {
+            matches!(
+                error.kind,
+                EntryErrorKind::PermissionDenied(Some(AccessHint::PrivacyProtection))
+            )
+        })
+        .count()
 }
 
 /// Whether fresh `details` disagree with the snapshot record of `id`
