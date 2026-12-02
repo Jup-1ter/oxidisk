@@ -50,6 +50,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | G4 | The firmlink platform test asserts the invariants the scanner relies on (one token for `/`, the firmlink targets and `/System/Volumes/Data`; no mount-point flag; `FileId` = raw `(st_dev, ino)`) instead of asserting that `/` and `/Users` have different `st_dev`. | The first Mac run showed macOS 26 reports one `st_dev` for the whole volume group (probe in ADR-0003) while the merge still fires on the `statfs` fsid. The device inequality was an assumption, not the requirement; both layouts now satisfy the test. |
 | 2026-12-01 | G4 | The two fixture-gated manual tests skip with a notice when `DISK_ANALYZER_TCC_DIR` / `DISK_ANALYZER_DATALESS_FILE` is unset instead of panicking. | testing.md §9 advertises `cargo test --workspace -- --ignored` as the mount-test run; failing it on a machine without the Mac fixtures makes that command useless. With the variable set the tests behave as before. |
 | 2026-12-02 | G4 | Mac-only checks are no longer prepared ad hoc in a chat message: they are queued in `docs/pending-checks.md` (stable `C<n>` ids, exact commands, expected result, failure scenario) and a Mac agent appends results to `docs/macos-run-log.md`, committing that file alone. The Linux executor owns the queue and folds results into `plan.md` and the ADRs. | The developer asked for this practice; it makes the hand-off reproducible, keeps the failure scenarios next to the check, and leaves the experiment log with a durable record instead of a transcript. The queue and the log are the two files a Mac agent needs. |
+| 2026-12-02 | G4 | The first queue run is read as: C1's failure is tooling (a `git` missing from the dev shell, not a test failure); C4 is split into the `/` structure check (which passed) and the `du` agreement, now C9; C7's expectation text is corrected (a mount point is listed as an empty node under the default policy, and `--tree` does not print the summary). | None of the three changes hides a code failure: every test and both lints pass, the scan structure is right, and the disk image is not entered. Keeping a failing check as "passed" would be wrong, so C1 and C9 stay open until they can run. |
 
 ## Gate G2 status
 
@@ -148,26 +149,45 @@ mount-point flag, `FileId` on the raw device) and accepts both device
 layouts; the fixture-gated tests skip with a notice when their variable
 is unset instead of panicking.
 
-Still open, and the reason M2's `macOS check:` is not a pass yet. The
-whole list is now a queue with stable ids, exact commands and failure
-scenarios in [`pending-checks.md`](pending-checks.md): C1 (full suite),
-C2 (`--ignored`), C3 (device/fsid facts), C4 (scan `/` versus `du`),
-C5 (hard-link identity), C6 (automount), C7 (disk image), C8 (hung
-mount, blocked until such a mount exists). A Mac agent runs the queue and
-appends to [`macos-run-log.md`](macos-run-log.md); this section then gets
-the `macOS check:` lines. Summary:
+## Second run: the queue (2026-12-02, `ea362a7`)
 
-1. Rerun `nix develop -c scripts/check.sh` and
-   `nix develop -c cargo test --workspace -- --ignored` on the current
-   head (`4fd431b` or later; `b6d14ab` contains the two test fixes).
-2. `scan /` versus `du -sx /` and `du -sx /System/Volumes/Data`, then
-   record whether `/Users` is entered and the data volume is not
-   counted twice (MAC-001).
-3. The remaining §9.1 items not yet run: automount (`/net`, `/home`),
-   disk image boundary, hung mounts.
-4. Open question from the probe: whether two files on different
-   volumes of the group can share `(st_dev, ino)` now that all report
-   the data volume's device. See the risk section below.
+The Mac agent ran C1–C8 and wrote `macos-run-log.md` §2026-12-02
+(macOS 26.6.2, Mac15,12).
+
+- **C1 — FAIL on tooling.** `cargo fmt`, clippy and
+  `cargo test --workspace` pass; `cargo deny` cannot refresh its
+  advisory database because `git` is not on the dev shell's effective
+  `PATH` (`/usr/bin/git` is an `xcrun` shim and the dev shell's `xcrun`
+  does not find the tool), so `nix flake check` never ran. Fix: add
+  `nixpkgs.git` to the devShell's `common` list (needs approval), then
+  rerun C1.
+- **C2 — PASS.** The `--ignored` run skips the two fixture tests with
+  the expected notice and passes otherwise.
+- **C3 — PASS.** `/usr` reports the group device `0x100000f`; `/nix`
+  reports its own device `0x1000013`, equal to its `statfs` fsid and to
+  its mount token `16777235`.
+- **C4 — PASS (structure).** `scan /` enters `Users/` once (173.0 GiB),
+  does not enter `System/Volumes/Data` a second time, counts 8 mount
+  boundaries, and shows `/nix` as `0 B`.
+- **C5 — PASS (no collision seen).** The intersection of multiply-linked
+  inodes under `/usr` and `$HOME` is empty (4 637 and 20 978
+  candidates); an empty intersection is not a proof.
+- **C6 — PASS.** `mount | grep autofs` is identical before and after the
+  scan; the automount is reported in `skipped:` and not triggered.
+- **C7 — PASS** with two expectation deviations: under the default policy
+  the mount point is present as an empty node (contents not entered), and
+  `--tree` does not print the summary block, so the boundary count came
+  from the separate human reports (`1` and `0`). The check text is
+  corrected.
+- **C8 — blocked**, as before.
+- **C9 — added** for the `du` comparison: GNU `du -sx -B1` aborts on
+  `/` (and on the data volume) with
+  `fts_read failed: /System/Volumes/Data/Library: No such file or directory`
+  and prints no total; BSD `du` and non-`-x` variants are queued.
+
+Still open before M2's `macOS check:` closes: C1 after the `git` fix,
+C9, and the reviewer's position on the first risk below. C8 stays
+blocked.
 
 MEM-001 and the search/scan benches are fake-FS numbers and do not need
 a Mac rerun; only the CLI oracle and platform checks do.
@@ -178,35 +198,34 @@ a Mac rerun; only the CLI oracle and platform checks do.
 experiment report. Please state an opinion on each item (blocking or
 not, and why) instead of only citing it.
 
-1. **Hard-link identity across the macOS volume group.** `FileId` is
-   `(st_dev, ino)` (ADR-0005 §4) and `disk-scan` uses it to mark a
-   repeated name as a hard-link secondary with zero size (METR-010,
-   METR-011). The first Mac run showed that on macOS 26 the system and
-   data volumes report the same `st_dev` (`0x100000f`), while their
-   `statfs` fsids differ (`0x1000014` and `0x100000f`). If APFS inode
-   numbers are still allocated per volume, a system-volume file and a
-   data-volume file can share `(st_dev, ino)`; the scanner would then
-   count the second one as a secondary, silently dropping its bytes.
-   This is a hypothesis, not a confirmed defect: no collision was
-   observed (within `$HOME` all files are on one volume, and that scan
-   reported `files - secondary_names = unique inodes` exactly). It
-   matters only for a scan of `/`, which has not run yet. Checks that
-   would settle it: the probe's new `/usr` and `/nix` lines (a
-   per-volume `st_dev` outside the group means the group is a special
-   case, not a global loss of device identity), and
-   `stat -f '%d %i %l %N' /usr/bin/true /bin/ls "$HOME"` on the Mac.
-   If inode numbers are per volume, the fix is to take `FileId.volume`
-   from the directory's `statfs` fsid on macOS (one `fstatfs` per
-   directory, no per-file syscall) — a port-level change that needs
-   ADR-0005 §4 approval, so it was not made unsolicited. The reviewer
-   should say whether this blocks M2 or belongs to the M1/M4 follow-up.
-2. **Mount boundaries outside the volume group on macOS 26.** The same
-   shared-`st_dev` observation, applied to `/nix` (a separate APFS
-   volume, mount token `16777235`), would make entry tokens from
-   `st_dev` collapse to the group token and hide that boundary. The
-   probe's `/nix` line tests it. If it collapses, mount detection needs
-   the same `statfs` fsid source as item 1, and the "stay on mount"
-   policy (SCAN-017, MAC-001) is affected for scans of `/`.
+1. **Hard-link identity across the macOS volume group — open, assessed
+   as not blocking.** `FileId` is `(st_dev, ino)` (ADR-0005 §4) and
+   `disk-scan` marks a repeated identity as a hard-link secondary with
+   zero size (METR-010, METR-011), but only for entries whose reported
+   `nlink > 1` (`walk.rs`, `note_links`). On macOS 26 the whole volume
+   group reports one `st_dev` (`0x100000f`), so the device no longer
+   separates the system and data volumes. New evidence from C5: system
+   inodes are in the 2^60 range (`/usr/bin/true`
+   `1152921500312572976`, `/bin/ls` `1152921500312571391`) while data
+   inodes are small (`/Users` 264 223, home files in the thousands), and
+   the intersection of multiply-linked inodes across `/usr` and `$HOME`
+   is empty (4 637 vs 20 978 candidates). A collision would need a
+   data-volume inode equal to a system-volume inode, which these ranges
+   make implausible; the executor's position is therefore that this
+   does not block M2. It is still wrong by construction: `FileId` calls
+   `st_dev` the volume, which is no longer per-volume here. The proper
+   fix — `FileId.volume` from the directory's `statfs` fsid, one
+   `fstatfs` per directory — is a port-level change that needs ADR-0005
+   §4 approval and belongs to an M1/M4 follow-up. The reviewer should
+   confirm or reject this assessment.
+2. **Mount boundaries outside the volume group — resolved on this
+   system.** The second probe shows `/nix` keeps its own `st_dev`
+   (`0x1000013`), equal to its `statfs` fsid and to the mount token the
+   table gives it; `scan /` lists `/nix` as `0 B` and counts it among
+   the 8 boundaries. The shared `st_dev` is therefore group-specific,
+   not global, and the "stay on mount" policy (SCAN-017, MAC-001) works
+   for `/`. No code change is needed; the fsid source in item 1 would
+   not change this.
 
 ## Full-verification checklist
 

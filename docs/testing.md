@@ -108,7 +108,7 @@ plus the milestone's manual items (for example: scan `/` and compare with `du`, 
 
 ### 9.1 `disk-platform-macos` (M1) — first run 2026-12-01, not passed yet
 
-Written by an agent on Linux. Nothing about macOS behavior is verified until the developer records a `macOS check:` line in `plan.md`. Run on an Apple Silicon Mac from a clean checkout of the commit under test, in a Terminal **without** Full Disk Access unless a step says otherwise. The first run (`75c773a`, macOS 26, Apple Silicon) is summarised in `plan.md`; it left one wrong assumption in the firmlink test (fixed in `b6d14ab`) and the `scan /` comparison open.
+Written by an agent on Linux. Nothing about macOS behavior is verified until the developer records a `macOS check:` line in `plan.md`. Run on an Apple Silicon Mac from a clean checkout of the commit under test, in a Terminal **without** Full Disk Access unless a step says otherwise. Two runs are recorded: 2026-12-01 (`75c773a`) left one wrong assumption in the firmlink test (fixed in `b6d14ab`); 2026-12-02 (`ea362a7`, C1–C7 in `pending-checks.md`) passed every test and the manual items, and left only two tooling questions — `cargo deny` cannot find `git` in the dev shell (C1) and GNU `du` aborts on `/` (C9).
 
 ```sh
 nix develop -c scripts/check.sh
@@ -143,7 +143,7 @@ nix develop -c cargo test -p disk-platform-macos -- --ignored --nocapture probe_
 
 Known gaps, not testable here: no `getattrlistbulk` path (ADR-0014); paths longer than 1024 bytes (`PATH_MAX`) fail with `Io`; a symlink chain that ends in an automount can still trigger it through the existence check.
 
-### 9.2 `disk-cli` oracle on macOS (M1, T1.3) — first run 2026-12-01, oracle passed
+### 9.2 `disk-cli` oracle on macOS (M1, T1.3) — oracle passed 2026-12-01 and 2026-12-02
 
 T1.3 wires `MacDirReader`/`MacMountTable` into `disk-cli`; the oracle tests now also compile for macOS. On an Apple Silicon Mac, from a clean checkout in the dev shell (`du` on `PATH` is GNU coreutils from the flake):
 

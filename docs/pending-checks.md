@@ -54,23 +54,34 @@ Notes:    (free text, separated from the output)
 ## Queue
 
 **Commit under test:** the head of `exp/tier1` when the run starts. Code is unchanged since `4fd431b`; every later commit is documentation.
-**State:** C1–C8 pending; C8 blocked (needs an unresponsive network mount).
+**Last run:** 2026-12-02 at `ea362a7`, macOS 26.6.2, Mac15,12 — see `macos-run-log.md`.
+**State:** C1 failed on tooling (`git` missing in the dev shell); C2–C7 passed; C8 blocked; C9 (the `du` half of C4) pending.
 
 | ID | Check | Requirements | State |
 |---|---|---|---|
-| C1 | Full check suite on the Mac | all | pending |
-| C2 | `--ignored` run skips the fixture tests | test harness | pending |
-| C3 | Device and fsid facts of the volume group | MAC-001 | pending |
-| C4 | Scan `/` against `du -sx /` | MAC-001, PERF-001 | pending |
-| C5 | Hard-link identity across the volume group | METR-010, METR-011 | pending |
-| C6 | Automount points are not triggered | SCAN-017 | pending |
-| C7 | Disk image is a mount boundary | SCAN-014 | pending |
+| C1 | Full check suite on the Mac | all | FAIL 2026-12-02: `cargo deny` cannot find `git` |
+| C2 | `--ignored` run skips the fixture tests | test harness | PASS 2026-12-02 |
+| C3 | Device and fsid facts of the volume group | MAC-001 | PASS 2026-12-02 |
+| C4 | Scan `/`: `/Users` entered, no double count, boundaries | MAC-001 | PASS 2026-12-02 (structure; the `du` half is C9) |
+| C5 | Hard-link identity across the volume group | METR-010, METR-011 | PASS 2026-12-02 (no collision seen; not a proof) |
+| C6 | Automount points are not triggered | SCAN-017 | PASS 2026-12-02 |
+| C7 | Disk image is a mount boundary | SCAN-014 | PASS 2026-12-02 (two expectation deviations) |
 | C8 | Hung mount does not block the scan | SCAN-016 | blocked |
+| C9 | `du` agreement on `/` and the data volume | MAC-001, PERF-001 | pending (`du` aborted 2026-12-02) |
 
 ### C1 — Full check suite
 
 Goal: the suite passes on macOS at the commit under test, including `cargo
 deny` and `nix flake check`, which the 2026-12-01 run never reached.
+
+**State 2026-12-02: FAIL on tooling, not on code.** `cargo fmt`, clippy and
+`cargo test --workspace` passed; `cargo deny` could not refresh the advisory
+database: it invokes `git`, `/usr/bin/git` is an `xcrun` shim, and the
+`xcrun` on the dev shell's `PATH` does not find the tool (`error: tool 'git'
+not found`). `nix flake check` follows `cargo deny` in the script and never
+ran. Fix: add `nixpkgs.git` to the devShell's `common` list in `flake.nix`
+(needs developer approval), then re-run this check. Do not retry the check
+before the fix; the failure will repeat.
 
 ```sh
 nix develop -c scripts/check.sh
@@ -132,32 +143,41 @@ Record: the whole table. Facts to name explicitly:
 **Scenario:** none. The values decide C4's interpretation and the reviewer
 risk; do not change code.
 
-### C4 — Scan `/` against `du`
+### C4 — Scan `/`: entry, double count, boundaries
 
 Goal: MAC-001 — `/Users` (a firmlink) is entered, the data volume is not
-counted twice, and the totals agree with `du -x` within the documented
-deviations (testing.md §3).
+counted twice, and the mount boundaries are the expected ones. The `du`
+totals are a separate question (C9): the 2026-12-02 run showed that GNU `du`
+cannot produce a total on this system.
 
 ```sh
 nix develop -c cargo build --release -p disk-cli
-nix develop -c sh -c './target/release/disk-cli scan / && du -sx -B1 /'
-nix develop -c sh -c './target/release/disk-cli scan /System/Volumes/Data && du -sx -B1 /System/Volumes/Data'
+nix develop -c ./target/release/disk-cli scan /                      # human report: skipped: line
 nix develop -c ./target/release/disk-cli scan / --tree --depth 1
+nix develop -c ./target/release/disk-cli scan /System/Volumes/Data   # human report
 ```
 
-Expected: two scan totals and two `du` figures; `scan /` and `du -sx -B1 /`
-allocated match within the documented deviations. `skipped:` lists the
-mount boundaries the root does not enter (`/nix`, `/System/Volumes/VM`,
-`Preboot`, `Update`, …). The depth-1 tree lists `/Users` and
-`/Applications` with a non-zero size; `/System/Volumes/Data` must not add a
-second copy of them.
+Expected (observed 2026-12-02, all met):
 
-Record: both commands' full output (they are short), and the `skipped:` line
-of each scan.
+- `scan /` skips the out-of-group mounts and the data-volume alias:
+  `8 mount boundaries, 1 pseudo filesystems, 0 automounts` (`/dev` is the
+  pseudo filesystem; `/System/Volumes/Data` is a boundary through the
+  `volume_alias` flag; `/nix` and the `System/Volumes/*` volumes are the
+  others).
+- The depth-1 tree lists `Users/` and `Applications/` with a non-zero size
+  and shows `/nix` as `0 B` (not entered). `/System/Volumes/Data` does not
+  appear, so the data volume is not counted a second time.
+- The root allocated total is larger than the data-volume total and close to
+  the sum of the top-level rows (2026-12-02: 237.4 GiB at the root, 225.9 GiB
+  for `/System/Volumes/Data`, top-level rows summing to about 237 GiB).
+- `scan /System/Volumes/Data` reports `1 automount` (the `home` autofs) and
+  no mount boundaries.
 
-**Scenario on FAIL** (allocated differs by more than 1%, `/Users` missing,
-or a double count): record how the policy changes the picture, and include
-the depth-1 tree:
+Record: all three reports, the `skipped:` lines, and the depth-1 tree.
+
+**Scenario on FAIL** (`/Users` missing, a top-level row missing, the root not
+larger than the data volume, or `/nix` non-zero): record how the policy
+changes the picture and the depth-2 tree:
 
 ```sh
 nix develop -c ./target/release/disk-cli scan / --mounts stay-on-filesystem
@@ -241,20 +261,23 @@ mkdir -p /private/tmp/da-root/da-mnt
 hdiutil create -size 20m -fs APFS -volname DA /private/tmp/disk-analyzer.dmg -quiet
 hdiutil attach /private/tmp/disk-analyzer.dmg -mountpoint /private/tmp/da-root/da-mnt -nobrowse -quiet
 printf 'marker' > /private/tmp/da-root/da-mnt/marker
+nix develop -c ./target/release/disk-cli scan /private/tmp/da-root   # human report: skipped: line
 nix develop -c ./target/release/disk-cli scan /private/tmp/da-root --tree --depth 3
 nix develop -c ./target/release/disk-cli scan /private/tmp/da-root --mounts cross-all --tree --depth 3
+nix develop -c ./target/release/disk-cli scan /private/tmp/da-root --mounts cross-all
 # [host] always, even if a scan failed
 hdiutil detach /private/tmp/da-root/da-mnt -quiet
 rm -f /private/tmp/disk-analyzer.dmg
 rmdir /private/tmp/da-root/da-mnt /private/tmp/da-root
 ```
 
-Expected: `da-mnt` is absent from the first tree and its `skipped:` line
-counts one more mount boundary; it appears in the second tree containing
-`marker`, with the volume's own size.
+Expected (observed 2026-12-02, all met): in the first tree `da-mnt` is
+listed as an empty mount-point node (`0 files`, no `marker`), and the human
+report counts `1 mount boundary`. With `--mounts cross-all`, `da-mnt`
+contains `marker` (6 B) and the report counts `0 mount boundaries`. `--tree`
+does not print the summary block, hence the separate human runs.
 
-Record: both trees (they are short), both `skipped:` lines, and that the
-detach succeeded.
+Record: both trees, both `skipped:` lines, and that the detach succeeded.
 
 **Scenario on FAIL** (the image is entered by default, or not entered with
 `cross-all`): record both trees plus the mount token of the image:
@@ -287,6 +310,41 @@ Record: the wall time and the `skipped:`/`errors:` lines.
 
 **Scenario on FAIL** (the scan blocks for more than a few seconds): record how
 long it blocked and stop it with Ctrl-C; note the filesystem type.
+
+### C9 — `du` agreement on `/` and the data volume
+
+Goal: MAC-001 totals. The 2026-12-02 attempt could not compare: GNU
+`du -sx -B1` (coreutils 9.12 from the dev shell) aborted with
+`fts_read failed: /System/Volumes/Data/Library: No such file or directory`
+and printed no total. Decide whether the abort is specific to GNU `du`, to
+`-x`, or to the path, and get at least one comparable total.
+
+```sh
+nix develop -c sh -c 'du -sx -B1 /; echo "gnu -x exit=$?"'
+nix develop -c sh -c 'du -s -B1 /; echo "gnu exit=$?"'
+nix develop -c sh -c 'BLOCKSIZE=512 /usr/bin/du -sx /; echo "bsd -x exit=$?"'
+nix develop -c sh -c '/usr/bin/du -sx -k /System/Volumes/Data; echo "bsd data exit=$?"'
+nix develop -c sh -c 'ls -ld /System/Volumes/Data/Library; du -sx -B1 /System/Volumes/Data/Library; echo "exit=$?"'
+nix develop -c sh -c 'du -sx -B1 /Users; echo "users exit=$?"'
+```
+
+Expected: at least the root and data-volume commands print a total. Compare
+the totals with the scanner: 255 012 089 856 B for `/` and 242 629 107 712 B
+for `/System/Volumes/Data` on 2026-12-02. `/System/Volumes/Data/Library`
+exists (`ls -ld`), so the fts error is a `du` problem, not a missing path.
+
+Record: every command's exit status and total; the full error lines of any
+command that aborts.
+
+**Scenario when every `du` on the data volume aborts at the same path:**
+record the path's metadata and whether it is a mount or firmlink, then stop;
+do not change code:
+
+```sh
+# [host]
+stat -f 'path=%N dev=%d ino=%i flags=%f mode=%p' /System/Volumes/Data/Library /Library
+mount | grep -i '/System/Volumes/Data'
+```
 
 ## Adding a check
 
