@@ -11,6 +11,8 @@ pub enum Msg {
     ScanCancelled,
     /// The scan completed.
     ScanComplete,
+    /// Some selected paths no longer exist after a snapshot replacement.
+    SelectionDropped,
 }
 
 /// Returns the English text of `msg`.
@@ -21,5 +23,6 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ScanFailed => "Scan failed.",
         Msg::ScanCancelled => "Scan cancelled.",
         Msg::ScanComplete => "Scan complete.",
+        Msg::SelectionDropped => "Some selected items no longer exist.",
     }
 }

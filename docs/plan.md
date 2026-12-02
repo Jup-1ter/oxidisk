@@ -139,6 +139,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 - [ ] Settings storage, light/dark theme, HiDPI
 
 **Progress:** T4.1 done 2026-12-02: `disk-app` skeleton (`App`, `AppState`, `Command`, `Platform`, `ScanBackend`, `Waker`, `text::Msg`) with the non-blocking scan flow and app-level tests. `disk-treemap` is added to the crate with T4.4, when it is first used.
+T4.2 done 2026-12-02: shared `Selection` stored as `NodePath`s with resolved `NodeId`s (survives snapshot replacement), view-root `History`, zoom/back/forward, breadcrumbs, map movement (child/sibling order) and tree movement. `layout_generation` changes only with the snapshot or view root (PERF-003). Tree movement walks the full preorder until T4.3 adds `TreeModel` with collapse and filtering.
 
 **Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; MAC-002 (UI), MAC-004 (indicator), MAC-007; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
 **Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1.

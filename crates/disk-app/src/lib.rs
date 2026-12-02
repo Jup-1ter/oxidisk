@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 
-use disk_core::snapshot::{NodeId, Snapshot};
+use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 
 /// A callback that asks the GUI to repaint.
@@ -43,6 +43,190 @@ pub enum Command {
     StartScan,
     /// Cancels the running scan.
     CancelScan,
+    /// Selects a node by path (relative to the scan root).
+    Select(NodePath, SelectMode),
+    /// Selects a node by id in the current snapshot.
+    SelectId(NodeId, SelectMode),
+    /// Makes `id` the root of the views; only directories are accepted.
+    ZoomTo(NodeId),
+    /// Moves the view root to its parent.
+    ZoomOut,
+    /// Moves one step back in the navigation history.
+    Back,
+    /// Moves one step forward in the navigation history.
+    Forward,
+    /// Sets which pane receives [`Command::MoveSelection`].
+    SetFocus(Pane),
+    /// Moves the selection in the focused pane.
+    MoveSelection(Direction),
+}
+
+/// How a selection command combines with the current selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectMode {
+    /// Replaces the selection with the target.
+    Replace,
+    /// Adds the target, or removes it if it is already selected.
+    Toggle,
+    /// Adds the target and, in the tree, the visible nodes between the
+    /// previous anchor and the target.
+    Extend,
+}
+
+/// Pane that owns keyboard movement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pane {
+    /// Tree view.
+    #[default]
+    Tree,
+    /// Treemap.
+    Map,
+}
+
+/// Direction of a [`Command::MoveSelection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Parent in the treemap; previous visible row in the tree.
+    Up,
+    /// Largest child in the treemap; next visible row in the tree.
+    Down,
+    /// Previous sibling in the treemap; parent in the tree.
+    Left,
+    /// Next sibling in the treemap; first child in the tree.
+    Right,
+}
+
+/// Selected nodes, stored as paths so they survive snapshot replacement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    paths: Vec<NodePath>,
+    ids: Vec<NodeId>,
+}
+
+impl Selection {
+    /// Resolved ids in the current snapshot, in selection order.
+    #[must_use]
+    pub fn ids(&self) -> &[NodeId] {
+        &self.ids
+    }
+
+    /// Paths in selection order.
+    #[must_use]
+    pub fn paths(&self) -> &[NodePath] {
+        &self.paths
+    }
+
+    /// Whether nothing is selected.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Whether `id` is selected.
+    #[must_use]
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.ids.contains(&id)
+    }
+
+    /// The most recently added node, used as the anchor of `Extend`.
+    #[must_use]
+    pub fn primary(&self) -> Option<NodeId> {
+        self.ids.last().copied()
+    }
+
+    fn replace(&mut self, path: NodePath, id: NodeId) {
+        self.paths.clear();
+        self.ids.clear();
+        self.add(path, id);
+    }
+
+    fn add(&mut self, path: NodePath, id: NodeId) {
+        if !self.paths.contains(&path) {
+            self.paths.push(path);
+            self.ids.push(id);
+        }
+    }
+
+    fn toggle(&mut self, path: NodePath, id: NodeId) {
+        if let Some(index) = self.ids.iter().position(|&selected| selected == id) {
+            self.paths.remove(index);
+            self.ids.remove(index);
+        } else {
+            self.add(path, id);
+        }
+    }
+
+    /// Drops paths that no longer resolve; returns how many were dropped.
+    fn retain_resolved(&mut self, snapshot: &Snapshot) -> usize {
+        let before = self.paths.len();
+        let mut paths = Vec::with_capacity(before);
+        let mut ids = Vec::with_capacity(before);
+        for path in self.paths.drain(..) {
+            if let Some(id) = snapshot.resolve(&path) {
+                paths.push(path);
+                ids.push(id);
+            }
+        }
+        self.paths = paths;
+        self.ids = ids;
+        before - self.paths.len()
+    }
+}
+
+/// View-root navigation history (ADR-0015).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct History {
+    entries: Vec<NodePath>,
+    cursor: usize,
+}
+
+impl History {
+    /// Whether a previous entry exists.
+    #[must_use]
+    pub const fn can_go_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    /// Whether a later entry exists.
+    #[must_use]
+    pub const fn can_go_forward(&self) -> bool {
+        self.cursor + 1 < self.entries.len()
+    }
+
+    fn reset(&mut self, path: NodePath) {
+        self.entries.clear();
+        self.entries.push(path);
+        self.cursor = 0;
+    }
+
+    fn push(&mut self, path: NodePath) {
+        if self.entries.get(self.cursor) == Some(&path) {
+            return;
+        }
+        self.entries.truncate(self.cursor + 1);
+        self.entries.push(path);
+        self.cursor = self.entries.len().saturating_sub(1);
+    }
+
+    fn peek_back(&self) -> Option<&NodePath> {
+        self.cursor
+            .checked_sub(1)
+            .and_then(|index| self.entries.get(index))
+    }
+
+    fn peek_forward(&self) -> Option<&NodePath> {
+        self.entries.get(self.cursor + 1)
+    }
+
+    const fn back(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    const fn forward(&mut self) {
+        if self.cursor + 1 < self.entries.len() {
+            self.cursor += 1;
+        }
+    }
 }
 
 /// State of the current or last scan.
@@ -80,6 +264,15 @@ pub struct AppState {
     pub view_root: Option<NodeId>,
     /// Directory chosen for the next scan.
     pub root: Option<PathBuf>,
+    /// Current selection, shared by both panes (TREE-005).
+    pub selection: Selection,
+    /// Navigation history of the view root.
+    pub history: History,
+    /// Pane that receives keyboard movement.
+    pub focus: Pane,
+    /// Increments when the snapshot or the view root changes; never on a
+    /// selection change, so a layout cache can use it as a tag (PERF-003).
+    pub layout_generation: u64,
     /// Notices for the UI, oldest first.
     pub messages: Vec<Notice>,
 }
@@ -126,6 +319,49 @@ impl App {
         &self.state
     }
 
+    /// Whether [`Command::Back`] can move the view root.
+    #[must_use]
+    pub const fn can_go_back(&self) -> bool {
+        self.state.history.can_go_back()
+    }
+
+    /// Whether [`Command::Forward`] can move the view root.
+    #[must_use]
+    pub const fn can_go_forward(&self) -> bool {
+        self.state.history.can_go_forward()
+    }
+
+    /// The path from the scan root to the view root, with display labels.
+    #[must_use]
+    pub fn breadcrumbs(&self) -> Vec<(NodeId, String)> {
+        let Some(snapshot) = &self.state.snapshot else {
+            return Vec::new();
+        };
+        let Some(view_root) = self.state.view_root else {
+            return Vec::new();
+        };
+        let mut chain = Vec::new();
+        let mut current = Some(view_root);
+        while let Some(id) = current {
+            chain.push(id);
+            current = snapshot.parent(id);
+        }
+        chain.reverse();
+        chain
+            .into_iter()
+            .map(|id| {
+                let label = if id == snapshot.root() {
+                    snapshot.root_path().display().to_string()
+                } else {
+                    snapshot
+                        .name(id)
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                };
+                (id, label)
+            })
+            .collect()
+    }
+
     /// Applies one command.
     pub fn handle(&mut self, command: Command) {
         match command {
@@ -137,6 +373,14 @@ impl App {
                     running.restart = false;
                 }
             }
+            Command::Select(path, mode) => self.select_path(path, mode),
+            Command::SelectId(id, mode) => self.select_id(id, mode),
+            Command::ZoomTo(id) => self.zoom_to(id),
+            Command::ZoomOut => self.zoom_out(),
+            Command::Back => self.go_back(),
+            Command::Forward => self.go_forward(),
+            Command::SetFocus(pane) => self.state.focus = pane,
+            Command::MoveSelection(direction) => self.move_selection(direction),
         }
     }
 
@@ -228,11 +472,17 @@ impl App {
     fn apply_outcome(&mut self, outcome: ScanOutcome) {
         match outcome {
             ScanOutcome::Completed(snapshot) => {
+                let dropped = self.state.selection.retain_resolved(&snapshot);
                 let root = snapshot.root();
                 self.state.snapshot = Some(Arc::new(snapshot));
                 self.state.view_root = Some(root);
+                self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+                self.state.history.reset(NodePath::new());
                 self.state.scan = ScanStatus::Idle;
                 self.push_notice(text::Msg::ScanComplete, None);
+                if dropped > 0 {
+                    self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
+                }
             }
             ScanOutcome::Cancelled => {
                 self.state.scan = ScanStatus::Idle;
@@ -246,11 +496,254 @@ impl App {
         }
     }
 
+    fn select_path(&mut self, path: NodePath, mode: SelectMode) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(id) = snapshot.resolve(&path) else {
+            return;
+        };
+        self.apply_selection(&snapshot, path, id, mode);
+    }
+
+    fn select_id(&mut self, id: NodeId, mode: SelectMode) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(path) = snapshot.node_path(id) else {
+            return;
+        };
+        self.apply_selection(&snapshot, path, id, mode);
+    }
+
+    fn apply_selection(
+        &mut self,
+        snapshot: &Snapshot,
+        path: NodePath,
+        id: NodeId,
+        mode: SelectMode,
+    ) {
+        match mode {
+            SelectMode::Replace => self.state.selection.replace(path, id),
+            SelectMode::Toggle => self.state.selection.toggle(path, id),
+            SelectMode::Extend => {
+                if self.state.focus == Pane::Tree {
+                    self.extend_tree(snapshot, path, id);
+                } else {
+                    self.state.selection.add(path, id);
+                }
+            }
+        }
+    }
+
+    fn extend_tree(&mut self, snapshot: &Snapshot, path: NodePath, id: NodeId) {
+        let anchor = self.state.selection.primary();
+        self.state.selection.add(path, id);
+        let Some(anchor) = anchor else {
+            return;
+        };
+        let Some(view_root) = self.state.view_root else {
+            return;
+        };
+        let lower = view_root.index();
+        let upper = lower + snapshot.subtree(view_root).len();
+        let start = anchor.index().min(id.index());
+        let end = anchor.index().max(id.index());
+        for (node, _) in snapshot.nodes() {
+            let index = node.index();
+            if index < start || index > end || index < lower || index >= upper {
+                continue;
+            }
+            if let Some(path) = snapshot.node_path(node) {
+                self.state.selection.add(path, node);
+            }
+        }
+    }
+
+    fn zoom_to(&mut self, id: NodeId) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        if snapshot.node(id).map(|node| node.kind()) != Some(NodeKind::Dir) {
+            return;
+        }
+        if self.state.view_root == Some(id) {
+            return;
+        }
+        let Some(path) = snapshot.node_path(id) else {
+            return;
+        };
+        self.set_view_root(id);
+        self.state.history.push(path);
+    }
+
+    fn zoom_out(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(view_root) = self.state.view_root else {
+            return;
+        };
+        let Some(parent) = snapshot.parent(view_root) else {
+            return;
+        };
+        let Some(path) = snapshot.node_path(parent) else {
+            return;
+        };
+        self.set_view_root(parent);
+        self.state.history.push(path);
+    }
+
+    fn go_back(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(path) = self.state.history.peek_back().cloned() else {
+            return;
+        };
+        let Some(id) = snapshot.resolve(&path) else {
+            return;
+        };
+        self.state.history.back();
+        self.set_view_root(id);
+    }
+
+    fn go_forward(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(path) = self.state.history.peek_forward().cloned() else {
+            return;
+        };
+        let Some(id) = snapshot.resolve(&path) else {
+            return;
+        };
+        self.state.history.forward();
+        self.set_view_root(id);
+    }
+
+    fn set_view_root(&mut self, id: NodeId) {
+        if self.state.view_root == Some(id) {
+            return;
+        }
+        self.state.view_root = Some(id);
+        self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+    }
+
+    fn move_selection(&mut self, direction: Direction) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let view_root = self.state.view_root.unwrap_or_else(|| snapshot.root());
+        let current = self.state.selection.primary().unwrap_or(view_root);
+        let next = match self.state.focus {
+            Pane::Tree => tree_neighbor(&snapshot, view_root, current, direction),
+            Pane::Map => map_neighbor(&snapshot, view_root, current, direction),
+        };
+        if let Some(next) = next {
+            self.select_id(next, SelectMode::Replace);
+        }
+    }
+
     fn push_notice(&mut self, msg: text::Msg, detail: Option<String>) {
         const MAX_NOTICES: usize = 100;
         if self.state.messages.len() >= MAX_NOTICES {
             self.state.messages.remove(0);
         }
         self.state.messages.push(Notice { msg, detail });
+    }
+}
+
+fn map_neighbor(
+    snapshot: &Snapshot,
+    view_root: NodeId,
+    current: NodeId,
+    direction: Direction,
+) -> Option<NodeId> {
+    match direction {
+        Direction::Up => {
+            if current == view_root {
+                None
+            } else {
+                snapshot.parent(current)
+            }
+        }
+        Direction::Down => snapshot.children(current).next(),
+        Direction::Left => sibling(snapshot, current, -1),
+        Direction::Right => sibling(snapshot, current, 1),
+    }
+}
+
+fn tree_neighbor(
+    snapshot: &Snapshot,
+    view_root: NodeId,
+    current: NodeId,
+    direction: Direction,
+) -> Option<NodeId> {
+    match direction {
+        Direction::Up => previous_in_preorder(snapshot, view_root, current),
+        Direction::Down => next_in_preorder(snapshot, view_root, current),
+        Direction::Left => {
+            if current == view_root {
+                None
+            } else {
+                snapshot.parent(current)
+            }
+        }
+        Direction::Right => snapshot.children(current).next(),
+    }
+}
+
+fn sibling(snapshot: &Snapshot, current: NodeId, offset: isize) -> Option<NodeId> {
+    let parent = snapshot.parent(current)?;
+    let siblings: Vec<NodeId> = snapshot.children(parent).collect();
+    let index = siblings.iter().position(|&id| id == current)?;
+    let target = index.checked_add_signed(offset)?;
+    siblings.get(target).copied()
+}
+
+fn previous_in_preorder(snapshot: &Snapshot, view_root: NodeId, current: NodeId) -> Option<NodeId> {
+    if current == view_root {
+        return None;
+    }
+    let parent = snapshot.parent(current)?;
+    let siblings: Vec<NodeId> = snapshot.children(parent).collect();
+    let index = siblings.iter().position(|&id| id == current)?;
+    if let Some(&previous) = index.checked_sub(1).and_then(|i| siblings.get(i)) {
+        let mut node = previous;
+        while let Some(last) = snapshot.children(node).last() {
+            node = last;
+        }
+        Some(node)
+    } else {
+        Some(parent)
+    }
+}
+
+fn next_in_preorder(snapshot: &Snapshot, view_root: NodeId, current: NodeId) -> Option<NodeId> {
+    if let Some(first) = snapshot.children(current).next() {
+        return Some(first);
+    }
+    let mut node = current;
+    loop {
+        if node == view_root {
+            return None;
+        }
+        let parent = snapshot.parent(node)?;
+        let mut next = None;
+        let mut seen = false;
+        for sibling in snapshot.children(parent) {
+            if seen {
+                next = Some(sibling);
+                break;
+            }
+            if sibling == node {
+                seen = true;
+            }
+        }
+        if let Some(next) = next {
+            return Some(next);
+        }
+        node = parent;
     }
 }
