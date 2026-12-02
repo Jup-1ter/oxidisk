@@ -1,6 +1,6 @@
 //! Settings load, save and category override tests (testing.md §5, T4.5).
 //!
-//! Covers: CFG-001, MAP-008.
+//! Covers: CFG-001, MAP-008, UX-001.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use disk_app::settings::{self, Settings};
 use disk_app::text::Msg;
 use disk_app::{
-    App, Category, ColourScheme, Command, Metric, Platform, ScanBackend, SettingsError,
+    App, Category, ColourScheme, Command, Metric, Platform, ScanBackend, SettingsError, Theme,
 };
 use disk_core::ports::{ConfigDirs, MountInfo};
 use disk_scan::fake::{FakeFs, FakeFsBuilder};
@@ -84,6 +84,7 @@ fn settings_round_trip_and_restore_the_ui_state() {
 
     app.handle(Command::SetMetric(Metric::Files));
     app.handle(Command::SetColourScheme(ColourScheme::Age));
+    app.handle(Command::SetTheme(Theme::Dark));
     assert!(app.set_category("foo", Category::Cache));
     assert!(!app.set_category("", Category::Cache));
     assert!(!app.set_category("this-extension-is-too-long", Category::Cache));
@@ -96,12 +97,14 @@ fn settings_round_trip_and_restore_the_ui_state() {
     let loaded = Settings::load(&path).unwrap();
     assert_eq!(loaded.metric, Metric::Files);
     assert_eq!(loaded.colour, ColourScheme::Age);
+    assert_eq!(loaded.theme, Theme::Dark);
     assert_eq!(loaded.categories.get("foo"), Some(&Category::Cache));
     assert_eq!(loaded.categories.len(), 1, "only overrides are stored");
 
     let restored = app_with(dir.path());
     assert_eq!(restored.state().map.metric, Metric::Files);
     assert_eq!(restored.state().map.colour, ColourScheme::Age);
+    assert_eq!(restored.state().theme, Theme::Dark);
     assert_eq!(restored.categories().category_of(b"x.foo"), Category::Cache);
 }
 

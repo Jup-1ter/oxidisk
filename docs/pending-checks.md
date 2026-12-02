@@ -446,6 +446,38 @@ a missing package label include the directory name and the
 `[package_extensions]` section of the settings file. Do not change code on
 the Mac.
 
+### C12 — Theme and HiDPI (T4.9)
+
+Goal: UX-001 on the only platform with a system appearance and a Retina
+display. Linux covers the rendering of both themes (also from a settings file)
+and a forced 2x scale under Xvfb; macOS adds the system appearance and the
+real Retina backing scale.
+
+State: **pending** — manual GUI steps, at the commit under test.
+
+```sh
+nix develop -c cargo run -p disk-gui
+```
+
+1. With `theme = "system"` in
+   `~/Library/Application Support/disk-analyzer/settings.toml`, switch macOS
+   between Light and Dark. The window, its title bar and the popups follow
+   without a restart.
+2. Choose `Light`, then `Dark` in the toolbar picker: both apply immediately
+   and survive a restart (the settings file shows `theme = "light"`/`"dark"`).
+3. On the built-in Retina display, tree rows are 16 points and the treemap
+   labels are crisp; text has the same apparent size as in a native app. Move
+   the window to an external non-Retina display: the logical size stays.
+4. No toolbar button, tooltip, header, column title, details row or status
+   line shows an empty box or a missing glyph (the history buttons and the
+   sort marker are painted triangles on purpose).
+
+Record: the appearance shown in each step, the settings file after step 2 and
+any box glyph.
+
+**Scenario on FAIL:** give the step number, the active theme value and the
+display arrangement (screen and scale). Do not change code on the Mac.
+
 ## Adding a check
 
 - One `C<n>` per question, numbered upwards, never reused.

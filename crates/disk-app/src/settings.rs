@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::map::{Category, ColourScheme, Metric};
+use crate::theme::Theme;
 
 /// Directory below the platform config directory.
 pub const APP_DIR: &str = "disk-analyzer";
@@ -27,6 +28,8 @@ pub struct Settings {
     pub metric: Metric,
     /// Treemap colour scheme.
     pub colour: ColourScheme,
+    /// Light or dark theme (UX-001).
+    pub theme: Theme,
     /// Extension to category overrides for the Type scheme (MAP-008).
     pub categories: BTreeMap<String, Category>,
     /// Package extension overrides (MAC-004): `true` adds an extension,
@@ -109,6 +112,7 @@ mod tests {
         let settings = Settings {
             metric: Metric::Files,
             colour: ColourScheme::Age,
+            theme: Theme::Dark,
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
             package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
             unknown: BTreeMap::new(),

@@ -5,6 +5,8 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use disk_app::text;
+
 const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
 /// A byte count in binary units, one decimal place above `B`.
@@ -38,7 +40,7 @@ pub fn duration(elapsed: Duration) -> String {
 #[must_use]
 pub fn utc(time: SystemTime) -> String {
     time.duration_since(UNIX_EPOCH).map_or_else(
-        |_| "before 1970".to_owned(),
+        |_| text::en(text::Msg::BeforeEpoch).to_owned(),
         |since| {
             let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
             let days = secs.div_euclid(86_400);

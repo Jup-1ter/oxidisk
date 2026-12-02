@@ -13,12 +13,10 @@
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
+use disk_app::text;
 use eframe::egui;
 use muda::accelerator::{Accelerator, Code, Modifiers};
 use muda::{AboutMetadata, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
-
-/// Window title and application-menu name.
-const APP_NAME: &str = "Disk Analyzer";
 
 /// An action requested from the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +48,11 @@ impl MacMenu {
     #[must_use]
     pub(crate) fn new(ctx: &egui::Context) -> Option<Self> {
         let menu = Menu::new();
-        let app = Submenu::new(APP_NAME, true);
+        let app = Submenu::new(text::APP_NAME, true);
         let about = PredefinedMenuItem::about(
             None,
             Some(AboutMetadata {
-                name: Some(APP_NAME.to_owned()),
+                name: Some(text::APP_NAME.to_owned()),
                 version: Some(env!("CARGO_PKG_VERSION").to_owned()),
                 ..AboutMetadata::default()
             }),
@@ -68,18 +66,18 @@ impl MacMenu {
         let sep3 = PredefinedMenuItem::separator();
         let quit = PredefinedMenuItem::quit(None);
 
-        let file = Submenu::new("File", true);
+        let file = Submenu::new(text::en(text::Msg::MenuFile), true);
         let open = MenuId::new("open");
         let open_item = MenuItem::with_id(
             open.clone(),
-            "Open Directory…",
+            text::en(text::Msg::OpenDirectory),
             true,
             Some(Accelerator::new(Modifiers::META, Code::KeyO)),
         );
         let reveal = MenuId::new("reveal");
         let reveal_item = MenuItem::with_id(
             reveal.clone(),
-            "Reveal in Finder",
+            text::reveal(),
             true,
             Some(Accelerator::new(
                 Modifiers::META | Modifiers::SHIFT,
@@ -89,11 +87,11 @@ impl MacMenu {
         let sep4 = PredefinedMenuItem::separator();
         let close = PredefinedMenuItem::close_window(None);
 
-        let view = Submenu::new("View", true);
+        let view = Submenu::new(text::en(text::Msg::MenuView), true);
         let search = MenuId::new("search");
         let search_item = MenuItem::with_id(
             search.clone(),
-            "Search",
+            text::en(text::Msg::Search),
             true,
             Some(Accelerator::new(Modifiers::META, Code::KeyF)),
         );

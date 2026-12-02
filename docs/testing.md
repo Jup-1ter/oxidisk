@@ -211,3 +211,35 @@ and the menu items, plus any panic or assertion output.
 whether the app panicked. For a missing package label, include the directory
 name and the `[package_extensions]` section of the settings file. Do not change
 code on the Mac.
+
+### 9.4 Theme and HiDPI (M4, T4.9) — pending on macOS
+
+The theme is checked on Linux: the light and the dark theme render, the picker
+is in the toolbar, and a `theme = "light"` line in
+`<config>/disk-analyzer/settings.toml` survives a restart. The 2x scale was
+checked under Xvfb with `WINIT_X11_SCALE_FACTOR=2`. The Mac is the only place
+where the system appearance and a Retina display exist:
+
+```sh
+nix develop -c cargo run -p disk-gui
+```
+
+1. **Follow the system.** With `theme = "system"`, switch macOS between Light
+   and Dark in System Settings. The whole window, the window decorations and
+   the popups follow without a restart.
+2. **Explicit theme.** Choose `Light` and then `Dark` in the toolbar picker.
+   The window and its title bar change immediately, and the choice is still
+   there after a restart (`theme = "light"`/`"dark"` in the settings file).
+3. **Retina.** On the built-in display the tree rows are 16 points tall and
+   the treemap labels are crisp, not blurry or half-sized; a window dragged to
+   an external non-Retina display keeps its logical size. Compare the toolbar
+   text with a native app: the same apparent size.
+4. **Text.** No toolbar button, tooltip, header, column title, details row or
+   status line shows an empty box or a missing glyph.
+
+Record: which appearance each step showed, the settings file after step 2, and
+any glyph that renders as a box.
+
+**Scenario on FAIL:** note the step number, the theme value that was active,
+and the display arrangement (which screen, which scale). Do not change code on
+the Mac.

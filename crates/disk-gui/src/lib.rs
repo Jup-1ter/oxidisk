@@ -18,7 +18,7 @@ use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
     App, ColourScheme, Command, Direction, Metric, Order, Pane, Platform, ScanStatus, SelectMode,
-    Waker,
+    Theme, Waker,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind};
@@ -30,6 +30,7 @@ pub use platform::platform;
 
 const METRICS: [Metric; 3] = [Metric::Allocated, Metric::Apparent, Metric::Files];
 const COLOURS: [ColourScheme; 3] = [ColourScheme::Type, ColourScheme::Age, ColourScheme::Depth];
+const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 
 /// Row height of the tree table in points (TREE-003).
 const ROW_HEIGHT: f32 = 16.0;
@@ -39,15 +40,30 @@ const INDENT: f32 = 12.0;
 const HEADER_HEIGHT: f32 = 20.0;
 
 /// Columns of the tree view (TREE-001): key, title, initial width.
+///
+/// Widths are in points, as is everything the shell lays out, so the same
+/// logical size holds at any `pixels_per_point` (UX-001, `HiDPI`).
 const COLUMNS: [(TreeColumn, &str, f32); 8] = [
-    (TreeColumn::Name, "Name", 220.0),
-    (TreeColumn::Type, "Type", 60.0),
-    (TreeColumn::Allocated, "Allocated", 80.0),
-    (TreeColumn::Apparent, "Apparent", 80.0),
-    (TreeColumn::Percentage, "%", 50.0),
-    (TreeColumn::Files, "Files", 50.0),
-    (TreeColumn::Directories, "Dirs", 50.0),
-    (TreeColumn::Modified, "Modified", 140.0),
+    (TreeColumn::Name, text::en(text::Msg::ColumnName), 220.0),
+    (TreeColumn::Type, text::en(text::Msg::ColumnType), 60.0),
+    (TreeColumn::Allocated, text::en(text::Msg::Allocated), 80.0),
+    (TreeColumn::Apparent, text::en(text::Msg::Apparent), 80.0),
+    (
+        TreeColumn::Percentage,
+        text::en(text::Msg::ColumnPercentage),
+        50.0,
+    ),
+    (TreeColumn::Files, text::en(text::Msg::ColumnFiles), 50.0),
+    (
+        TreeColumn::Directories,
+        text::en(text::Msg::ColumnDirectories),
+        50.0,
+    ),
+    (
+        TreeColumn::Modified,
+        text::en(text::Msg::ColumnModified),
+        140.0,
+    ),
 ];
 
 /// The application window.
@@ -69,6 +85,8 @@ pub struct Gui {
     scripted_hover: Option<(f32, f32)>,
     /// Active benchmark run, if started with `--bench`.
     bench: Option<bench::BenchRun>,
+    /// Theme last applied to the context; `None` before the first frame.
+    theme: Option<Theme>,
     /// Native application menu (macOS only, MAC-007).
     #[cfg(target_os = "macos")]
     menu: Option<macos::MacMenu>,
@@ -110,6 +128,7 @@ impl Gui {
             last_map_bounds: None,
             scripted_hover: None,
             bench: options.map(bench::BenchRun::new),
+            theme: None,
             app,
             #[cfg(target_os = "macos")]
             menu: macos::MacMenu::new(&menu_ctx),
@@ -133,6 +152,7 @@ impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.app.poll();
+        self.apply_theme(&ctx);
         #[cfg(target_os = "macos")]
         self.menu_events(&ctx);
         self.bench_frame(&ctx);
@@ -213,6 +233,28 @@ impl Gui {
         }
     }
 
+    /// Applies the app's theme to egui and to the native window (UX-001).
+    ///
+    /// egui works in points with `pixels_per_point`, so the same code draws
+    /// `HiDPI` correctly; only the theme needs to be pushed into the context.
+    fn apply_theme(&mut self, ctx: &egui::Context) {
+        let theme = self.app.state().theme;
+        if self.theme == Some(theme) {
+            return;
+        }
+        self.theme = Some(theme);
+        let (preference, system) = match theme {
+            Theme::System => (
+                egui::ThemePreference::System,
+                egui::SystemTheme::SystemDefault,
+            ),
+            Theme::Light => (egui::ThemePreference::Light, egui::SystemTheme::Light),
+            Theme::Dark => (egui::ThemePreference::Dark, egui::SystemTheme::Dark),
+        };
+        ctx.set_theme(preference);
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(system));
+    }
+
     /// Dispatches menu items from the native macOS menu (MAC-007).
     #[cfg(target_os = "macos")]
     fn menu_events(&mut self, ctx: &egui::Context) {
@@ -250,7 +292,7 @@ impl Gui {
                     ui.visuals().warn_fg_color,
                     text::en(text::Msg::FullDiskAccessNeeded),
                 );
-                ui.label(format!("{count} locations were skipped."));
+                ui.label(text::skipped(count));
             });
         });
     }
@@ -280,7 +322,7 @@ impl Gui {
         Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Choose directory…").clicked() {
+                if ui.button(text::en(text::Msg::ChooseDirectory)).clicked() {
                     self.choose_directory();
                 }
                 let (running, can_scan, back, forward, can_reveal) = {
@@ -294,33 +336,25 @@ impl Gui {
                     )
                 };
                 if running {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(text::en(text::Msg::Cancel)).clicked() {
                         self.app.handle(Command::CancelScan);
                     }
                 } else if ui
-                    .add_enabled(can_scan, egui::Button::new("Scan"))
+                    .add_enabled(can_scan, egui::Button::new(text::en(text::Msg::Scan)))
                     .clicked()
                 {
                     self.app.handle(Command::StartScan);
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(back, egui::Button::new("←"))
-                    .on_hover_text("Back (Alt+Left)")
-                    .clicked()
-                {
+                if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {
                     self.app.handle(Command::Back);
                 }
-                if ui
-                    .add_enabled(forward, egui::Button::new("→"))
-                    .on_hover_text("Forward (Alt+Right)")
-                    .clicked()
-                {
+                if nav_button(ui, forward, false, text::en(text::Msg::ForwardHint)) {
                     self.app.handle(Command::Forward);
                 }
                 if ui
-                    .add_enabled(can_reveal, egui::Button::new(reveal_label()))
-                    .on_hover_text("Show the selection in the system file manager")
+                    .add_enabled(can_reveal, egui::Button::new(text::reveal()))
+                    .on_hover_text(text::en(text::Msg::RevealHint))
                     .clicked()
                 {
                     self.reveal_selection();
@@ -332,13 +366,14 @@ impl Gui {
                 let state = self.app.state();
                 let metric = state.map.metric;
                 let colour = state.map.colour;
+                let theme = state.theme;
                 let min_size = state.filter.min_size;
                 let mut next_metric = metric;
                 egui::ComboBox::from_id_salt("metric")
-                    .selected_text(metric_label(metric))
+                    .selected_text(text::metric(metric))
                     .show_ui(ui, |ui| {
                         for option in METRICS {
-                            ui.selectable_value(&mut next_metric, option, metric_label(option));
+                            ui.selectable_value(&mut next_metric, option, text::metric(option));
                         }
                     });
                 if next_metric != metric {
@@ -346,20 +381,20 @@ impl Gui {
                 }
                 let mut next_colour = colour;
                 egui::ComboBox::from_id_salt("colour")
-                    .selected_text(colour_label(colour))
+                    .selected_text(text::colour(colour))
                     .show_ui(ui, |ui| {
                         for option in COLOURS {
-                            ui.selectable_value(&mut next_colour, option, colour_label(option));
+                            ui.selectable_value(&mut next_colour, option, text::colour(option));
                         }
                     });
                 if next_colour != colour {
                     self.app.handle(Command::SetColourScheme(next_colour));
                 }
                 ui.separator();
-                ui.label("Search");
+                ui.label(text::en(text::Msg::Search));
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("name substring")
+                        .hint_text(text::en(text::Msg::SearchHint))
                         .desired_width(160.0),
                 );
                 if response.changed() {
@@ -369,7 +404,7 @@ impl Gui {
                     response.request_focus();
                 }
                 ui.separator();
-                ui.label("Min size");
+                ui.label(text::en(text::Msg::MinSize));
                 let mut min_size_bytes = min_size.unwrap_or(0);
                 let response = ui.add(
                     egui::DragValue::new(&mut min_size_bytes)
@@ -383,7 +418,24 @@ impl Gui {
                     ));
                 }
                 ui.separator();
-                if ui.checkbox(&mut self.show_details, "Details").changed() && self.show_details {
+                ui.label(text::en(text::Msg::Theme));
+                let mut next_theme = theme;
+                egui::ComboBox::from_id_salt("theme")
+                    .selected_text(text::theme(theme))
+                    .show_ui(ui, |ui| {
+                        for option in THEMES {
+                            ui.selectable_value(&mut next_theme, option, text::theme(option));
+                        }
+                    });
+                if next_theme != theme {
+                    self.app.handle(Command::SetTheme(next_theme));
+                }
+                ui.separator();
+                if ui
+                    .checkbox(&mut self.show_details, text::en(text::Msg::Details))
+                    .changed()
+                    && self.show_details
+                {
                     self.last_details = None;
                 }
             });
@@ -394,7 +446,7 @@ impl Gui {
     fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
         let crumbs = self.app.breadcrumbs();
         if crumbs.is_empty() {
-            ui.label("No snapshot");
+            ui.label(text::en(text::Msg::NoSnapshot));
             return;
         }
         let last = crumbs.len().saturating_sub(1);
@@ -415,77 +467,62 @@ impl Gui {
             let state = self.app.state();
             ui.horizontal(|ui| match &state.scan {
                 ScanStatus::Idle => {
-                    ui.label("Idle");
+                    ui.label(text::en(text::Msg::Idle));
                 }
                 ScanStatus::Running { progress } => {
                     ui.spinner();
                     if let Some(progress) = progress {
-                        ui.label(format!(
-                            "{} files, {} directories, {} errors",
-                            progress.files, progress.dirs, progress.errors
-                        ));
-                        ui.label(format!(
-                            "{} apparent, {} allocated",
-                            format::bytes(progress.apparent_bytes),
-                            format::bytes(progress.allocated_bytes)
+                        ui.label(text::counts(progress.files, progress.dirs, progress.errors));
+                        ui.label(text::sizes(
+                            &format::bytes(progress.apparent_bytes),
+                            &format::bytes(progress.allocated_bytes),
                         ));
                         ui.label(format::duration(progress.elapsed));
                     } else {
-                        ui.label("Starting…");
+                        ui.label(text::en(text::Msg::Starting));
                     }
                 }
                 ScanStatus::Failed(message) => {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("Scan failed: {message}"),
-                    );
+                    ui.colored_label(ui.visuals().error_fg_color, text::scan_failed(message));
                 }
             });
             if let Some(snapshot) = &state.snapshot {
                 let summary = snapshot.summary();
                 ui.separator();
-                ui.label(format!(
-                    "{} files, {} directories, {} errors",
-                    summary.files, summary.dirs, summary.errors
-                ));
+                ui.label(text::counts(summary.files, summary.dirs, summary.errors));
                 if summary.incomplete {
-                    ui.label("incomplete");
+                    ui.label(text::en(text::Msg::Incomplete));
                 }
             }
             if let Some(space) = &state.fs.space {
                 ui.separator();
                 if let Some(info) = &state.fs.info {
-                    ui.label(format!(
-                        "{} at {}",
-                        info.fs_type.to_string_lossy(),
-                        info.mount_point.display()
+                    ui.label(text::mount(
+                        &info.fs_type.to_string_lossy(),
+                        &info.mount_point.display().to_string(),
                     ));
                 }
-                ui.label(format!(
-                    "{} of {} used, {} {}",
-                    format::bytes(space.used),
-                    format::bytes(space.total),
-                    format::bytes(if state.fs.distinguishes_available() {
+                let distinguishes_available = state.fs.distinguishes_available();
+                ui.label(text::space(
+                    &format::bytes(space.used),
+                    &format::bytes(space.total),
+                    &format::bytes(if distinguishes_available {
                         space.available
                     } else {
                         space.free
                     }),
-                    if state.fs.distinguishes_available() {
-                        "available"
-                    } else {
-                        "free"
-                    }
+                    distinguishes_available,
                 ));
             }
             if let Some(error) = &state.fs.error {
                 ui.separator();
-                ui.label(format!("filesystem statistics: {error}"));
+                ui.label(text::fs_error(error));
             }
             if let Some(notice) = state.messages.last() {
                 ui.separator();
                 let text = text::en(notice.msg);
                 match &notice.detail {
-                    Some(detail) => ui.label(format!("{text} {detail}")),
+                    Some(detail) => ui.label(text::with_detail(text, detail)),
                     None => ui.label(text),
                 };
             }
@@ -499,7 +536,7 @@ impl Gui {
             .default_size(320.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Details");
+                    ui.heading(text::en(text::Msg::Details));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").clicked() {
                             open = false;
@@ -508,7 +545,7 @@ impl Gui {
                 });
                 let state = self.app.state();
                 let Some(node) = state.details.node else {
-                    ui.label("Select an object to see its details.");
+                    ui.label(text::en(text::Msg::NoSelectionDetails));
                     return;
                 };
                 if let Some(snapshot) = &state.snapshot
@@ -522,7 +559,7 @@ impl Gui {
                 if state.details.stale {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        "Changed since the scan; read the values again.",
+                        text::en(text::Msg::StaleDetails),
                     );
                 }
                 if let Some(error) = &state.details.error {
@@ -533,31 +570,47 @@ impl Gui {
                         .num_columns(2)
                         .striped(true)
                         .show(ui, |ui| {
-                            row(ui, "Kind", format!("{:?}", details.kind));
+                            row(
+                                ui,
+                                text::en(text::Msg::Kind),
+                                text::entry_kind(details.kind).to_owned(),
+                            );
                             if self.app.is_package(node) {
-                                row(ui, "Package", "yes".to_owned());
+                                row(
+                                    ui,
+                                    text::en(text::Msg::Package),
+                                    text::en(text::Msg::Yes).to_owned(),
+                                );
                             }
-                            row(ui, "Apparent", format::bytes(details.apparent));
+                            row(
+                                ui,
+                                text::en(text::Msg::Apparent),
+                                format::bytes(details.apparent),
+                            );
                             if let Some(allocated) = details.allocated {
-                                row(ui, "Allocated", format::bytes(allocated));
+                                row(ui, text::en(text::Msg::Allocated), format::bytes(allocated));
                             }
                             if let Some(mode) = details.mode {
-                                row(ui, "Mode", format!("{mode:o}"));
+                                row(ui, text::en(text::Msg::Mode), format!("{mode:o}"));
                             }
                             if let (Some(uid), Some(gid)) = (details.uid, details.gid) {
-                                row(ui, "Owner", format!("{uid}:{gid}"));
+                                row(ui, text::en(text::Msg::Owner), format!("{uid}:{gid}"));
                             }
                             if let Some(count) = details.link_count {
-                                row(ui, "Links", count.to_string());
+                                row(ui, text::en(text::Msg::Links), count.to_string());
                             }
-                            row_time(ui, "Modified", details.mtime);
-                            row_time(ui, "Created", details.birth);
-                            row_time(ui, "Changed", details.ctime);
+                            row_time(ui, text::Msg::Modified, details.mtime);
+                            row_time(ui, text::Msg::Created, details.birth);
+                            row_time(ui, text::Msg::Changed, details.ctime);
                             if let Some(file_id) = details.file_id {
-                                row(ui, "Identity", format!("{file_id:?}"));
+                                row(ui, text::en(text::Msg::Identity), format!("{file_id:?}"));
                             }
                             if let Some(target) = &details.symlink_target {
-                                row(ui, "Target", target.display().to_string());
+                                row(
+                                    ui,
+                                    text::en(text::Msg::Target),
+                                    target.display().to_string(),
+                                );
                             }
                         });
                 }
@@ -583,19 +636,19 @@ impl Gui {
             .default_size(420.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading("Tree View");
+                    ui.heading(text::en(text::Msg::TreeView));
                     if let Some(root) = self.app.state().view_root
                         && ui
-                            .button("Expand all")
-                            .on_hover_text("Expands every directory below the view root")
+                            .button(text::en(text::Msg::ExpandAll))
+                            .on_hover_text(text::en(text::Msg::ExpandAllHint))
                             .clicked()
                     {
                         commands.push(Command::ExpandAll(root));
                     }
-                    ui.label(format!("{} rows", self.app.state().tree.rows().len()));
+                    ui.label(text::rows(self.app.state().tree.rows().len()));
                 });
                 if self.app.state().snapshot.is_none() {
-                    ui.label("Choose a directory and scan it.");
+                    ui.label(text::en(text::Msg::NoSnapshotHint));
                     return;
                 }
                 self.tree_table(ui, &mut commands);
@@ -640,18 +693,19 @@ impl Gui {
                 for (column, title, _) in COLUMNS {
                     header.col(|ui| {
                         let active = column == sort_column;
-                        let arrow = if active {
-                            match sort_order {
-                                Order::Ascending => " ↑",
-                                Order::Descending => " ↓",
-                            }
-                        } else {
-                            ""
-                        };
-                        if ui
-                            .add(egui::Button::new(format!("{title}{arrow}")).frame(false))
-                            .clicked()
-                        {
+                        let response = ui.add(egui::Button::new(title).frame(false));
+                        if active {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                            let up = sort_order == Order::Ascending;
+                            paint_triangle(
+                                ui.painter(),
+                                rect.center(),
+                                up,
+                                ui.visuals().text_color(),
+                            );
+                        }
+                        if response.clicked() {
                             let order = if active {
                                 match sort_order {
                                     Order::Ascending => Order::Descending,
@@ -731,9 +785,9 @@ impl Gui {
                     });
                     row.col(|ui| {
                         ui.label(if is_package {
-                            "Package"
+                            text::en(text::Msg::Package)
                         } else {
-                            kind_label(node.kind())
+                            text::node_kind(node.kind())
                         });
                     });
                     row.col(|ui| {
@@ -756,7 +810,7 @@ impl Gui {
                     row.col(|ui| {
                         let modified = node
                             .mtime()
-                            .map_or_else(|| "unknown".to_owned(), format::utc);
+                            .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
                         ui.label(modified);
                     });
 
@@ -801,7 +855,7 @@ impl Gui {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Choose a directory and scan it.",
+                text::en(text::Msg::NoSnapshotHint),
                 FontId::proportional(14.0),
                 ui.visuals().weak_text_color(),
             );
@@ -990,22 +1044,45 @@ const fn default_order(column: TreeColumn) -> Order {
     }
 }
 
-const fn kind_label(kind: NodeKind) -> &'static str {
-    match kind {
-        NodeKind::File => "File",
-        NodeKind::Dir => "Dir",
-        NodeKind::Symlink => "Link",
-        NodeKind::Special => "Special",
-    }
+/// Toolbar button with a painted arrow (the default font has no arrow glyphs).
+///
+/// A `Button` with an empty label keeps the hover frame, the disabled state
+/// and keyboard focus; the triangle is drawn on top in points, so it stays
+/// crisp at any `pixels_per_point`.
+fn nav_button(ui: &mut egui::Ui, enabled: bool, left: bool, hint: &str) -> bool {
+    let button = egui::Button::new("").min_size(egui::vec2(26.0, 18.0));
+    let response = ui
+        .add_enabled(enabled, button)
+        .on_hover_text(hint.to_owned());
+    let color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    paint_arrow(ui.painter(), response.rect.center(), left, color);
+    response.clicked()
 }
 
-/// Label of the reveal action, following the platform's file manager name.
-const fn reveal_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else {
-        "Show in folder"
-    }
+/// Paints a solid triangle centred on `center`, pointing left when `left`.
+fn paint_arrow(painter: &egui::Painter, center: Pos2, left: bool, color: Color32) {
+    let (apex, base) = if left { (-4.5, 3.0) } else { (4.5, -3.0) };
+    let points = vec![
+        center + egui::vec2(base, -4.5),
+        center + egui::vec2(base, 4.5),
+        center + egui::vec2(apex, 0.0),
+    ];
+    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// Paints a solid triangle pointing up or down, for the sorted column.
+fn paint_triangle(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
+    let sign = if up { -1.0 } else { 1.0 };
+    let points = vec![
+        center + egui::vec2(-4.0, 2.0 * sign),
+        center + egui::vec2(4.0, 2.0 * sign),
+        center + egui::vec2(0.0, -3.0 * sign),
+    ];
+    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
 }
 
 /// Adds the reveal action to a context menu (MAC-007).
@@ -1016,7 +1093,7 @@ fn reveal_context_menu(
 ) {
     response.context_menu(|ui| {
         if ui
-            .add_enabled(target.is_some(), egui::Button::new(reveal_label()))
+            .add_enabled(target.is_some(), egui::Button::new(text::reveal()))
             .clicked()
         {
             if let Some(id) = target {
@@ -1150,7 +1227,7 @@ fn hover_tooltip(app: &App, cell: &disk_treemap::Cell<NodeId>) -> HoverText {
             .map(|name| name.to_string_lossy().into_owned())
     });
     let detail = match app.state().map.metric {
-        Metric::Files => format!("{} files", cell.weight),
+        Metric::Files => text::file_weight(cell.weight),
         Metric::Allocated | Metric::Apparent => format::bytes(cell.weight),
     };
     HoverText { name, detail }
@@ -1169,8 +1246,8 @@ impl HoverText {
                 ui.label(name.as_str());
                 ui.label(self.detail.as_str());
             } else {
-                ui.label("Smaller items");
-                ui.label(format!("{} in total", self.detail));
+                ui.label(text::en(text::Msg::SmallerItems));
+                ui.label(text::in_total(&self.detail));
             }
         });
     }
@@ -1182,26 +1259,10 @@ fn row(ui: &mut egui::Ui, label: &str, value: String) {
     ui.end_row();
 }
 
-fn row_time(ui: &mut egui::Ui, label: &str, value: Option<SystemTime>) {
+fn row_time(ui: &mut egui::Ui, label: text::Msg, value: Option<SystemTime>) {
     match value {
-        Some(time) => row(ui, label, format::utc(time)),
-        None => row(ui, label, "unknown".to_owned()),
-    }
-}
-
-const fn metric_label(metric: Metric) -> &'static str {
-    match metric {
-        Metric::Allocated => "Allocated",
-        Metric::Apparent => "Apparent",
-        Metric::Files => "File count",
-    }
-}
-
-const fn colour_label(colour: ColourScheme) -> &'static str {
-    match colour {
-        ColourScheme::Type => "Type",
-        ColourScheme::Age => "Age",
-        ColourScheme::Depth => "Depth",
+        Some(time) => row(ui, text::en(label), format::utc(time)),
+        None => row(ui, text::en(label), text::en(text::Msg::Unknown).to_owned()),
     }
 }
 
@@ -1217,13 +1278,13 @@ pub fn run(platform: Platform, bench: Option<bench::BenchOptions>) -> eframe::Re
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Disk Analyzer")
+            .with_title(text::APP_NAME)
             .with_inner_size(size)
             .with_min_inner_size([800.0, 500.0]),
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
-        "Disk Analyzer",
+        text::APP_NAME,
         options,
         Box::new(move |cc| Ok(Box::new(Gui::new(cc, platform, bench)))),
     )

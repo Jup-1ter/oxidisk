@@ -8,6 +8,7 @@ pub mod map;
 pub mod package;
 pub mod settings;
 pub mod text;
+pub mod theme;
 pub mod tree;
 
 pub use map::{
@@ -16,6 +17,7 @@ pub use map::{
 };
 pub use package::PackageTable;
 pub use settings::{Settings, SettingsError};
+pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
 use std::io;
@@ -183,6 +185,8 @@ pub enum Command {
     SetMetric(Metric),
     /// Sets the colour scheme of the treemap; the layout stays cached (MAP-002).
     SetColourScheme(ColourScheme),
+    /// Sets the light or dark theme (UX-001).
+    SetTheme(Theme),
     /// Sets the search text and recomputes the matches (FIND-001, FIND-003).
     SetSearch(String),
     /// Sets or clears the minimum-size filter (FIND-002).
@@ -501,6 +505,8 @@ pub struct AppState {
     pub details: DetailsState,
     /// Filesystem statistics of the selected object (FS-001).
     pub fs: FsState,
+    /// Light or dark theme (UX-001).
+    pub theme: Theme,
     /// Persistent settings loaded from disk (CFG-001).
     pub settings: Settings,
     /// Pane that receives keyboard movement.
@@ -587,6 +593,7 @@ impl App {
                     let unknown = loaded.unknown_keys();
                     state.map.metric = loaded.metric;
                     state.map.colour = loaded.colour;
+                    state.theme = loaded.theme;
                     for (extension, category) in &loaded.categories {
                         let _ = categories.set_extension(extension, *category);
                     }
@@ -809,6 +816,10 @@ impl App {
             Command::SetColourScheme(colour) => {
                 self.state.map.colour = colour;
                 self.state.settings.colour = colour;
+            }
+            Command::SetTheme(theme) => {
+                self.state.theme = theme;
+                self.state.settings.theme = theme;
             }
             Command::SetSearch(text) => {
                 self.state.search.text = text;
