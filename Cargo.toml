@@ -39,9 +39,10 @@ ctrlc = { version = "3", features = ["termination"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
-# GUI front end (disk-gui only, ADR-0008). Default features bring glow; the
-# wgpu renderer is selected explicitly in the crate manifest.
+# GUI front end (disk-gui only, ADR-0008). Default features are off so the
+# renderer and integrations are selected explicitly in the crate manifest.
 eframe = { version = "0.37", default-features = false }
+egui_extras = { version = "0.37", default-features = false }
 rfd = "0.18"
 # Log subscribers live in the binaries only (ADR-0015).
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

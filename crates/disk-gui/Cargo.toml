@@ -15,12 +15,14 @@ path = "src/main.rs"
 disk-app.workspace = true
 disk-core.workspace = true
 disk-scan.workspace = true
+disk-treemap.workspace = true
 eframe = { workspace = true, features = [
     "wgpu",
     "x11",
     "wayland",
     "default_fonts",
 ] }
+egui_extras.workspace = true
 rfd.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
