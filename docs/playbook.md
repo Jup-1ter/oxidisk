@@ -58,7 +58,7 @@ At a gate: commit what is done, put every Mac-only check into `docs/pending-chec
 ## 5. Known pitfalls in this repo
 
 - Btrfs: `st_dev` of entries is the subvolume's device, not the `major:minor` in mountinfo (ADR-0003 observations). Never compare a mountinfo `FsToken` with a per-entry `st_dev`.
-- `nix flake check` builds and tests the package inside a Nix build sandbox (`/build` on btrfs, no `/proc` details of the host, no network, no `HOME`). Tests that depend on the environment must tolerate that.
+- `nix flake check` builds and tests the package inside a Nix build sandbox (`/build` on btrfs, no `/proc` details of the host, no network, no `HOME`). Tests that depend on the environment must tolerate that. It also copies only **git-tracked** files (`${./.}`), so a new source file that is not staged yet makes `checks.*.fmt` fail with "failed to resolve mod `foo`", while `cargo fmt --check` on the working tree is green. Stage new files before concluding the check is broken.
 - GNU `du --apparent-size` ignores directory sizes; the scanner counts them (METR-003, testing.md §3). Oracle tests already encode this.
 - The sandbox host load is 4–6 on 16 cores from outside; benchmark numbers are noisy. Record load (`/proc/loadavg`) next to every number.
 - `criterion` must stay at 0.7 (0.8 breaks the darwin cross clippy).

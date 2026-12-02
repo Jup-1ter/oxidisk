@@ -127,16 +127,16 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 
 **Goal:** scan a directory and explore it.
 
-- [ ] `disk-app`: state, commands, events, navigation history, selection
-- [ ] `disk-gui` on the framework chosen in ADR-0008: main layout, toolbar, breadcrumbs
-- [ ] Scan from the UI: progress, cancel
-- [ ] Virtualized Tree View; Treemap rendering with area metric and colour scheme (independent)
-- [ ] Shared selection, zoom, history, keyboard operation
-- [ ] Details panel with on-demand fields and stale detection
-- [ ] Search by name, minimum-size filter
-- [ ] Filesystem statistics for the selected object (`FsStats` on both platforms; APFS free vs available)
-- [ ] macOS: Full Disk Access guidance, package indicator, application menu and Cmd shortcuts, reveal in Finder
-- [ ] Settings storage, light/dark theme, HiDPI
+- [x] `disk-app`: state, commands, events, navigation history, selection
+- [x] `disk-gui` on the framework chosen in ADR-0008: main layout, toolbar, breadcrumbs
+- [x] Scan from the UI: progress, cancel
+- [x] Virtualized Tree View; Treemap rendering with area metric and colour scheme (independent)
+- [x] Shared selection, zoom, history, keyboard operation
+- [x] Details panel with on-demand fields and stale detection
+- [x] Search by name, minimum-size filter
+- [x] Filesystem statistics for the selected object (`FsStats` on both platforms; APFS free vs available)
+- [x] macOS: Full Disk Access guidance, package indicator, application menu and Cmd shortcuts, reveal in Finder
+- [x] Settings storage, light/dark theme, HiDPI
 
 **Progress:** T4.1 done 2026-12-02: `disk-app` skeleton (`App`, `AppState`, `Command`, `Platform`, `ScanBackend`, `Waker`, `text::Msg`) with the non-blocking scan flow and app-level tests. `disk-treemap` is added to the crate with T4.4, when it is first used.
 T4.2 done 2026-12-02: shared `Selection` stored as `NodePath`s with resolved `NodeId`s (survives snapshot replacement), view-root `History`, zoom/back/forward, breadcrumbs, map movement (child/sibling order) and tree movement. `layout_generation` changes only with the snapshot or view root (PERF-003).
@@ -150,6 +150,8 @@ T4.9 done 2026-12-02: strings, theme and HiDPI. Every user-facing string now com
 
 **Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; MAC-002 (UI), MAC-004 (indicator), MAC-007; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
 **Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1.
+
+**Status:** implementation complete on Linux (2026-12-02, T4.1–T4.9); the exit is not closed. `scripts/check.sh` (full, including `cargo deny` and `nix flake check`) is green on Linux x86_64. Gate G4 is the macOS run: the manual checks C10–C12 from `pending-checks.md` (§9.2–§9.4 in `testing.md`), the full `scripts/check.sh` on Darwin arm64, and PERF-002 evidence on real GPU hardware with a 1M-node snapshot (the number in T4.7 is Xvfb software rendering and does not establish it).
 
 ## M5 — Cleanup → release 0.2
 
