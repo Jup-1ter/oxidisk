@@ -29,9 +29,7 @@ use disk_treemap::Rect;
 fn app_with(fs: FakeFs) -> App {
     let mounts = fs.mounts().to_vec();
     App::new(
-        Platform {
-            scan: Box::new(FakeBackend { fs, mounts }),
-        },
+        Platform::new(Box::new(FakeBackend { fs, mounts })),
         Arc::new(|| {}),
     )
 }

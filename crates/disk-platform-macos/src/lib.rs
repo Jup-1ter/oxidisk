@@ -5,6 +5,8 @@
 //!   (firmlink) handling.
 //! - [`MacMountTable`]: `MountTable` from `getfsstat(2)`.
 //! - [`MacFsStats`]: `FsStats` from `statfs(2)`.
+//! - [`MacMetadata`]: `MetadataReader` from `lstat`.
+//! - [`MacConfigDirs`]: `ConfigDirs` in the Library layout.
 //!
 //! The platform-neutral logic lives in [`access`], [`entry`], [`mounts`],
 //! [`paths`] and [`space`]; it compiles and is unit-tested on every Unix. The
@@ -20,6 +22,10 @@ pub mod paths;
 pub mod space;
 
 #[cfg(target_os = "macos")]
+mod config;
+#[cfg(target_os = "macos")]
+mod details;
+#[cfg(target_os = "macos")]
 mod reader;
 #[cfg(target_os = "macos")]
 mod stats;
@@ -28,6 +34,10 @@ pub mod sys;
 #[cfg(target_os = "macos")]
 mod table;
 
+#[cfg(target_os = "macos")]
+pub use config::MacConfigDirs;
+#[cfg(target_os = "macos")]
+pub use details::MacMetadata;
 #[cfg(target_os = "macos")]
 pub use reader::{MacDir, MacDirReader};
 #[cfg(target_os = "macos")]

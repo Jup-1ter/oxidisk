@@ -55,7 +55,7 @@ Notes:    (free text, separated from the output)
 
 **Commit under test:** the head of `exp/tier1` when the run starts. Code is unchanged since `4fd431b`; every later commit is documentation or the devShell fix.
 **Last run:** 2026-12-02 at `ce60065`, macOS 26.6.2, Mac15,12 — see `macos-run-log.md`.
-**State:** C1–C7 and C9 pass; C8 blocked (needs an unresponsive network mount). The queue is empty apart from C8.
+**State:** C1–C7 and C9 pass; C8 blocked (needs an unresponsive network mount); C10 is pending (T4.5 macOS metadata, config dirs and stale flow).
 
 | ID | Check | Requirements | State |
 |---|---|---|---|
@@ -68,6 +68,7 @@ Notes:    (free text, separated from the output)
 | C7 | Disk image is a mount boundary | SCAN-014 | PASS 2026-12-02 (two expectation deviations) |
 | C8 | Hung mount does not block the scan | SCAN-016 | blocked |
 | C9 | `du` agreement on the data volume; root `du` validity | MAC-001, PERF-001 | PASS 2026-12-02 (root `du -x` is not a valid oracle) |
+| C10 | Metadata reader, config dirs and the stale flow | INFO-001, INFO-002, REL-003, CFG-001, FS-001 | pending |
 
 ### C1 — Full check suite
 
@@ -368,6 +369,41 @@ do not change code:
 stat -f 'path=%N dev=%d ino=%i flags=%f mode=%p' /System/Volumes/Data/Library /Library
 mount | grep -i '/System/Volumes/Data'
 ```
+
+### C10 — Details, settings and filesystem statistics on macOS
+
+Goal: the on-demand `MetadataReader` (T4.5) reports permissions, owner, times,
+symlink targets and identity on macOS, the standard config directories are the
+Library paths, the APFS space figures keep `reserved` unknown, and the app
+marks a real file stale after it changes. Linux unit tests cannot exercise any
+of this.
+
+```sh
+nix develop -c cargo test -p disk-platform-macos details -- --nocapture
+nix develop -c cargo test -p disk-platform-macos config -- --nocapture
+nix develop -c cargo test -p disk-platform-macos space -- --nocapture
+nix develop -c cargo test -p disk-app --test details_macos -- --nocapture
+```
+
+Expected: all green. `details` covers a regular file (mode `0o640`, owner,
+group, mtime, birth time, ctime, identity), a symlink target and a missing
+path. `config` checks `~/Library/Application Support` and
+`~/Library/Caches`. `space` checks the pure `statfs` conversion, including
+APFS `reserved = None`. `details_macos` scans a temporary directory with
+`MacDirReader`, requests details, then rewrites the file and expects
+`DetailsState::stale` with no error.
+
+Record: each binary's test result line and any `assert` output.
+
+**Scenario on FAIL:** rerun the failing binary with `RUST_BACKTRACE=1`, and
+for a stale mismatch record the facts of the file:
+
+```sh
+# [host] replace <file> with the path printed by the failing test
+stat -f 'path=%N dev=%d ino=%i size=%z mtime=%m ctime=%c' <file>
+```
+
+Do not change code on the Mac; report the output.
 
 ## Adding a check
 

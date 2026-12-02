@@ -69,9 +69,7 @@ fn scan_completes_and_installs_a_snapshot() {
     let fs = small_fs();
     let mounts = fs.mounts().to_vec();
     let mut app = App::new(
-        Platform {
-            scan: Box::new(FakeBackend { fs, mounts }),
-        },
+        Platform::new(Box::new(FakeBackend { fs, mounts })),
         Arc::new(|| {}),
     );
 
@@ -110,12 +108,7 @@ impl ScanBackend for BlockingBackend {
 #[test]
 fn cancelled_scan_produces_no_snapshot() {
     // covers: SCAN-021
-    let mut app = App::new(
-        Platform {
-            scan: Box::new(BlockingBackend),
-        },
-        Arc::new(|| {}),
-    );
+    let mut app = App::new(Platform::new(Box::new(BlockingBackend)), Arc::new(|| {}));
 
     app.handle(Command::ChooseRoot(PathBuf::from("/")));
     app.handle(Command::StartScan);
@@ -172,14 +165,12 @@ fn second_start_cancels_the_first_and_starts_a_new_scan() {
     let fs = small_fs();
     let mounts = fs.mounts().to_vec();
     let mut app = App::new(
-        Platform {
-            scan: Box::new(SequenceBackend {
-                starts: Arc::clone(&starts),
-                outcomes: Arc::clone(&outcomes),
-                fs,
-                mounts,
-            }),
-        },
+        Platform::new(Box::new(SequenceBackend {
+            starts: Arc::clone(&starts),
+            outcomes: Arc::clone(&outcomes),
+            fs,
+            mounts,
+        })),
         Arc::new(|| {}),
     );
 
@@ -237,13 +228,11 @@ fn progress_events_stay_within_the_rate_limit() {
     let reader = Jittery::new(fs, 7, 40_000);
     let times = Arc::new(Mutex::new(Vec::new()));
     let mut app = App::new(
-        Platform {
-            scan: Box::new(SlowBackend {
-                reader,
-                mounts,
-                times: Arc::clone(&times),
-            }),
-        },
+        Platform::new(Box::new(SlowBackend {
+            reader,
+            mounts,
+            times: Arc::clone(&times),
+        })),
         Arc::new(|| {}),
     );
 

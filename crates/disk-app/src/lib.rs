@@ -5,6 +5,7 @@
 //! crate contains rendering and input only (spec GUI-002).
 
 pub mod map;
+pub mod settings;
 pub mod text;
 pub mod tree;
 
@@ -12,14 +13,18 @@ pub use map::{
     Category, CategoryTable, CellStyle, ColourScheme, MapSettings, Metric, Overlay, Rgb,
     SnapshotTree,
 };
+pub use settings::{Settings, SettingsError};
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 
-use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
+use disk_core::find::{self, MatchSet, Query};
+use disk_core::ports::{ConfigDirs, Details, FsSpace, FsStats, MetadataReader};
+use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
@@ -30,6 +35,88 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 pub struct Platform {
     /// Scanner for this platform.
     pub scan: Box<dyn ScanBackend>,
+    /// On-demand metadata for the Details panel (INFO-001, INFO-002).
+    pub metadata: Box<dyn MetadataReader + Send + Sync>,
+    /// Filesystem statistics for the selected object (FS-001).
+    pub fs_stats: Box<dyn FsStats + Send + Sync>,
+    /// Standard configuration directories (CFG-001).
+    pub config: Box<dyn ConfigDirs + Send + Sync>,
+}
+
+impl Platform {
+    /// A platform with the scanner set and the other services unavailable.
+    ///
+    /// The composition root replaces them with
+    /// [`with_metadata`](Self::with_metadata),
+    /// [`with_fs_stats`](Self::with_fs_stats) and
+    /// [`with_config`](Self::with_config).
+    #[must_use]
+    pub fn new(scan: Box<dyn ScanBackend>) -> Self {
+        Self {
+            scan,
+            metadata: Box::new(UnavailableMetadata),
+            fs_stats: Box::new(UnavailableFsStats),
+            config: Box::new(UnavailableConfig),
+        }
+    }
+
+    /// Replaces the metadata reader.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: Box<dyn MetadataReader + Send + Sync>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Replaces the filesystem statistics provider.
+    #[must_use]
+    pub fn with_fs_stats(mut self, fs_stats: Box<dyn FsStats + Send + Sync>) -> Self {
+        self.fs_stats = fs_stats;
+        self
+    }
+
+    /// Replaces the configuration directories.
+    #[must_use]
+    pub fn with_config(mut self, config: Box<dyn ConfigDirs + Send + Sync>) -> Self {
+        self.config = config;
+        self
+    }
+}
+
+/// Metadata reader of a platform that does not provide one.
+struct UnavailableMetadata;
+
+impl MetadataReader for UnavailableMetadata {
+    fn details(&self, _path: &Path) -> io::Result<Details> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no metadata reader configured",
+        ))
+    }
+}
+
+/// Filesystem statistics of a platform that does not provide them.
+struct UnavailableFsStats;
+
+impl FsStats for UnavailableFsStats {
+    fn space(&self, _path: &Path) -> io::Result<FsSpace> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no filesystem statistics configured",
+        ))
+    }
+}
+
+/// Configuration directories of a platform that does not provide them.
+struct UnavailableConfig;
+
+impl ConfigDirs for UnavailableConfig {
+    fn config_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn cache_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// A blocking scan implementation for one platform.
@@ -81,6 +168,14 @@ pub enum Command {
     SetMetric(Metric),
     /// Sets the colour scheme of the treemap; the layout stays cached (MAP-002).
     SetColourScheme(ColourScheme),
+    /// Sets the search text and recomputes the matches (FIND-001, FIND-003).
+    SetSearch(String),
+    /// Sets or clears the minimum-size filter (FIND-002).
+    SetMinSize(Option<u64>),
+    /// Reads fresh metadata for the Details panel (INFO-002).
+    RequestDetails(NodeId),
+    /// Writes the settings file (CFG-001).
+    SaveSettings,
 }
 
 /// How a selection command combines with the current selection.
@@ -275,6 +370,90 @@ pub struct Notice {
     pub detail: Option<String>,
 }
 
+/// Active minimum-size filter (FIND-002).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Minimum allocated size in bytes; `None` disables the filter.
+    pub min_size: Option<u64>,
+}
+
+/// Search text and its current result (FIND-001, FIND-003).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchState {
+    /// Name substring as entered; empty disables the name filter.
+    pub text: String,
+    /// Matches of the current text and filter, or `None` when neither is set.
+    pub matches: Option<MatchSet>,
+}
+
+impl SearchState {
+    /// Whether a search or filter is active.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.matches.is_some()
+    }
+
+    /// Whether `id` matched the current query.
+    ///
+    /// Matches are stored in preorder, so the lookup is a binary search.
+    #[must_use]
+    pub fn is_match(&self, id: NodeId) -> bool {
+        self.matches
+            .as_ref()
+            .is_some_and(|set| set.nodes().binary_search(&id).is_ok())
+    }
+
+    /// Whether `id` lies on the path to a match (FIND-003).
+    #[must_use]
+    pub fn is_ancestor_of_match(&self, id: NodeId) -> bool {
+        self.matches
+            .as_ref()
+            .is_some_and(|set| set.is_ancestor_of_match(id))
+    }
+}
+
+/// On-demand details of one node (INFO-001, INFO-002).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DetailsState {
+    /// Node the panel describes.
+    pub node: Option<NodeId>,
+    /// Freshly read metadata; `None` while loading or after a failed read.
+    pub details: Option<Details>,
+    /// The fresh read disagrees with the snapshot, or the entry is missing
+    /// (INFO-002, REL-003).
+    pub stale: bool,
+    /// Why the read failed, for display.
+    pub error: Option<String>,
+    /// Whether a read is in flight.
+    pub loading: bool,
+}
+
+/// Filesystem statistics of the selected object (FS-001).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FsState {
+    /// Node whose filesystem is described.
+    pub node: Option<NodeId>,
+    /// Filesystem recorded by the scan.
+    pub info: Option<FsInfo>,
+    /// Fresh space statistics; `None` while loading or after a failure.
+    pub space: Option<FsSpace>,
+    /// Why the read failed, for display.
+    pub error: Option<String>,
+    /// Whether a read is in flight.
+    pub loading: bool,
+}
+
+impl FsState {
+    /// Whether available space differs from free space, so the UI must label
+    /// which value it shows (FS-001).
+    #[must_use]
+    pub fn distinguishes_available(&self) -> bool {
+        self.space
+            .as_ref()
+            .is_some_and(|space| space.available != space.free)
+    }
+}
+
 /// Observable application state (ADR-0015).
 #[derive(Debug, Default)]
 pub struct AppState {
@@ -294,6 +473,16 @@ pub struct AppState {
     pub tree: TreeModel,
     /// Treemap metric, colour scheme and level of detail (MAP-001/002/005).
     pub map: MapSettings,
+    /// Minimum-size filter (FIND-002).
+    pub filter: Filter,
+    /// Search text and matches (FIND-001, FIND-003).
+    pub search: SearchState,
+    /// On-demand details of the last requested node (INFO-001/002).
+    pub details: DetailsState,
+    /// Filesystem statistics of the selected object (FS-001).
+    pub fs: FsState,
+    /// Persistent settings loaded from disk (CFG-001).
+    pub settings: Settings,
     /// Pane that receives keyboard movement.
     pub focus: Pane,
     /// Increments when the snapshot or the view root changes; never on a
@@ -321,6 +510,12 @@ pub struct App {
     map_epoch: u64,
     /// Extension to category mapping (MAP-008); settings override it (T4.5).
     categories: CategoryTable,
+    /// Where settings are loaded from and saved to (CFG-001).
+    settings_path: Option<PathBuf>,
+    /// Generation of the last details request; older results are dropped.
+    details_generation: u64,
+    /// Generation of the last filesystem-statistics request.
+    fs_generation: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity and area metric.
@@ -339,25 +534,76 @@ struct Running {
 enum Internal {
     Event(ScanEvent),
     Finished(Box<ScanOutcome>),
+    Details {
+        generation: u64,
+        node: NodeId,
+        result: Box<io::Result<Details>>,
+    },
+    FsStats {
+        generation: u64,
+        result: io::Result<FsSpace>,
+    },
 }
 
 impl App {
     /// Creates an app with no scan and no snapshot.
+    ///
+    /// Settings are loaded from the platform configuration directory, if one
+    /// is available; a missing file leaves the defaults (CFG-001).
     #[must_use]
     pub fn new(platform: Platform, waker: Waker) -> Self {
+        let settings_path = platform
+            .config
+            .config_dir()
+            .map(|dir| settings::path_in(&dir));
+        let mut state = AppState::default();
+        let mut categories = CategoryTable::new();
+        if let Some(path) = &settings_path {
+            match Settings::load(path) {
+                Ok(loaded) => {
+                    let unknown = loaded.unknown_keys();
+                    state.map.metric = loaded.metric;
+                    state.map.colour = loaded.colour;
+                    for (extension, category) in &loaded.categories {
+                        let _ = categories.set_extension(extension, *category);
+                    }
+                    state.settings = loaded;
+                    if !unknown.is_empty() {
+                        state.messages.push(Notice {
+                            msg: text::Msg::SettingsUnknownKeys,
+                            detail: Some(unknown.join(", ")),
+                        });
+                    }
+                }
+                Err(error) => state.messages.push(Notice {
+                    msg: text::Msg::SettingsLoadFailed,
+                    detail: Some(error.to_string()),
+                }),
+            }
+        }
         let (tx, rx) = mpsc::channel();
         Self {
             platform: Arc::new(platform),
             waker,
-            state: AppState::default(),
+            state,
             tx,
             rx,
             running: None,
             pending_expand_all: None,
             map_cache: LayoutCache::default(),
             map_epoch: 0,
-            categories: CategoryTable::new(),
+            categories,
+            settings_path,
+            details_generation: 0,
+            fs_generation: 0,
         }
+    }
+
+    /// Path of the settings file, if the platform has a configuration
+    /// directory (CFG-001).
+    #[must_use]
+    pub fn settings_path(&self) -> Option<&Path> {
+        self.settings_path.as_deref()
     }
 
     /// The current state.
@@ -453,9 +699,21 @@ impl App {
         &self.categories
     }
 
-    /// Extension table for applying user settings (T4.5).
-    pub const fn categories_mut(&mut self) -> &mut CategoryTable {
-        &mut self.categories
+    /// Overrides the category of one extension and records it in the
+    /// persistent settings (MAP-008, CFG-001).
+    ///
+    /// Returns `false` if `extension` is empty, not ASCII or longer than the
+    /// table accepts; the built-in mapping is then unchanged.
+    pub fn set_category(&mut self, extension: &str, category: Category) -> bool {
+        let extension = extension.trim_start_matches('.');
+        if !self.categories.set_extension(extension, category) {
+            return false;
+        }
+        self.state
+            .settings
+            .categories
+            .insert(extension.to_ascii_lowercase(), category);
+        true
     }
 
     /// Applies one command.
@@ -487,8 +745,24 @@ impl App {
             }
             Command::ExpandAll(id) => self.expand_all(id),
             Command::SortBy(column, order) => self.sort_by(column, order),
-            Command::SetMetric(metric) => self.state.map.metric = metric,
-            Command::SetColourScheme(colour) => self.state.map.colour = colour,
+            Command::SetMetric(metric) => {
+                self.state.map.metric = metric;
+                self.state.settings.metric = metric;
+            }
+            Command::SetColourScheme(colour) => {
+                self.state.map.colour = colour;
+                self.state.settings.colour = colour;
+            }
+            Command::SetSearch(text) => {
+                self.state.search.text = text;
+                self.refresh_matches();
+            }
+            Command::SetMinSize(min_size) => {
+                self.state.filter.min_size = min_size;
+                self.refresh_matches();
+            }
+            Command::RequestDetails(id) => self.request_details(id),
+            Command::SaveSettings => self.save_settings(),
         }
     }
 
@@ -506,6 +780,14 @@ impl App {
                     if restart {
                         self.start_scan();
                     }
+                }
+                Ok(Internal::Details {
+                    generation,
+                    node,
+                    result,
+                }) => self.apply_details(generation, node, *result),
+                Ok(Internal::FsStats { generation, result }) => {
+                    self.apply_fs_stats(generation, result);
                 }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -592,6 +874,12 @@ impl App {
                 if let Some(snapshot) = self.state.snapshot.clone() {
                     self.state.tree.rebuild(&snapshot, root);
                 }
+                self.state.details = DetailsState::default();
+                self.details_generation = self.details_generation.wrapping_add(1);
+                self.state.fs = FsState::default();
+                self.fs_generation = self.fs_generation.wrapping_add(1);
+                self.refresh_matches();
+                self.refresh_fs_stats();
                 self.push_notice(text::Msg::ScanComplete, None);
                 if dropped > 0 {
                     self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
@@ -647,6 +935,7 @@ impl App {
                 }
             }
         }
+        self.refresh_fs_stats();
     }
 
     fn extend_tree(&mut self, snapshot: &Snapshot, path: NodePath, id: NodeId) {
@@ -775,6 +1064,187 @@ impl App {
             .set_sort(&snapshot, view_root, column, order);
     }
 
+    /// Recomputes the match set for the current text and filter.
+    ///
+    /// Runs the query over the whole snapshot and stores the result; it never
+    /// mutates the snapshot (FIND-003).
+    fn refresh_matches(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.state.search.matches = None;
+            return;
+        };
+        let query = Query {
+            name_substring: (!self.state.search.text.is_empty())
+                .then(|| self.state.search.text.clone()),
+            min_size: self.state.filter.min_size,
+            case_sensitive: false,
+        };
+        self.state.search.matches = if query.name_substring.is_none() && query.min_size.is_none() {
+            None
+        } else {
+            Some(find::matches(&snapshot, &query))
+        };
+    }
+
+    /// Starts a background read of the details of `id` (INFO-002).
+    fn request_details(&mut self, id: NodeId) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(path) = snapshot.path(id) else {
+            return;
+        };
+        self.details_generation = self.details_generation.wrapping_add(1);
+        let generation = self.details_generation;
+        self.state.details = DetailsState {
+            node: Some(id),
+            loading: true,
+            ..DetailsState::default()
+        };
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-details".into())
+            .spawn(move || {
+                let result = platform.metadata.details(&path);
+                let _ = tx.send(Internal::Details {
+                    generation,
+                    node: id,
+                    result: Box::new(result),
+                });
+                waker();
+            });
+        if let Err(error) = spawned {
+            self.state.details.loading = false;
+            self.state.details.error = Some(error.to_string());
+        }
+    }
+
+    fn apply_details(&mut self, generation: u64, node: NodeId, result: io::Result<Details>) {
+        if generation != self.details_generation || self.state.details.node != Some(node) {
+            return;
+        }
+        self.state.details.loading = false;
+        match result {
+            Ok(details) => {
+                self.state.details.stale = self
+                    .state
+                    .snapshot
+                    .as_deref()
+                    .is_none_or(|snapshot| is_stale(snapshot, node, &details));
+                self.state.details.details = Some(details);
+                self.state.details.error = None;
+            }
+            Err(error) => {
+                self.state.details.details = None;
+                self.state.details.stale = error.kind() == io::ErrorKind::NotFound;
+                self.state.details.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Reads filesystem statistics for the filesystem of the primary
+    /// selection (FS-001).
+    ///
+    /// Statistics are cached per filesystem: selecting another object on the
+    /// same filesystem only updates [`FsState::node`].
+    fn refresh_fs_stats(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.fs_generation = self.fs_generation.wrapping_add(1);
+            self.state.fs = FsState::default();
+            return;
+        };
+        let Some(id) = self.state.selection.primary() else {
+            self.fs_generation = self.fs_generation.wrapping_add(1);
+            self.state.fs = FsState::default();
+            return;
+        };
+        let Some(info) = snapshot.filesystem(id).cloned() else {
+            self.fs_generation = self.fs_generation.wrapping_add(1);
+            self.state.fs = FsState {
+                node: Some(id),
+                ..FsState::default()
+            };
+            return;
+        };
+        if self
+            .state
+            .fs
+            .info
+            .as_ref()
+            .is_some_and(|current| current.token == info.token)
+        {
+            self.state.fs.node = Some(id);
+            return;
+        }
+        let Some(path) = snapshot.path(id) else {
+            return;
+        };
+        self.fs_generation = self.fs_generation.wrapping_add(1);
+        let generation = self.fs_generation;
+        self.state.fs = FsState {
+            node: Some(id),
+            info: Some(info),
+            loading: true,
+            ..FsState::default()
+        };
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-fs-stats".into())
+            .spawn(move || {
+                let result = platform.fs_stats.space(&path);
+                let _ = tx.send(Internal::FsStats { generation, result });
+                waker();
+            });
+        if let Err(error) = spawned {
+            self.state.fs.loading = false;
+            self.state.fs.error = Some(error.to_string());
+        }
+    }
+
+    fn apply_fs_stats(&mut self, generation: u64, result: io::Result<FsSpace>) {
+        if generation != self.fs_generation {
+            return;
+        }
+        self.state.fs.loading = false;
+        match result {
+            Ok(space) => {
+                self.state.fs.space = Some(space);
+                self.state.fs.error = None;
+            }
+            Err(error) => {
+                self.state.fs.space = None;
+                self.state.fs.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Writes the current settings to the platform configuration directory
+    /// (CFG-001). Unknown keys of a newer version are not written back.
+    fn save_settings(&mut self) {
+        let Some(path) = self.settings_path.clone() else {
+            self.push_notice(
+                text::Msg::SettingsSaveFailed,
+                Some("no configuration directory".to_owned()),
+            );
+            return;
+        };
+        let mut settings = self.state.settings.clone();
+        settings.unknown.clear();
+        match settings.save(&path) {
+            Ok(()) => {
+                self.state.settings.unknown.clear();
+                self.push_notice(text::Msg::SettingsSaved, None);
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::SettingsSaveFailed, Some(error.to_string()));
+            }
+        }
+    }
+
     fn move_selection(&mut self, direction: Direction) {
         let Some(snapshot) = self.state.snapshot.clone() else {
             return;
@@ -850,6 +1320,50 @@ impl App {
             self.state.messages.remove(0);
         }
         self.state.messages.push(Notice { msg, detail });
+    }
+}
+
+/// Whether fresh `details` disagree with the snapshot record of `id`
+/// (INFO-002, REL-003).
+///
+/// Directory totals include their subtree and hard-link secondaries carry no
+/// bytes of their own, so their size is not comparable; kind, mtime and file
+/// identity are. Unknown values on either side are not evidence of a change.
+fn is_stale(snapshot: &Snapshot, id: NodeId, details: &Details) -> bool {
+    let Some(node) = snapshot.node(id) else {
+        return true;
+    };
+    if node.kind() != NodeKind::from(details.kind) {
+        return true;
+    }
+    if node.kind() != NodeKind::Dir
+        && node.error().is_none()
+        && snapshot.hardlink_canonical(id).is_none()
+        && details.apparent != node.apparent_total()
+    {
+        return true;
+    }
+    if let (Some(recorded), Some(fresh)) = (node.mtime(), details.mtime)
+        && seconds_since_epoch(recorded) != seconds_since_epoch(fresh)
+    {
+        return true;
+    }
+    if let (Some(recorded), Some(fresh)) = (snapshot.file_id(id), details.file_id)
+        && recorded != fresh
+    {
+        return true;
+    }
+    false
+}
+
+/// Whole seconds since the Unix epoch, as stored in a snapshot record.
+///
+/// The compact node record keeps mtime at second precision (ADR-0005), so a
+/// fresh timestamp with nanoseconds must not look like a change.
+fn seconds_since_epoch(time: std::time::SystemTime) -> Option<i64> {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_secs()).ok(),
+        Err(error) => i64::try_from(error.duration().as_secs()).ok().map(|s| -s),
     }
 }
 

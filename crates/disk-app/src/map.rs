@@ -11,9 +11,11 @@ use std::collections::HashMap;
 use disk_core::age::{self, AgeEstimate, AgeHist, BUCKET_COUNT};
 use disk_core::snapshot::{NodeFlags, NodeId, NodeKind, Snapshot};
 use disk_treemap::{Cell, CellKind, Lod, WeightTree};
+use serde::{Deserialize, Serialize};
 
 /// Area metric of the treemap (MAP-001).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Metric {
     /// Allocated bytes; the default.
     #[default]
@@ -37,7 +39,8 @@ impl Metric {
 }
 
 /// Colour scheme of the treemap (MAP-002).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ColourScheme {
     /// Colour by the type category of the name (MAP-008).
     #[default]
@@ -129,7 +132,8 @@ pub struct CellStyle {
 }
 
 /// File type category derived from the extension (MAP-008).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Category {
     /// Compressed archives and packages.
     Archives,

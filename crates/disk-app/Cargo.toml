@@ -11,12 +11,23 @@ publish.workspace = true
 disk-core.workspace = true
 disk-scan.workspace = true
 disk-treemap.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 disk-scan = { workspace = true, features = ["fake-fs"] }
 criterion.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
+
+# Real-file stale-detection tests; the crates are empty on other targets.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+disk-platform-linux.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+disk-platform-macos.workspace = true
 
 [[bench]]
 name = "tree_model"

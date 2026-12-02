@@ -5,14 +5,20 @@
 //! - [`LinuxMountTable`]: `MountTable` from `/proc/self/mountinfo`;
 //!   [`parse_mountinfo`] is the pure parser behind it.
 //! - [`LinuxFsStats`]: `FsStats` from `statvfs`.
+//! - [`LinuxMetadata`]: `MetadataReader` from `statx`.
+//! - [`LinuxConfigDirs`]: `ConfigDirs` per the XDG specification.
 //!
 //! Empty on other targets, so `cargo check --workspace` works everywhere.
 #![cfg(target_os = "linux")]
 
+mod config;
+mod details;
 mod dir_reader;
 mod mountinfo;
 mod stats;
 
+pub use config::LinuxConfigDirs;
+pub use details::LinuxMetadata;
 pub use dir_reader::{LinuxDir, LinuxDirReader};
 pub use mountinfo::{
     LinuxMountTable, MOUNTINFO_PATH, MountEntry, MountInfoError, classify_fs_type, parse_mountinfo,

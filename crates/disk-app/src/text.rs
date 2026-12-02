@@ -15,6 +15,14 @@ pub enum Msg {
     SelectionDropped,
     /// Expanding every directory below one node would add many rows (TREE-002).
     ExpandAllConfirm,
+    /// The settings were written.
+    SettingsSaved,
+    /// The settings could not be written.
+    SettingsSaveFailed,
+    /// The settings file could not be read or parsed.
+    SettingsLoadFailed,
+    /// The settings file contains keys of a newer version.
+    SettingsUnknownKeys,
 }
 
 /// Returns the English text of `msg`.
@@ -27,5 +35,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ScanComplete => "Scan complete.",
         Msg::SelectionDropped => "Some selected items no longer exist.",
         Msg::ExpandAllConfirm => "Expanding this folder adds many rows; confirm to continue.",
+        Msg::SettingsSaved => "Settings saved.",
+        Msg::SettingsSaveFailed => "Could not save the settings.",
+        Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
+        Msg::SettingsUnknownKeys => "The settings file has keys this version does not know.",
     }
 }

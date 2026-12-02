@@ -2,7 +2,8 @@
 //!
 //! Status: **proposed skeleton** (plan M0). Shapes follow architecture §3 and
 //! are refined by the first implementation of each port (M1 for [`DirReader`]
-//! and [`MountTable`], M4 for [`FsStats`], [`Opener`] and [`ConfigDirs`], M5
+//! and [`MountTable`], M4 for [`FsStats`], [`MetadataReader`], [`Opener`] and
+//! [`ConfigDirs`], M5
 //! for [`TrashBackend`] and [`Remover`]). Once a port has a real
 //! implementation, changing it requires approval (AGENTS.md).
 //!
@@ -303,6 +304,48 @@ pub trait FsStats {
     /// # Errors
     /// Returns an I/O error if the statistics cannot be read.
     fn space(&self, path: &Path) -> io::Result<FsSpace>;
+}
+
+/// Metadata read on demand for the Details panel (INFO-001, INFO-002).
+///
+/// The snapshot stores only what scanning needs; permissions, owner, group,
+/// ctime and the symlink target are read again when the panel opens. Every
+/// field that the platform cannot report is `None`, never a placeholder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Details {
+    /// Kind of the entry, never following a symbolic link.
+    pub kind: EntryKind,
+    /// Logical size in bytes.
+    pub apparent: u64,
+    /// Allocated size in bytes; `None` if unknown.
+    pub allocated: Option<u64>,
+    /// Modification time.
+    pub mtime: Option<SystemTime>,
+    /// Birth time where the platform provides it.
+    pub birth: Option<SystemTime>,
+    /// Status-change time.
+    pub ctime: Option<SystemTime>,
+    /// Permission and type bits (`st_mode`).
+    pub mode: Option<u32>,
+    /// Owner user id.
+    pub uid: Option<u32>,
+    /// Owner group id.
+    pub gid: Option<u32>,
+    /// Number of hard links.
+    pub link_count: Option<u64>,
+    /// Platform file identity.
+    pub file_id: Option<FileId>,
+    /// Target of a symbolic link; `None` for other kinds.
+    pub symlink_target: Option<PathBuf>,
+}
+
+/// Reads metadata that the snapshot does not keep.
+pub trait MetadataReader {
+    /// Reads the details of `path`, never following a symbolic link.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the entry is missing or cannot be inspected.
+    fn details(&self, path: &Path) -> io::Result<Details>;
 }
 
 // ---------------------------------------------------------------------------
