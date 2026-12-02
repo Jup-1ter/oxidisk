@@ -138,6 +138,8 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 - [ ] macOS: Full Disk Access guidance, package indicator, application menu and Cmd shortcuts, reveal in Finder
 - [ ] Settings storage, light/dark theme, HiDPI
 
+**Progress:** T4.1 done 2026-12-02: `disk-app` skeleton (`App`, `AppState`, `Command`, `Platform`, `ScanBackend`, `Waker`, `text::Msg`) with the non-blocking scan flow and app-level tests. `disk-treemap` is added to the crate with T4.4, when it is first used.
+
 **Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; MAC-002 (UI), MAC-004 (indicator), MAC-007; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
 **Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1.
 

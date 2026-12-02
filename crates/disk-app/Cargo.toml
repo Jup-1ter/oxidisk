@@ -1,0 +1,19 @@
+[package]
+name = "disk-app"
+description = "Headless application state and commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+disk-core.workspace = true
+disk-scan.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+disk-scan = { workspace = true, features = ["fake-fs"] }
+
+[lints]
+workspace = true

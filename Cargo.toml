@@ -29,6 +29,8 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
 # Normalization-insensitive name matching (FIND-001, disk-core only).
 unicode-normalization = "0.1"
+# Library logging (CFG-002; subscribers live in binaries).
+tracing = "0.1"
 # Command-line front end (disk-cli only).
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 ctrlc = { version = "3", features = ["termination"] }
