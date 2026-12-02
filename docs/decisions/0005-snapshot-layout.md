@@ -1,6 +1,6 @@
 # 0005 — Snapshot layout and metric semantics
 
-- Status: accepted
+- Status: accepted (item 10 added 2026-12-02)
 - Date: 2026-11-29
 - Requirements: METR-003, METR-004, METR-010…012, MAC-003, SCAN-031, SCAN-032, MEM-001, PERF-003
 - Supersedes / superseded by: -
@@ -45,6 +45,7 @@ M1 produces `disk_scan::ScanResult`: nodes in preorder with `parent`/`subtree_le
 7. **Header data.** `root_path: PathBuf` (canonicalized once at scan start), `reference_time` (scan start, ADR-0007), `fs: Vec<FsInfo { token: FsToken, mount_point, fs_type }>`, `summary` (counts, elapsed including finalize, completeness), `capabilities`.
 8. **API.** `Snapshot: Send + Sync`, shared as `Arc<Snapshot>`. Navigation: `root()`, `parent(id)`, `children(id)` (iterator via `id+1` and `+subtree_len`), `subtree(id) -> Range<u32>`, `is_ancestor(a, b)` O(1), `path(id)`, `name(id) -> &OsStr`, `node_path(id) -> NodePath`, `resolve(&NodePath) -> Option<NodeId>` (walks children by name, O(depth × fan-out)). `NodePath` = `Vec<OsString>` of names below the root (empty = root).
 9. **Replacement.** `Snapshot::with_subtrees_replaced(&self, replacements: Vec<(NodePath, Option<Snapshot>)>) -> Snapshot` rebuilds the whole node vector in one O(N) pass (`None` = subtree removed), re-runs hard-link canonical choice for affected groups, re-aggregates ancestors, re-sorts the affected sibling lists. Implemented in M5, but the builder is designed for it now.
+10. **File identity (METR-010; amendment 2026-12-02).** `FileId` is `(volume, index)`: `index` is `st_ino`, and `volume` is the platform volume identity — what METR-010 calls the device. Linux uses `st_dev`. macOS uses the `statfs` fsid (`f_fsid`) of the directory that contains the entry, because on macOS 26 every member of an APFS volume group reports the same `st_dev` (`0x100000f`), so `st_dev` cannot separate the system and data volumes. The volume is taken from the containing directory (one `fstatfs` per opened directory, cached), not from the entry's `st_dev`. Hard-link dedup and the CLEAN-041 re-verification compare the whole `FileId` and therefore follow this definition without further changes. Mount-boundary logic is unaffected: it uses `MountToken` and `st_dev` to answer a different question (has the walk crossed a mount?).
 
 ## Consequences
 

@@ -151,6 +151,7 @@ Warm ratio scan/`du` (rounds 2 and 3): 0.57 to 0.66 with 4 threads, 0.68 to 0.72
 - [ ] `TrashBackend` (Linux freedesktop, macOS system API) with per-path probe; option hidden or disabled as specified
 - [ ] `Remover` (shared POSIX code in `disk-platform-unix`): directory-relative removal, no symlink following, mount-safe
 - [ ] macOS: managed regions (MAC-005), synced-location and inside-package warnings
+- [ ] `FileId` volume identity from the platform (`statfs` fsid on macOS) — prerequisite for the `Remover` identity re-check (T5.2a, gate G3)
 - [ ] Identity revalidation, confirmations, progress, per-item report
 - [ ] Partial rescan and snapshot replacement; free-space delta display
 

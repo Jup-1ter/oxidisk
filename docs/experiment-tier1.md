@@ -222,7 +222,7 @@ experiment report. Please state an opinion on each item (blocking or
 not, and why) instead of only citing it.
 
 1. **Hard-link identity across the macOS volume group — open, assessed
-   as not blocking.** `FileId` is `(st_dev, ino)` (ADR-0005 §4) and
+   as not blocking.** `FileId` is `(st_dev, ino)` (ADR-0005 item 10) and
    `disk-scan` marks a repeated identity as a hard-link secondary with
    zero size (METR-010, METR-011), but only for entries whose reported
    `nlink > 1` (`walk.rs`, `note_links`). On macOS 26 the whole volume
@@ -239,8 +239,7 @@ not, and why) instead of only citing it.
    calls `st_dev` the volume, which is no longer per-volume here. The
    proper fix — `FileId.volume` from the directory's `statfs` fsid, one
    `fstatfs` per directory — is a port-level change that needs ADR-0005
-   §4 approval and belongs to an M1/M4 follow-up. The reviewer should
-   confirm or reject this assessment.
+   approval and belongs to a follow-up before T5.3 (M5).
 2. **Mount boundaries outside the volume group — resolved on this
    system.** The second probe shows `/nix` keeps its own `st_dev`
    (`0x1000013`), equal to its `statfs` fsid and to the mount token the
@@ -250,13 +249,32 @@ not, and why) instead of only citing it.
    for `/`. No code change is needed; the fsid source in item 1 would
    not change this.
 
+## Reviewer verdict (2026-12-02)
+
+The reviewer accepted the work as meeting the requirements and allowed
+the branch to be merged into `main`; non-blocking items are deferred.
+
+1. **Hard-link identity: not blocking for M2, must be fixed before M5.**
+   The worst case today is an accounting error — a false secondary has
+   its size zeroed — and it needs `nlink > 1` plus equal inodes on two
+   volumes, which the observed inode ranges make unlikely. But in M5
+   `FileId` becomes the identity re-check before deletion (CLEAN-041),
+   and an identity that is "wrong by construction" must not reach code
+   that deletes data. Action accepted: the ADR-0005 item 10 amendment
+   (volume taken from the `statfs` fsid) is a prerequisite card before
+   T5.3, reviewed at gate G3 (playbook T5.2a, plan M5).
+2. **Mount boundaries: resolved**, as recorded above. The reviewer
+   notes one remaining gap: the crossing-device layout `VolumeGroup`
+   was written for has never run on real hardware. Acceptable as long
+   as `plan.md` keeps saying so, and it does.
+
 ## Full-verification checklist
 
-- [ ] `git log main..exp/tier1` matches the card order, one commit per card
+- [x] `git log main..exp/tier1` matches the card order, one commit per card
       (plus docs/gate commits).
-- [ ] Each commit's `scripts/check.sh --quick` is green (logs in the report).
-- [ ] Milestone exit: full `scripts/check.sh` on Linux.
-- [ ] macOS run (G2 checklist above) and `macOS check:` lines in `plan.md`.
-- [ ] `docs/plan.md` status matches the actual state.
-- [ ] The reviewer states a position on both items in "Risks flagged for
-      the reviewer".
+- [x] Each commit's `scripts/check.sh --quick` is green (logs in the report).
+- [x] Milestone exit: full `scripts/check.sh` on Linux.
+- [x] macOS run (G2 checklist above) and `macOS check:` lines in `plan.md`.
+- [x] `docs/plan.md` status matches the actual state.
+- [x] The reviewer states a position on both items in "Risks flagged for
+      the reviewer" (verdict above).
