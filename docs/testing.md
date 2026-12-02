@@ -97,14 +97,14 @@ No CI service is set up yet. `scripts/check.sh` runs the required checks locally
 
 ## 9. macOS verification (manual, until CI)
 
-Agents work on Linux and cannot run macOS code. The developer runs on an Apple Silicon Mac, from a clean checkout of the commit under test:
+Agents work on Linux and cannot run macOS code. The developer or a Mac agent runs on an Apple Silicon Mac, from a clean checkout of the commit under test; the checks to run are queued in [`pending-checks.md`](pending-checks.md), results go to [`macos-run-log.md`](macos-run-log.md), and the Linux executor folds them into `plan.md`. The standard commands are:
 
 ```sh
 nix develop -c scripts/check.sh
 nix develop -c cargo test --workspace -- --ignored   # mount tests on disk images, when present
 ```
 
-plus the milestone's manual items (for example: scan `/` and compare with `du`, TCC hint on `~/Library/Mail`, Trash via the GUI). Triggers: every milestone exit, every change to `disk-platform-unix` or `disk-platform-macos`, and every ADR that depends on macOS behavior. The result is recorded in `plan.md` (`macOS check:` line). Agents prepare the exact command list for each run. The two fixture-gated tests (`DISK_ANALYZER_TCC_DIR`, `DISK_ANALYZER_DATALESS_FILE`) skip themselves when their variable is unset (the notice appears with `--nocapture`), so the `--ignored` run passes on a Mac that has no fixture prepared.
+plus the milestone's manual items (for example: scan `/` and compare with `du`, TCC hint on `~/Library/Mail`, Trash via the GUI). Triggers: every milestone exit, every change to `disk-platform-unix` or `disk-platform-macos`, and every ADR that depends on macOS behavior. The result is recorded in `plan.md` (`macOS check:` line). The exact command list for each run is not written in a chat message but queued, with ids and failure scenarios, in `pending-checks.md`; the Mac agent that runs it appends to `macos-run-log.md`. The two fixture-gated tests (`DISK_ANALYZER_TCC_DIR`, `DISK_ANALYZER_DATALESS_FILE`) skip themselves when their variable is unset (the notice appears with `--nocapture`), so the `--ignored` run passes on a Mac that has no fixture prepared.
 
 ### 9.1 `disk-platform-macos` (M1) — first run 2026-12-01, not passed yet
 

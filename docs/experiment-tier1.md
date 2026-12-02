@@ -49,6 +49,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | T2.11 | No new property test was written: every item of testing.md §4 already has a proptest from an earlier card (table below). The card closes with the full Linux check and the M2 status line; the macOS part is gate G4. | Duplicating a property would add runtime without new coverage; the card asks for the setUp gaps, and there were none. The coverage map makes the claim checkable. |
 | 2026-12-01 | G4 | The firmlink platform test asserts the invariants the scanner relies on (one token for `/`, the firmlink targets and `/System/Volumes/Data`; no mount-point flag; `FileId` = raw `(st_dev, ino)`) instead of asserting that `/` and `/Users` have different `st_dev`. | The first Mac run showed macOS 26 reports one `st_dev` for the whole volume group (probe in ADR-0003) while the merge still fires on the `statfs` fsid. The device inequality was an assumption, not the requirement; both layouts now satisfy the test. |
 | 2026-12-01 | G4 | The two fixture-gated manual tests skip with a notice when `DISK_ANALYZER_TCC_DIR` / `DISK_ANALYZER_DATALESS_FILE` is unset instead of panicking. | testing.md §9 advertises `cargo test --workspace -- --ignored` as the mount-test run; failing it on a machine without the Mac fixtures makes that command useless. With the variable set the tests behave as before. |
+| 2026-12-02 | G4 | Mac-only checks are no longer prepared ad hoc in a chat message: they are queued in `docs/pending-checks.md` (stable `C<n>` ids, exact commands, expected result, failure scenario) and a Mac agent appends results to `docs/macos-run-log.md`, committing that file alone. The Linux executor owns the queue and folds results into `plan.md` and the ADRs. | The developer asked for this practice; it makes the hand-off reproducible, keeps the failure scenarios next to the check, and leaves the experiment log with a durable record instead of a transcript. The queue and the log are the two files a Mac agent needs. |
 
 ## Gate G2 status
 
@@ -147,7 +148,14 @@ mount-point flag, `FileId` on the raw device) and accepts both device
 layouts; the fixture-gated tests skip with a notice when their variable
 is unset instead of panicking.
 
-Still open, and the reason M2's `macOS check:` is not a pass yet:
+Still open, and the reason M2's `macOS check:` is not a pass yet. The
+whole list is now a queue with stable ids, exact commands and failure
+scenarios in [`pending-checks.md`](pending-checks.md): C1 (full suite),
+C2 (`--ignored`), C3 (device/fsid facts), C4 (scan `/` versus `du`),
+C5 (hard-link identity), C6 (automount), C7 (disk image), C8 (hung
+mount, blocked until such a mount exists). A Mac agent runs the queue and
+appends to [`macos-run-log.md`](macos-run-log.md); this section then gets
+the `macOS check:` lines. Summary:
 
 1. Rerun `nix develop -c scripts/check.sh` and
    `nix develop -c cargo test --workspace -- --ignored` on the current

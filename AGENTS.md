@@ -14,6 +14,7 @@ Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), an
 | `docs/architecture.md` | Before touching crate boundaries, the data model, or ports |
 | `docs/plan.md` | To find the current milestone and task scope |
 | `docs/testing.md` | Before writing tests |
+| `docs/pending-checks.md` | Before a gate, or after a macOS-only change: the queue of checks that need the Mac |
 | `docs/decisions/` | Before changing anything an ADR decided |
 | `docs/playbook.md` | Executor rules and the ordered task cards for the remaining milestones |
 
@@ -38,7 +39,7 @@ nix flake check
 cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings   # on Linux
 ```
 
-`scripts/check.sh` runs all of these. Agents cannot run macOS code: for changes to `disk-platform-unix`/`disk-platform-macos` or macOS-dependent behavior, prepare the manual macOS check (`docs/testing.md` §9) and say it is pending; never report macOS behavior as verified.
+`scripts/check.sh` runs all of these. Agents cannot run macOS code: for changes to `disk-platform-unix`/`disk-platform-macos` or macOS-dependent behavior, add the check to the queue in `docs/pending-checks.md` (a Mac agent runs it and writes `docs/macos-run-log.md`), and say the behavior is pending; never report macOS behavior as verified.
 
 Benchmarks (`cargo bench -p <crate>`) must be run for changes that touch scanning, the snapshot, or layout.
 

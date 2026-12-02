@@ -53,7 +53,7 @@ Stop (finish the current commit only if checks are green, otherwise leave the wo
 | G3 | merging any M5 card | A stronger reviewer (developer or a stronger model) reviews the diff of `disk-cleanup`, `Remover`, `TrashBackend` (AGENTS.md "Safety-critical code") |
 | G4 | each milestone exit | Mac run of that milestone's checks (testing.md §9) |
 
-At a gate: commit what is done, write the gate request in the report (what to run, which files), and stop.
+At a gate: commit what is done, put every Mac-only check into `docs/pending-checks.md` (a Mac agent runs the queue and appends to `docs/macos-run-log.md`), write the gate request in the report (what to run, which files), and stop.
 
 ## 5. Known pitfalls in this repo
 
