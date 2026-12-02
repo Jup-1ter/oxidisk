@@ -108,7 +108,7 @@ plus the milestone's manual items (for example: scan `/` and compare with `du`, 
 
 ### 9.1 `disk-platform-macos` (M1) — first run 2026-12-01, not passed yet
 
-Written by an agent on Linux. Nothing about macOS behavior is verified until the developer records a `macOS check:` line in `plan.md`. Run on an Apple Silicon Mac from a clean checkout of the commit under test, in a Terminal **without** Full Disk Access unless a step says otherwise. Two runs are recorded: 2026-12-01 (`75c773a`) left one wrong assumption in the firmlink test (fixed in `b6d14ab`); 2026-12-02 (`ea362a7`, C1–C7 in `pending-checks.md`) passed every test and the manual items, and left only two tooling questions — `cargo deny` cannot find `git` in the dev shell (C1) and GNU `du` aborts on `/` (C9).
+Written by an agent on Linux. Nothing about macOS behavior is verified until the developer records a `macOS check:` line in `plan.md`. Run on an Apple Silicon Mac from a clean checkout of the commit under test, in a Terminal **without** Full Disk Access unless a step says otherwise. Two runs are recorded: 2026-12-01 (`75c773a`) left one wrong assumption in the firmlink test (fixed in `b6d14ab`); 2026-12-02 (`ea362a7`, C1–C7 in `pending-checks.md`) passed every test and the manual items, and left only two tooling questions — `cargo deny` could not find `git` in the dev shell (C1; `pkgs.git` added since) and GNU `du` aborts on `/` (C9).
 
 ```sh
 nix develop -c scripts/check.sh

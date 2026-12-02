@@ -59,7 +59,7 @@ Notes:    (free text, separated from the output)
 
 | ID | Check | Requirements | State |
 |---|---|---|---|
-| C1 | Full check suite on the Mac | all | FAIL 2026-12-02: `cargo deny` cannot find `git` |
+| C1 | Full check suite on the Mac | all | FAIL 2026-12-02 (dev-shell `git`); fix applied, re-run pending |
 | C2 | `--ignored` run skips the fixture tests | test harness | PASS 2026-12-02 |
 | C3 | Device and fsid facts of the volume group | MAC-001 | PASS 2026-12-02 |
 | C4 | Scan `/`: `/Users` entered, no double count, boundaries | MAC-001 | PASS 2026-12-02 (structure; the `du` half is C9) |
@@ -79,9 +79,9 @@ deny` and `nix flake check`, which the 2026-12-01 run never reached.
 database: it invokes `git`, `/usr/bin/git` is an `xcrun` shim, and the
 `xcrun` on the dev shell's `PATH` does not find the tool (`error: tool 'git'
 not found`). `nix flake check` follows `cargo deny` in the script and never
-ran. Fix: add `nixpkgs.git` to the devShell's `common` list in `flake.nix`
-(needs developer approval), then re-run this check. Do not retry the check
-before the fix; the failure will repeat.
+ran. Fix applied: `pkgs.git` was added to the devShell's `common` list
+(approved 2026-12-02), so `git` resolves to the Nix build inside `nix
+develop`. Re-run this check; it is the only open C item besides C9.
 
 ```sh
 nix develop -c scripts/check.sh

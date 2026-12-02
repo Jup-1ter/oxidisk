@@ -154,13 +154,12 @@ is unset instead of panicking.
 The Mac agent ran C1–C8 and wrote `macos-run-log.md` §2026-12-02
 (macOS 26.6.2, Mac15,12).
 
-- **C1 — FAIL on tooling.** `cargo fmt`, clippy and
-  `cargo test --workspace` pass; `cargo deny` cannot refresh its
-  advisory database because `git` is not on the dev shell's effective
+- **C1 — FAIL on tooling; fix applied, re-run pending.** `cargo fmt`,
+  clippy and `cargo test --workspace` pass; `cargo deny` cannot refresh
+  its advisory database because `git` is not on the dev shell's effective
   `PATH` (`/usr/bin/git` is an `xcrun` shim and the dev shell's `xcrun`
-  does not find the tool), so `nix flake check` never ran. Fix: add
-  `nixpkgs.git` to the devShell's `common` list (needs approval), then
-  rerun C1.
+  does not find the tool), so `nix flake check` never ran. `pkgs.git` is
+  now in the devShell (approved 2026-12-02); C1 is queued for a re-run.
 - **C2 — PASS.** The `--ignored` run skips the two fixture tests with
   the expected notice and passes otherwise.
 - **C3 — PASS.** `/usr` reports the group device `0x100000f`; `/nix`

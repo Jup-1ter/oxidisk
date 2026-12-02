@@ -125,6 +125,10 @@
             pkgs.nixfmt
             # GNU du as the test oracle on both platforms (testing.md §3).
             pkgs.coreutils
+            # cargo-deny shells out to git for its advisory database; on macOS
+            # /usr/bin/git is an xcrun shim and the dev shell's xcrun does not
+            # resolve it, so this must be the Nix git.
+            pkgs.git
           ];
         in
         {
