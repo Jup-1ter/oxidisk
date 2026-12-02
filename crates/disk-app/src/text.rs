@@ -13,6 +13,8 @@ pub enum Msg {
     ScanComplete,
     /// Some selected paths no longer exist after a snapshot replacement.
     SelectionDropped,
+    /// Expanding every directory below one node would add many rows (TREE-002).
+    ExpandAllConfirm,
 }
 
 /// Returns the English text of `msg`.
@@ -24,5 +26,6 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ScanCancelled => "Scan cancelled.",
         Msg::ScanComplete => "Scan complete.",
         Msg::SelectionDropped => "Some selected items no longer exist.",
+        Msg::ExpandAllConfirm => "Expanding this folder adds many rows; confirm to continue.",
     }
 }

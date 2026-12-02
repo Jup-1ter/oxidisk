@@ -5,6 +5,9 @@
 //! crate contains rendering and input only (spec GUI-002).
 
 pub mod text;
+pub mod tree;
+
+pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,6 +62,15 @@ pub enum Command {
     SetFocus(Pane),
     /// Moves the selection in the focused pane.
     MoveSelection(Direction),
+    /// Expands a directory in the tree view.
+    Expand(NodeId),
+    /// Collapses a directory in the tree view.
+    Collapse(NodeId),
+    /// Expands every directory below `id`; above
+    /// [`tree::EXPAND_ALL_LIMIT`] rows a second command confirms (TREE-002).
+    ExpandAll(NodeId),
+    /// Sorts the tree view by `column` in `order` (TREE-001).
+    SortBy(Column, Order),
 }
 
 /// How a selection command combines with the current selection.
@@ -268,6 +280,8 @@ pub struct AppState {
     pub selection: Selection,
     /// Navigation history of the view root.
     pub history: History,
+    /// Visible tree rows, expansion and sort order (TREE-001/002/003).
+    pub tree: TreeModel,
     /// Pane that receives keyboard movement.
     pub focus: Pane,
     /// Increments when the snapshot or the view root changes; never on a
@@ -285,6 +299,8 @@ pub struct App {
     tx: Sender<Internal>,
     rx: Receiver<Internal>,
     running: Option<Running>,
+    /// Directory whose expand-all was refused until the user confirms.
+    pending_expand_all: Option<NodeId>,
 }
 
 struct Running {
@@ -310,6 +326,7 @@ impl App {
             tx,
             rx,
             running: None,
+            pending_expand_all: None,
         }
     }
 
@@ -381,6 +398,16 @@ impl App {
             Command::Forward => self.go_forward(),
             Command::SetFocus(pane) => self.state.focus = pane,
             Command::MoveSelection(direction) => self.move_selection(direction),
+            Command::Expand(id) => {
+                if let Some(snapshot) = self.state.snapshot.clone() {
+                    self.state.tree.expand(&snapshot, id);
+                }
+            }
+            Command::Collapse(id) => {
+                self.state.tree.collapse(id);
+            }
+            Command::ExpandAll(id) => self.expand_all(id),
+            Command::SortBy(column, order) => self.sort_by(column, order),
         }
     }
 
@@ -474,11 +501,15 @@ impl App {
             ScanOutcome::Completed(snapshot) => {
                 let dropped = self.state.selection.retain_resolved(&snapshot);
                 let root = snapshot.root();
+                self.state.tree.reset();
                 self.state.snapshot = Some(Arc::new(snapshot));
                 self.state.view_root = Some(root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.state.history.reset(NodePath::new());
                 self.state.scan = ScanStatus::Idle;
+                if let Some(snapshot) = self.state.snapshot.clone() {
+                    self.state.tree.rebuild(&snapshot, root);
+                }
                 self.push_notice(text::Msg::ScanComplete, None);
                 if dropped > 0 {
                     self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
@@ -628,6 +659,38 @@ impl App {
         }
         self.state.view_root = Some(id);
         self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+        if let Some(snapshot) = self.state.snapshot.clone() {
+            self.state.tree.rebuild(&snapshot, id);
+        }
+    }
+
+    fn expand_all(&mut self, id: NodeId) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let view_root = self.state.view_root.unwrap_or_else(|| snapshot.root());
+        let limit = if self.pending_expand_all == Some(id) {
+            usize::MAX
+        } else {
+            tree::EXPAND_ALL_LIMIT
+        };
+        match self.state.tree.expand_all(&snapshot, view_root, id, limit) {
+            ExpandAll::Expanded => self.pending_expand_all = None,
+            ExpandAll::TooLarge { rows } => {
+                self.pending_expand_all = Some(id);
+                self.push_notice(text::Msg::ExpandAllConfirm, Some(rows.to_string()));
+            }
+        }
+    }
+
+    fn sort_by(&mut self, column: Column, order: Order) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let view_root = self.state.view_root.unwrap_or_else(|| snapshot.root());
+        self.state
+            .tree
+            .set_sort(&snapshot, view_root, column, order);
     }
 
     fn move_selection(&mut self, direction: Direction) {
@@ -635,13 +698,67 @@ impl App {
             return;
         };
         let view_root = self.state.view_root.unwrap_or_else(|| snapshot.root());
-        let current = self.state.selection.primary().unwrap_or(view_root);
         let next = match self.state.focus {
-            Pane::Tree => tree_neighbor(&snapshot, view_root, current, direction),
-            Pane::Map => map_neighbor(&snapshot, view_root, current, direction),
+            Pane::Tree => self.tree_target(&snapshot, view_root, direction),
+            Pane::Map => {
+                let current = self.state.selection.primary().unwrap_or(view_root);
+                map_neighbor(&snapshot, view_root, current, direction)
+            }
         };
         if let Some(next) = next {
             self.select_id(next, SelectMode::Replace);
+        }
+    }
+
+    /// Target of a movement in the tree view; may expand or collapse a row.
+    fn tree_target(
+        &mut self,
+        snapshot: &Snapshot,
+        view_root: NodeId,
+        direction: Direction,
+    ) -> Option<NodeId> {
+        let current = self.state.selection.primary().unwrap_or(view_root);
+        let Some(index) = self.state.tree.row_of(current) else {
+            // The selection is hidden by a collapsed ancestor: move to the
+            // nearest visible one.
+            let mut node = current;
+            while self.state.tree.row_of(node).is_none() {
+                node = snapshot.parent(node)?;
+            }
+            return Some(node);
+        };
+        let depth = self.state.tree.rows().get(index).map_or(0, |row| row.depth);
+        match direction {
+            Direction::Up => index
+                .checked_sub(1)
+                .and_then(|i| self.state.tree.rows().get(i))
+                .map(|row| row.id),
+            Direction::Down => self.state.tree.rows().get(index + 1).map(|row| row.id),
+            Direction::Left => {
+                if self.state.tree.is_expanded(current) {
+                    self.state.tree.collapse(current);
+                    Some(current)
+                } else if current == view_root {
+                    None
+                } else {
+                    snapshot.parent(current)
+                }
+            }
+            Direction::Right => {
+                if self.state.tree.is_expanded(current) {
+                    self.state
+                        .tree
+                        .rows()
+                        .get(index + 1)
+                        .filter(|row| row.depth > depth)
+                        .map(|row| row.id)
+                } else if snapshot.children(current).next().is_some() {
+                    self.state.tree.expand(snapshot, current);
+                    Some(current)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -674,76 +791,10 @@ fn map_neighbor(
     }
 }
 
-fn tree_neighbor(
-    snapshot: &Snapshot,
-    view_root: NodeId,
-    current: NodeId,
-    direction: Direction,
-) -> Option<NodeId> {
-    match direction {
-        Direction::Up => previous_in_preorder(snapshot, view_root, current),
-        Direction::Down => next_in_preorder(snapshot, view_root, current),
-        Direction::Left => {
-            if current == view_root {
-                None
-            } else {
-                snapshot.parent(current)
-            }
-        }
-        Direction::Right => snapshot.children(current).next(),
-    }
-}
-
 fn sibling(snapshot: &Snapshot, current: NodeId, offset: isize) -> Option<NodeId> {
     let parent = snapshot.parent(current)?;
     let siblings: Vec<NodeId> = snapshot.children(parent).collect();
     let index = siblings.iter().position(|&id| id == current)?;
     let target = index.checked_add_signed(offset)?;
     siblings.get(target).copied()
-}
-
-fn previous_in_preorder(snapshot: &Snapshot, view_root: NodeId, current: NodeId) -> Option<NodeId> {
-    if current == view_root {
-        return None;
-    }
-    let parent = snapshot.parent(current)?;
-    let siblings: Vec<NodeId> = snapshot.children(parent).collect();
-    let index = siblings.iter().position(|&id| id == current)?;
-    if let Some(&previous) = index.checked_sub(1).and_then(|i| siblings.get(i)) {
-        let mut node = previous;
-        while let Some(last) = snapshot.children(node).last() {
-            node = last;
-        }
-        Some(node)
-    } else {
-        Some(parent)
-    }
-}
-
-fn next_in_preorder(snapshot: &Snapshot, view_root: NodeId, current: NodeId) -> Option<NodeId> {
-    if let Some(first) = snapshot.children(current).next() {
-        return Some(first);
-    }
-    let mut node = current;
-    loop {
-        if node == view_root {
-            return None;
-        }
-        let parent = snapshot.parent(node)?;
-        let mut next = None;
-        let mut seen = false;
-        for sibling in snapshot.children(parent) {
-            if seen {
-                next = Some(sibling);
-                break;
-            }
-            if sibling == node {
-                seen = true;
-            }
-        }
-        if let Some(next) = next {
-            return Some(next);
-        }
-        node = parent;
-    }
 }

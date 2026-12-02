@@ -156,23 +156,65 @@ fn map_movement_uses_sibling_and_child_order() {
 }
 
 #[test]
-fn tree_movement_walks_the_preorder() {
+fn tree_movement_follows_visible_rows() {
     let mut app = app_with(nav_fs());
     scan(&mut app);
     let root = app.state().view_root.unwrap();
     let a = id(&app, &["a"]);
     let sub = id(&app, &["a", "sub"]);
+    let sub_file = id(&app, &["a", "sub", "f"]);
 
     app.handle(Command::SetFocus(Pane::Tree));
     app.handle(Command::SelectId(root, SelectMode::Replace));
     app.handle(Command::MoveSelection(Direction::Down));
     assert_eq!(app.state().selection.primary(), Some(a));
+
+    // Right on a collapsed directory expands it and stays on it (TREE-002).
     app.handle(Command::MoveSelection(Direction::Right));
+    assert!(app.state().tree.is_expanded(a));
+    assert_eq!(app.state().selection.primary(), Some(a));
+    app.handle(Command::MoveSelection(Direction::Right));
+    assert_eq!(app.state().selection.primary(), Some(sub));
+    app.handle(Command::MoveSelection(Direction::Right));
+    assert!(app.state().tree.is_expanded(sub));
+    app.handle(Command::MoveSelection(Direction::Right));
+    assert_eq!(app.state().selection.primary(), Some(sub_file));
+
+    // Left on an expanded directory collapses it and stays on it.
+    app.handle(Command::MoveSelection(Direction::Left));
+    assert_eq!(app.state().selection.primary(), Some(sub));
+    app.handle(Command::MoveSelection(Direction::Left));
+    assert!(!app.state().tree.is_expanded(sub));
     assert_eq!(app.state().selection.primary(), Some(sub));
     app.handle(Command::MoveSelection(Direction::Left));
     assert_eq!(app.state().selection.primary(), Some(a));
-    app.handle(Command::MoveSelection(Direction::Up));
+    app.handle(Command::MoveSelection(Direction::Left));
+    assert!(!app.state().tree.is_expanded(a));
+    app.handle(Command::MoveSelection(Direction::Left));
     assert_eq!(app.state().selection.primary(), Some(root));
+
+    // Up/Down skip rows hidden by a collapsed ancestor.
+    app.handle(Command::MoveSelection(Direction::Down));
+    app.handle(Command::MoveSelection(Direction::Down));
+    assert_eq!(app.state().selection.primary(), Some(id(&app, &["b"])));
+    app.handle(Command::MoveSelection(Direction::Up));
+    assert_eq!(app.state().selection.primary(), Some(a));
+}
+
+#[test]
+fn hidden_selection_moves_to_the_nearest_visible_ancestor() {
+    let mut app = app_with(nav_fs());
+    scan(&mut app);
+    let a = id(&app, &["a"]);
+    let sub_file = id(&app, &["a", "sub", "f"]);
+
+    app.handle(Command::SetFocus(Pane::Tree));
+    app.handle(Command::SelectId(sub_file, SelectMode::Replace));
+    app.handle(Command::Collapse(a));
+    assert!(!app.state().tree.is_expanded(a));
+
+    app.handle(Command::MoveSelection(Direction::Down));
+    assert_eq!(app.state().selection.primary(), Some(a));
 }
 
 #[test]

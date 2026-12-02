@@ -285,8 +285,10 @@ dependencies = [
 name = "disk-app"
 version = "0.0.0"
 dependencies = [
+ "criterion",
  "disk-core",
  "disk-scan",
+ "proptest",
  "tracing",
 ]
 
