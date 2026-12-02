@@ -18,6 +18,12 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# ADR-0008: the bundled egui fonts are OFL-1.1 / Ubuntu-font-1.0. The
+# exception is limited to the crate that carries them.
+[[licenses.exceptions]]
+name = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
 [licenses.private]
 # Workspace crates are unpublished; they carry the project license.
 ignore = true

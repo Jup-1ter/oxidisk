@@ -1,0 +1,111 @@
+//! Display formatting for the status bar and the details panel.
+//!
+//! Sizes use binary units, durations stay in seconds or milliseconds, and
+//! timestamps are rendered in UTC without a date library.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+
+/// A byte count in binary units, one decimal place above `B`.
+#[must_use]
+pub fn bytes(count: u64) -> String {
+    let mut unit = 0;
+    let mut divisor = 1_u64;
+    while count / divisor >= 1024 && unit + 1 < UNITS.len() {
+        divisor = divisor.saturating_mul(1024);
+        unit += 1;
+    }
+    if unit == 0 {
+        return format!("{count} B");
+    }
+    let whole = count / divisor;
+    let tenths = (count % divisor) * 10 / divisor;
+    format!("{whole}.{tenths} {}", UNITS[unit])
+}
+
+/// A duration as seconds with one decimal, or milliseconds below a second.
+#[must_use]
+pub fn duration(elapsed: Duration) -> String {
+    if elapsed < Duration::from_secs(1) {
+        format!("{} ms", elapsed.as_millis())
+    } else {
+        format!("{:.1} s", elapsed.as_secs_f64())
+    }
+}
+
+/// A timestamp as `YYYY-MM-DD HH:MM:SS UTC`.
+#[must_use]
+pub fn utc(time: SystemTime) -> String {
+    time.duration_since(UNIX_EPOCH).map_or_else(
+        |_| "before 1970".to_owned(),
+        |since| {
+            let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
+            let days = secs.div_euclid(86_400);
+            let rest = secs.rem_euclid(86_400);
+            let (year, month, day) = civil_from_days(days);
+            format!(
+                "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+                rest / 3600,
+                rest % 3600 / 60,
+                rest % 60
+            )
+        },
+    )
+}
+
+/// Converts days since the Unix epoch to a civil date.
+///
+/// The day-count to date conversion of Howard Hinnant's `chrono`-compatible
+/// algorithms; valid for the whole `i64` range.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    (year + i64::from(month <= 2), month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: INFO-001
+    #[test]
+    fn bytes_use_binary_units() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(1024), "1.0 KiB");
+        assert_eq!(bytes(1536), "1.5 KiB");
+        assert_eq!(bytes(1024 * 1024 * 1024), "1.0 GiB");
+    }
+
+    // covers: INFO-001
+    #[test]
+    fn durations_pick_a_unit() {
+        assert_eq!(duration(Duration::from_millis(250)), "250 ms");
+        assert_eq!(duration(Duration::from_millis(2500)), "2.5 s");
+    }
+
+    // covers: INFO-001
+    #[test]
+    fn timestamps_are_utc_dates() {
+        assert_eq!(utc(UNIX_EPOCH), "1970-01-01 00:00:00 UTC");
+        let start_of_2024 = UNIX_EPOCH + Duration::from_hours(473_352);
+        assert_eq!(
+            utc(start_of_2024 - Duration::from_secs(1)),
+            "2023-12-31 23:59:59 UTC"
+        );
+        assert_eq!(utc(start_of_2024), "2024-01-01 00:00:00 UTC");
+    }
+}
