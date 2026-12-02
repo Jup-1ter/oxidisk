@@ -259,6 +259,113 @@ Facts:
 Notes:
   - Blocked as documented in pending-checks.md: needs a Mac with an unresponsive network mount.
 
+## 2026-12-02 — `ce60065` — macOS 26.6.2 (25G83), Mac15,12 (arm64)
+
+Pending checks re-run from the queue: C1 (after the `pkgs.git` fix) and C9.
+C2–C7 were not re-run in this pass; C8 stays blocked (no unresponsive network
+mount on this Mac).
+
+### C1 — PASS
+Commands:
+  nix develop -c scripts/check.sh   (exit 0)
+Output:
+```text
+derivation evaluated to /nix/store/zf59r7i068pcx7jh0vv9wlgqv25hrly2-nix-shell.drv
+checking derivation devShells.aarch64-darwin.spike...
+evaluation warning: stdenv.isLinux is deprecated, use stdenv.hostPlatform.isLinux instead
+derivation evaluated to /nix/store/b2vgj0q3r3l7s8mpm6m67lnwklxh1265-nix-shell.drv
+checking flake output 'formatter'...
+checking derivation formatter.aarch64-darwin...
+derivation evaluated to /nix/store/w1za27zvymf3wwhaz8nwcpvxlm8qga4g-nixfmt-1.5.0.drv
+running 2 flake checks...
+building '/nix/store/cwdamgh928jbhf1kv8q20hg93sfqfxxg-cargo-fmt-check.drv'...
+building '/nix/store/a1fwskp0r1a5h4if45mjflf0ygia9kmq-nixfmt-check.drv'...
+all checks passed!
+warning: The check omitted these incompatible systems: x86_64-linux
+Use '--all-systems' to check all.
+
+All checks passed on Darwin arm64.
+```
+Facts:
+  - `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+    `cargo test --workspace --locked`: passed (21 `test result: ok` lines, 0 `FAILED`).
+  - `cargo deny --locked check`: `advisories ok, bans ok, licenses ok, sources ok`.
+  - `nix flake check`: `all checks passed!` (2 flake checks).
+Notes:
+  - The ea362a7 failure (`git` missing, `xcrun` shim) does not recur: `cargo deny`
+    refreshed the advisory database in this run.
+  - The check text expects the last line to be `All checks passed`. The script
+    prints `All checks passed on Darwin arm64.`; the substance matches, the
+    expectation text is slightly off.
+  - `cargo deny` printed three `license-not-encountered` warnings (unmatched
+    allowances for BSD-2-Clause, BSD-3-Clause, ISC in `deny.toml` lines 13–15).
+    Not a failure; not changed.
+
+### C9 — PASS (data volume); root total not comparable
+Commands:
+  nix develop -c sh -c 'du -sx -B1 /; echo "gnu -x exit=$?"'
+  nix develop -c sh -c 'du -s -B1 /; echo "gnu exit=$?"'
+  nix develop -c sh -c 'BLOCKSIZE=512 /usr/bin/du -sx /; echo "bsd -x exit=$?"'
+  nix develop -c sh -c '/usr/bin/du -sx -k /System/Volumes/Data; echo "bsd data exit=$?"'
+  nix develop -c sh -c 'ls -ld /System/Volumes/Data/Library; du -sx -B1 /System/Volumes/Data/Library; echo "exit=$?"'
+  nix develop -c sh -c 'du -sx -B1 /Users; echo "users exit=$?"'
+  # extra, outside the check (to confirm units and compare with the scanner):
+  /usr/bin/du -sx -k /
+  df -k / /System/Volumes/Data
+  stat -f 'path=%N dev=%d ino=%i' / /System/Volumes/Data /Users /System/Volumes/Data/Users /nix /usr
+  nix develop -c cargo build --release -p disk-cli
+  ./target/release/disk-cli scan /        (human report, via nix develop -c)
+  ./target/release/disk-cli scan /System/Volumes/Data
+Output:
+```text
+du: fts_read failed: /System/Volumes/Data/Library: No such file or directory
+gnu -x exit=1                      (no total printed)
+du: fts_read failed: /System/Volumes/Data/Library: No such file or directory
+gnu exit=1                         (no total printed)
+972128572	/                      (BLOCKSIZE=512; bsd -x exit=1)
+236996353	/System/Volumes/Data   (-k; bsd data exit=1)
+drwxr-xr-x 68 root wheel 2176 Sep  3 21:01 /System/Volumes/Data/Library
+13317009408	/System/Volumes/Data/Library   (exit=1)
+185837166592	/Users                  (users exit=0)
+486081994	/   (/usr/bin/du -sx -k /: unit check, same value as 972128572 × 512 B)
+Filesystem     1024-blocks      Used Available Capacity
+/dev/disk3s1s1   482797652  16227076 194190556  8%   /
+/dev/disk3s5     482797652 245313420 194190556 56%   /System/Volumes/Data
+/      dev=16777231 ino=2
+/System/Volumes/Data  dev=16777231
+/Users dev=16777231    /System/Volumes/Data/Users dev=16777231
+/nix   dev=16777235
+/usr   dev=16777231
+scan /                 : allocated size 237.5 GiB (255072071680 bytes), 8 mount boundaries, 1 pseudo filesystems, 0 automounts
+scan /System/Volumes/Data: allocated size 226.0 GiB (242690924544 bytes), 0 mount boundaries, 1 automounts
+```
+Facts:
+  - GNU `du` (coreutils from the dev shell) aborts on both the `/` and the
+    `/System/Volumes/Data` walk with `fts_read failed: /System/Volumes/Data/Library:
+    No such file or directory`, and prints no total. Both exit 1.
+  - `/System/Volumes/Data/Library` exists (`ls -ld`), and `du` on that path alone
+    completes (13 317 009 408 B). The fts error only occurs when the path is reached
+    from a parent walk. BSD `/usr/bin/du` walks the same tree without the fts error.
+  - Data volume: BSD `du -sx` = 242 684 265 472 B; scanner = 242 690 924 544 B
+    (difference 6.7 MB, about 0.003%). Agreement.
+  - Root: BSD `du -sx /` = 497 729 828 864 B (486 081 994 KiB); scanner = 255 072 071 680 B.
+    About 1.95× the scanner, and about 2× the data volume's `df` usage (245 313 420 KiB).
+    Not comparable. The root, `/System/Volumes/Data`, `/Users` and `/usr` all report
+    `st_dev` 16777231 (0x100000f), so `-x` cannot stop at the data volume and the data
+    volume is counted again through the root tree. This is a hypothesis from the device
+    equality, not a per-subtree measurement.
+  - `/Users` BSD total: 185 837 166 592 B (the scanner's `/Users` was not measured separately).
+Notes:
+  - The check expects the root and data-volume commands to print a total. Only the BSD
+    commands print one; the GNU commands print none.
+  - The scenario ("every `du` on the data volume aborts at the same path") was not
+    triggered: BSD `du` completes on the data volume. The `stat`/`mount` scenario
+    commands were not run.
+  - `du -sx /` is not a valid reference for the root total on this system (shared
+    `st_dev` across the volume group). The scanner's root total (237.5 GiB) is therefore
+    still unverified against an independent tool; the data-volume total is verified.
+  - All commands were read-only. The release build of `disk-cli` was produced under `target/`.
+
 ## Template (copy for each new run)
 
 ```text
