@@ -366,6 +366,190 @@ Notes:
     still unverified against an independent tool; the data-volume total is verified.
   - All commands were read-only. The release build of `disk-cli` was produced under `target/`.
 
+## 2026-12-02 — `67c86cd` — macOS 26.6.2 (25G83), Mac15,12 (arm64)
+
+Full queue re-run from `docs/pending-checks.md` at `67c86cd`. Code is unchanged
+since `ce60065` (the diff between them is documentation only). C8 stays blocked:
+no unresponsive network mount on this Mac. Every check was run in order and none
+failed, so no scenario was triggered.
+
+### C1 — PASS
+Commands:
+  nix develop -c scripts/check.sh   (exit 0)
+Output:
+  ==> cargo deny
+  warning[license-not-encountered]: license was not encountered   (x3, BSD-2-Clause, BSD-3-Clause, ISC)
+  advisories ok, bans ok, licenses ok, sources ok
+  running 1 flake checks...
+  all checks passed!
+  All checks passed on Darwin arm64.
+Facts:
+  cargo fmt, clippy (host), cargo test --workspace, cargo deny, nix flake check: all pass.
+Notes:
+  The three `license-not-encountered` lines are the same warnings as before, not failures.
+
+### C2 — PASS
+Commands:
+  nix develop -c cargo test --workspace -- --ignored --nocapture   (exit 0)
+Output:
+  skipping: set DISK_ANALYZER_DATALESS_FILE=<path> to run this manual test (testing.md §9)
+  skipping: set DISK_ANALYZER_TCC_DIR=<path> to run this manual test (testing.md §9)
+  test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out   (disk-platform-macos, tests/macos.rs)
+Facts:
+  Both fixture-gated tests skip with the expected message; no failures in any binary.
+Notes:
+  —
+
+### C3 — PASS
+Commands:
+  nix develop -c cargo test -p disk-platform-macos -- --ignored --nocapture probe_firmlink_facts   (exit 0)
+Output:
+  /: st_dev=0x100000f st_ino=2 st_flags=0x100000
+  /Users: st_dev=0x100000f st_ino=16875 st_flags=0x100000
+  /System/Volumes/Data: st_dev=0x100000f st_ino=1152921500311879682 st_flags=0x100000
+  /usr: st_dev=0x100000f st_ino=1152921500312571552 st_flags=0x88000
+  /nix: st_dev=0x1000013 st_ino=2 st_flags=0x0
+  "/" "apfs" token=MountToken(16777236) class=Regular
+  "/System/Volumes/Data" "apfs" token=MountToken(16777236) class=Regular
+  "/System/Volumes/Data/home" "autofs" token=MountToken(889192451) class=Automount
+  "/nix" "apfs" token=MountToken(16777235) class=Regular
+  (the probe prints 13 mount rows in total; the rows not shown are the other system volumes, all `apfs`/`Regular`)
+Facts:
+  - `st_dev` of `/usr`: 0x100000f (same as the group).
+  - `st_dev` of `/nix`: 0x1000013 (differs from the group's 0x100000f).
+  - mount token of `/nix`: 16777235 (same as 2026-12-01).
+  - `/usr` shares the group's device; `/nix` does not.
+Notes:
+  `/usr` and `/nix` are reported by `stat -f %d` as 16777231 and 16777235 respectively.
+  The table printed by the probe was trimmed to the rows that matter for the facts above.
+
+### C4 — PASS
+Commands:
+  nix develop -c ./target/release/disk-cli scan /                     (exit 0)
+  nix develop -c ./target/release/disk-cli scan / --tree --depth 1    (exit 0)
+  nix develop -c ./target/release/disk-cli scan /System/Volumes/Data  (exit 0)
+Output:
+  scan /:
+    allocated size: 236.4 GiB (253839360000 bytes) (lower bound)
+    skipped:        8 mount boundaries, 1 pseudo filesystems, 0 automounts, 0 excluded
+    errors:         11276 (permission_denied 266, io 1, broken_symlink 11009)
+    completeness:   incomplete (totals are lower bounds)
+  scan / --tree --depth 1:
+    /  236.4 GiB+  735.7 GiB  ...
+    Users/  172.2 GiB  625.5 GiB
+    Applications/  22.2 GiB  24.4 GiB
+    System/  18.8 GiB  24.6 GiB
+    Library/  12.3 GiB+  16.1 GiB
+    private/  5.6 GiB+  39.5 GiB
+    opt/  4.1 GiB  3.9 GiB
+    usr/  751.4 MiB  1.4 GiB
+    ... nix/  0 B  0 B  0 files  0 dirs
+  scan /System/Volumes/Data:
+    allocated size: 224.8 GiB (241455632384 bytes) (lower bound)
+    skipped:        0 mount boundaries, 0 pseudo filesystems, 1 automounts, 0 excluded
+Facts:
+  - `skipped:` on `scan /`: 8 mount boundaries, 1 pseudo filesystems, 0 automounts.
+  - `Users/` and `Applications/` present with non-zero size; `/nix` 0 B (not entered).
+  - `/System/Volumes/Data` does not appear as a depth-1 row.
+  - root allocated 236.4 GiB > data volume 224.8 GiB; top-level rows sum to about 236 GiB.
+  - data volume: `1 automounts`, no mount boundaries.
+Notes:
+  The totals differ slightly from 2026-12-02 at `ce60065` (root 237.4 GiB, data 225.9 GiB
+  there); the structure checks are the same. The root scan also reports 11 009 broken
+  symlinks, which the check does not cover.
+
+### C5 — PASS (no collision seen; not a proof)
+Commands:
+  stat -f 'path=%N dev=%d ino=%i nlink=%l' /usr/bin/true /bin/ls "$HOME"
+  comm -12 <(find /usr -type f -links +1 -exec stat -f '%i' {} + | sort -u) \
+           <(find "$HOME" -type f -links +1 -exec stat -f '%i' {} + | sort -u) | head -20
+  find /usr -type f -links +1 | wc -l ; find "$HOME" -type f -links +1 | wc -l
+Output:
+  path=/usr/bin/true dev=16777231 ino=1152921500312572976 nlink=1
+  path=/bin/ls dev=16777231 ino=1152921500312571391 nlink=1
+  path=/Users/miroslav dev=16777231 ino=264223 nlink=71
+  (intersection: empty)
+Facts:
+  - intersection: empty.
+  - multiply-linked candidates: /usr 4637; $HOME 21126.
+Notes:
+  An empty intersection does not prove that the inode spaces are separate (C5 says so).
+  Each `stat` line shows `dev=16777231`, so the shared group device is confirmed again.
+
+### C6 — PASS
+Commands:
+  mount | grep autofs                                                  (before)
+  nix develop -c ./target/release/disk-cli scan /System/Volumes/Data   (exit 0)
+  mount | grep autofs                                                  (after)
+Output:
+  before: map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+  after:  map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)
+  skipped:  0 mount boundaries, 0 pseudo filesystems, 1 automounts, 0 excluded
+  elapsed:  11.488 s
+Facts:
+  The two `mount` outputs are identical. The scan reports the automount and does not trigger it.
+Notes:
+  `ls /net` and `ls /home` were not run. The scan took 11.5 s over about 1.4 M files,
+  not a hang. "Finishes quickly" in the check is not a defined threshold.
+
+### C7 — PASS
+Commands:
+  mkdir -p /private/tmp/da-root/da-mnt
+  hdiutil create -size 20m -fs APFS -volname DA /private/tmp/disk-analyzer.dmg -quiet
+  hdiutil attach /private/tmp/disk-analyzer.dmg -mountpoint /private/tmp/da-root/da-mnt -nobrowse -quiet
+  printf 'marker' > /private/tmp/da-root/da-mnt/marker
+  disk-cli scan /private/tmp/da-root                                  (default)
+  disk-cli scan /private/tmp/da-root --tree --depth 3
+  disk-cli scan /private/tmp/da-root --mounts cross-all --tree --depth 3
+  disk-cli scan /private/tmp/da-root --mounts cross-all
+  hdiutil detach /private/tmp/da-root/da-mnt -quiet ; rm -f /private/tmp/disk-analyzer.dmg ; rmdir …
+Output:
+  default:       skipped:  1 mount boundaries, 0 pseudo filesystems, 0 automounts, 0 excluded
+                 /private/tmp/da-root  0 B  96 B  0 files  1 dirs
+                   da-mnt/  0 B  0 B  0 files  0 dirs
+  cross-all tree: da-mnt/  4.0 KiB  102 B  1 files  1 dirs
+                   marker  4.0 KiB  6 B  1 files  0 dirs
+  cross-all:     skipped:  0 mount boundaries, 0 pseudo filesystems, 0 automounts, 0 excluded
+Facts:
+  - default: `da-mnt` is an empty mount-point node, 1 mount boundary.
+  - `--mounts cross-all`: `da-mnt` contains `marker` (6 B), 0 mount boundaries.
+Notes:
+  Detach succeeded; mount count for `da-mnt` afterwards is 0. The DMG and the temporary
+  directories were removed. Nothing was left under /private/tmp.
+
+### C8 — SKIP (blocked)
+Commands: not run.
+Notes:
+  No unresponsive NFS/SMB mount on this Mac; the check cannot be run here.
+
+### C9 — PASS (data volume); root total not comparable
+Commands:
+  nix develop -c sh -c 'du -sx -B1 /; echo "gnu -x exit=$?"'
+  nix develop -c sh -c 'du -s -B1 /; echo "gnu exit=$?"'
+  nix develop -c sh -c 'BLOCKSIZE=512 /usr/bin/du -sx /; echo "bsd -x exit=$?"'
+  nix develop -c sh -c '/usr/bin/du -sx -k /System/Volumes/Data; echo "bsd data exit=$?"'
+  nix develop -c sh -c 'ls -ld /System/Volumes/Data/Library; du -sx -B1 /System/Volumes/Data/Library; echo "exit=$?"'
+  nix develop -c sh -c 'du -sx -B1 /Users; echo "users exit=$?"'
+Output:
+  gnu -x exit=1:   du: fts_read failed: /System/Volumes/Data/Library: No such file or directory   (no total)
+  gnu exit=1:      du: fts_read failed: /System/Volumes/Data/Library: No such file or directory   (no total)
+  bsd -x exit=1:   967333884  /   (BLOCKSIZE=512; permission_denied on /private/var/backups, /private/var/agentx)
+  bsd data exit=1: 235790637  /System/Volumes/Data   (KiB; permission_denied on /private/var/agentx, .DocumentRevisions-V100)
+  Library: ls -ld ok; du -sx -B1 = 13313835008; exit=1 (permission_denied on Caches/com.apple.* only)
+  /Users: 185044885504; exit=0
+Facts:
+  - GNU `du` (with or without `-x`) aborts at `/System/Volumes/Data/Library` and prints no total.
+  - Data volume, BSD `du -sx`: 235 790 637 KiB = 241 450 892 288 B; scanner allocated 241 455 632 384 B.
+    Difference 4 740 096 B (about 0.002%): agreement within the documented deviations.
+  - Root, BSD `du -sx /`: 967 333 884 × 512 = 495 274 948 608 B; scanner 253 839 360 000 B allocated.
+    Not comparable (shared `st_dev`), as before.
+  - `/Users`, BSD `du`: 185 044 885 504 B (about 172.3 GiB); scanner `Users/` shows 172.2 GiB (display rounding).
+Notes:
+  The BSD `du` runs exit 1 only because of permission-denied entries; they still print a total.
+  The check's expected exit codes do not account for this. The `stat`/`mount` scenario was not
+  triggered (BSD `du` completes on the data volume, the GNU failure occurs only in the full walk).
+  All commands were read-only.
+
 ## Template (copy for each new run)
 
 ```text
