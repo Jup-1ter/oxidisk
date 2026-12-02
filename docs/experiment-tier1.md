@@ -51,6 +51,7 @@ what is still unverified. Requirement IDs refer to [spec.md](spec.md).
 | 2026-12-01 | G4 | The two fixture-gated manual tests skip with a notice when `DISK_ANALYZER_TCC_DIR` / `DISK_ANALYZER_DATALESS_FILE` is unset instead of panicking. | testing.md §9 advertises `cargo test --workspace -- --ignored` as the mount-test run; failing it on a machine without the Mac fixtures makes that command useless. With the variable set the tests behave as before. |
 | 2026-12-02 | G4 | Mac-only checks are no longer prepared ad hoc in a chat message: they are queued in `docs/pending-checks.md` (stable `C<n>` ids, exact commands, expected result, failure scenario) and a Mac agent appends results to `docs/macos-run-log.md`, committing that file alone. The Linux executor owns the queue and folds results into `plan.md` and the ADRs. | The developer asked for this practice; it makes the hand-off reproducible, keeps the failure scenarios next to the check, and leaves the experiment log with a durable record instead of a transcript. The queue and the log are the two files a Mac agent needs. |
 | 2026-12-02 | G4 | The first queue run is read as: C1's failure is tooling (a `git` missing from the dev shell, not a test failure); C4 is split into the `/` structure check (which passed) and the `du` agreement, now C9; C7's expectation text is corrected (a mount point is listed as an empty node under the default policy, and `--tree` does not print the summary). | None of the three changes hides a code failure: every test and both lints pass, the scan structure is right, and the disk image is not entered. Keeping a failing check as "passed" would be wrong, so C1 and C9 stay open until they can run. |
+| 2026-12-02 | G4 | On macOS 26 `du -sx /` is not a root oracle: `-x` cannot stop inside the volume group, so `du` walks the data volume twice (firmlink targets and `/System/Volumes/Data`) and reports about 2× the data volume plus the system volume; GNU `du` cannot finish the walk at all. The data-volume total is the comparable figure (0.003% from the scanner) and the `/` total is verified structurally (C4). | Using `du` on `/` would either fail or compare a double-counted tree with a single-counted scan; the structural check is the honest verification of MAC-001. The deviation is recorded in testing.md §3 (row 8). |
 
 ## Gate G2 status
 
@@ -99,7 +100,7 @@ T2.11 found no uncovered item: the scanner properties landed with T2.2/T2.5, the
 
 The first full check of T2.11 failed in `disk-scan/tests/cancel_threads.rs`: `scan` waits for every worker's exit handler, but `/proc/<pid>/task` can list the task for a scheduling interval longer than that. The test now polls for up to 2 s instead of asserting immediately; it still fails if a worker really leaks. Test-only change, no library behaviour touched.
 
-## Gate G4: M2 exit (first Mac run 2026-12-01)
+## Gate G4: M2 exit (closed 2026-12-02; first Mac run 2026-12-01)
 
 Linux side is done at `d94ff59` (code unchanged since `75c773a`; the
 later `b6d14ab` touches only macOS-gated test code): full
@@ -154,12 +155,13 @@ is unset instead of panicking.
 The Mac agent ran C1–C8 and wrote `macos-run-log.md` §2026-12-02
 (macOS 26.6.2, Mac15,12).
 
-- **C1 — FAIL on tooling; fix applied, re-run pending.** `cargo fmt`,
+- **C1 — FAIL on tooling; fixed and passed in the third run.** `cargo fmt`,
   clippy and `cargo test --workspace` pass; `cargo deny` cannot refresh
   its advisory database because `git` is not on the dev shell's effective
   `PATH` (`/usr/bin/git` is an `xcrun` shim and the dev shell's `xcrun`
-  does not find the tool), so `nix flake check` never ran. `pkgs.git` is
-  now in the devShell (approved 2026-12-02); C1 is queued for a re-run.
+  does not find the tool), so `nix flake check` never ran. `pkgs.git` was
+  added to the devShell (approved 2026-12-02); the re-run at `ce60065`
+  passed (third run below).
 - **C2 — PASS.** The `--ignored` run skips the two fixture tests with
   the expected notice and passes otherwise.
 - **C3 — PASS.** `/usr` reports the group device `0x100000f`; `/nix`
@@ -184,9 +186,31 @@ The Mac agent ran C1–C8 and wrote `macos-run-log.md` §2026-12-02
   `fts_read failed: /System/Volumes/Data/Library: No such file or directory`
   and prints no total; BSD `du` and non-`-x` variants are queued.
 
-Still open before M2's `macOS check:` closes: C1 after the `git` fix,
-C9, and the reviewer's position on the first risk below. C8 stays
-blocked.
+## Third run: C1 and C9 (2026-12-02, `ce60065`)
+
+- **C1 — PASS.** After `pkgs.git` was added to the devShell,
+  `scripts/check.sh` printed `All checks passed on Darwin arm64`:
+  `cargo deny` (`advisories ok, bans ok, licenses ok, sources ok`) and
+  `nix flake check` (`all checks passed!`) ran for the first time on the
+  Mac. `cargo deny` still prints three `license-not-encountered` warnings
+  for unused allowances in `deny.toml`; not failures, not changed.
+- **C9 — PASS for the data volume; the root `du` is not a valid oracle.**
+  Data volume: scanner 242 690 924 544 B vs BSD `du -sx`
+  242 684 265 472 B (0.003%). Root: BSD `du -sx /` 497 729 828 864 B,
+  about 2× the data volume plus the system volume, because `-x` cannot
+  stop at `/System/Volumes/Data` (shared `st_dev`) and `du` walks the
+  data volume twice through the firmlinks; the scanner skips the alias
+  by design (C4). GNU `du` cannot finish the root walk at all, while BSD
+  `du` can. So `du -sx /` is not comparable on this OS; the root total
+  rests on the structure check, and the data-volume total is verified.
+
+**Gate G4 (M2/M3 exit) is closed** on the macOS side: C1–C7 and C9
+pass, M2 and M3 have passing `macOS check:` lines in `plan.md`, and the
+full `scripts/check.sh` is green on Linux x86_64 and Darwin arm64. Two
+items stay open as documented follow-ups, not gate blockers: C8 (hung
+mount) is blocked until a Mac with an unresponsive network mount exists,
+and the first reviewer risk (hard-link identity) is assessed as not
+blocking with the `statfs`-fsid fix left to an ADR-0005 §4 change.
 
 MEM-001 and the search/scan benches are fake-FS numbers and do not need
 a Mac rerun; only the CLI oracle and platform checks do.

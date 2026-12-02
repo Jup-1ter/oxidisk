@@ -53,41 +53,45 @@ Notes:    (free text, separated from the output)
 
 ## Queue
 
-**Commit under test:** the head of `exp/tier1` when the run starts. Code is unchanged since `4fd431b`; every later commit is documentation.
-**Last run:** 2026-12-02 at `ea362a7`, macOS 26.6.2, Mac15,12 — see `macos-run-log.md`.
-**State:** C1 failed on tooling (`git` missing in the dev shell); C2–C7 passed; C8 blocked; C9 (the `du` half of C4) pending.
+**Commit under test:** the head of `exp/tier1` when the run starts. Code is unchanged since `4fd431b`; every later commit is documentation or the devShell fix.
+**Last run:** 2026-12-02 at `ce60065`, macOS 26.6.2, Mac15,12 — see `macos-run-log.md`.
+**State:** C1–C7 and C9 pass; C8 blocked (needs an unresponsive network mount). The queue is empty apart from C8.
 
 | ID | Check | Requirements | State |
 |---|---|---|---|
-| C1 | Full check suite on the Mac | all | FAIL 2026-12-02 (dev-shell `git`); fix applied, re-run pending |
+| C1 | Full check suite on the Mac | all | PASS 2026-12-02 (re-run at `ce60065`) |
 | C2 | `--ignored` run skips the fixture tests | test harness | PASS 2026-12-02 |
 | C3 | Device and fsid facts of the volume group | MAC-001 | PASS 2026-12-02 |
-| C4 | Scan `/`: `/Users` entered, no double count, boundaries | MAC-001 | PASS 2026-12-02 (structure; the `du` half is C9) |
+| C4 | Scan `/`: `/Users` entered, no double count, boundaries | MAC-001 | PASS 2026-12-02 |
 | C5 | Hard-link identity across the volume group | METR-010, METR-011 | PASS 2026-12-02 (no collision seen; not a proof) |
 | C6 | Automount points are not triggered | SCAN-017 | PASS 2026-12-02 |
 | C7 | Disk image is a mount boundary | SCAN-014 | PASS 2026-12-02 (two expectation deviations) |
 | C8 | Hung mount does not block the scan | SCAN-016 | blocked |
-| C9 | `du` agreement on `/` and the data volume | MAC-001, PERF-001 | pending (`du` aborted 2026-12-02) |
+| C9 | `du` agreement on the data volume; root `du` validity | MAC-001, PERF-001 | PASS 2026-12-02 (root `du -x` is not a valid oracle) |
 
 ### C1 — Full check suite
 
 Goal: the suite passes on macOS at the commit under test, including `cargo
 deny` and `nix flake check`, which the 2026-12-01 run never reached.
 
-**State 2026-12-02: FAIL on tooling, not on code.** `cargo fmt`, clippy and
-`cargo test --workspace` passed; `cargo deny` could not refresh the advisory
-database: it invokes `git`, `/usr/bin/git` is an `xcrun` shim, and the
-`xcrun` on the dev shell's `PATH` does not find the tool (`error: tool 'git'
-not found`). `nix flake check` follows `cargo deny` in the script and never
-ran. Fix applied: `pkgs.git` was added to the devShell's `common` list
-(approved 2026-12-02), so `git` resolves to the Nix build inside `nix
-develop`. Re-run this check; it is the only open C item besides C9.
+**State 2026-12-02: FAIL on tooling, then PASS on the re-run.** The first
+attempt (at `ea362a7`) had `cargo fmt`, clippy and `cargo test --workspace`
+passing, but `cargo deny` could not refresh the advisory database: it invokes
+`git`, `/usr/bin/git` is an `xcrun` shim, and the `xcrun` on the dev shell's
+`PATH` did not find the tool (`error: tool 'git' not found`). `pkgs.git` was
+added to the devShell's `common` list and the re-run at `ce60065` passed:
+`cargo deny` reports `advisories ok, bans ok, licenses ok, sources ok`, and
+`nix flake check` reports `all checks passed!`. `cargo deny` still prints
+three `license-not-encountered` warnings for unused allowances in
+`deny.toml` (BSD-2-Clause, BSD-3-Clause, ISC); they are not failures and are
+left as they are.
 
 ```sh
 nix develop -c scripts/check.sh
 ```
 
-Expected: the last line is `All checks passed`.
+Expected: the last line is `All checks passed on <system>.` (observed:
+`All checks passed on Darwin arm64.`).
 
 Record: the last 15 lines; on failure the name of the failing test or step.
 
@@ -328,13 +332,32 @@ nix develop -c sh -c 'ls -ld /System/Volumes/Data/Library; du -sx -B1 /System/Vo
 nix develop -c sh -c 'du -sx -B1 /Users; echo "users exit=$?"'
 ```
 
-Expected: at least the root and data-volume commands print a total. Compare
-the totals with the scanner: 255 012 089 856 B for `/` and 242 629 107 712 B
-for `/System/Volumes/Data` on 2026-12-02. `/System/Volumes/Data/Library`
-exists (`ls -ld`), so the fts error is a `du` problem, not a missing path.
+Expected: the data-volume total from BSD `du` agrees with the scanner within
+the documented deviations; the root total from `du` is **not** a valid
+oracle on this OS (see the outcome). `/System/Volumes/Data/Library` exists
+(`ls -ld`), so the GNU fts error is a `du` problem, not a missing path.
 
 Record: every command's exit status and total; the full error lines of any
 command that aborts.
+
+**Outcome 2026-12-02 (re-run at `ce60065`):**
+
+- GNU `du`, with and without `-x`, still aborts at
+  `/System/Volumes/Data/Library` and prints no total. The path exists and
+  `du` on it alone works, so the fts failure happens only during a parent
+  walk. BSD `/usr/bin/du` walks the same tree fine.
+- Data volume: BSD `du -sx` 242 684 265 472 B against the scanner's
+  242 690 924 544 B — a difference of 6 659 072 B (0.003%), the expected
+  directory/apparent-size deviation. **The data-volume total is verified.**
+- Root: BSD `du -sx /` 497 729 828 864 B against the scanner's
+  255 072 071 680 B. That is about 2× the data volume plus the system
+  volume, because on macOS 26 every member of the volume group shares one
+  `st_dev`, so `-x` cannot stop at `/System/Volumes/Data`, and `du` walks
+  the data volume twice: once through the firmlink targets (`/Users`, …)
+  and once through `/System/Volumes/Data`. The scanner deliberately skips
+  the alias (C4). **`du -sx /` is not a comparable oracle on macOS 26; the
+  root total rests on the structure check (C4) and on the verified
+  data-volume figure.**
 
 **Scenario when every `du` on the data volume aborts at the same path:**
 record the path's metadata and whether it is a mount or firmlink, then stop;
