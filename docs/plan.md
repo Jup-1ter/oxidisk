@@ -145,7 +145,7 @@ Record the outcome in this section.
 - [~] Marks in app state, normalization, Review screen — normalization and `Marks` in `disk-cleanup` (T5.2, done); app-state marks and Review screen open (T5.7)
 - [x] Estimates per method with warnings (METR-020/021) — T5.2
 - [x] Guards: scan root, fs root, mount points, outside-tree, managed regions (built-in set) — T5.2; managed regions wired into `Platform` (T5.1a)
-- [ ] `TrashBackend` (Linux freedesktop; macOS deferred) with per-path probe; option hidden or disabled as specified
+- [x] `TrashBackend` (Linux freedesktop; macOS deferred) with per-path probe; option hidden or disabled as specified — T5.4
 - [x] `Remover` (shared POSIX code in `disk-platform-unix`): directory-relative removal, no symlink following, mount-safe — T5.3
 - Deferred (ADR-0016): macOS managed regions (MAC-005), synced-location and inside-package warnings
 - [x] `FileId` volume identity on Linux (`st_dev`, tested and documented; macOS fsid deferred) — prerequisite for the `Remover` identity re-check (T5.2a, gate G3)

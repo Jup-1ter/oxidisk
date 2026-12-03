@@ -80,7 +80,7 @@ Crates: disk-platform-unix, disk-platform-linux, disk-core (approved `RemoveErro
 Read: ADR-0010 (all). Do: `disk_platform_unix::remove::UnixRemover` exactly per ADR-0010 §1–7, including the approved `RemoveError` port change; re-export from `disk-platform-linux`; the macOS crate re-exports nothing while frozen. Tests: every case listed in ADR-0010 Consequences, all inside `TempDir`, `allowed_root` = the temp dir. Stop if: any test needs a real path outside a temp dir. (CLEAN-040, CLEAN-041, CLEAN-042)
 
 ### T5.4 Trash backend (Linux)
-Status: todo
+Status: done — merged from work/T5.4, review docs/reviews/T5.4.md (approve)
 Needs: T4.10
 Gate: G3
 Crates: disk-platform-linux
