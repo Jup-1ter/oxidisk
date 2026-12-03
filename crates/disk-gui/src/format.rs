@@ -5,6 +5,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use disk_app::AgeEstimate;
 use disk_app::text;
 
 const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -62,6 +63,35 @@ pub fn duration(elapsed: Duration) -> String {
         format!("{} ms", elapsed.as_millis())
     } else {
         format!("{:.1} s", elapsed.as_secs_f64())
+    }
+}
+
+/// An age in whole seconds as days or years, with one decimal place
+/// (STAT-004).
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a display-only age does not need integer precision beyond f64"
+)]
+pub fn age(seconds: u64) -> String {
+    const DAY: u64 = 86_400;
+    const YEAR: u64 = 31_536_000;
+    if seconds < DAY {
+        duration(Duration::from_secs(seconds))
+    } else if seconds < YEAR {
+        format!("{:.1} days", seconds as f64 / DAY as f64)
+    } else {
+        format!("{:.1} years", seconds as f64 / YEAR as f64)
+    }
+}
+
+/// An approximate age, with `≥` marking the unbounded last bucket instead of a
+/// number (STAT-004, METR-033).
+#[must_use]
+pub fn age_estimate(estimate: AgeEstimate) -> String {
+    match estimate {
+        AgeEstimate::Seconds(seconds) => age(seconds),
+        AgeEstimate::AtLeast(seconds) => format!("≥ {}", age(seconds)),
     }
 }
 
@@ -136,6 +166,19 @@ mod tests {
     fn durations_pick_a_unit() {
         assert_eq!(duration(Duration::from_millis(250)), "250 ms");
         assert_eq!(duration(Duration::from_millis(2500)), "2.5 s");
+    }
+
+    // covers: STAT-004
+    #[test]
+    fn ages_use_days_and_years_and_mark_lower_bounds() {
+        assert_eq!(age(59), "59.0 s");
+        assert_eq!(age(86_400), "1.0 days");
+        assert_eq!(age(31_536_000), "1.0 years");
+        assert_eq!(age_estimate(AgeEstimate::Seconds(2 * 86_400)), "2.0 days");
+        assert_eq!(
+            age_estimate(AgeEstimate::AtLeast(157_766_400)),
+            "≥ 5.0 years"
+        );
     }
 
     // covers: INFO-001
