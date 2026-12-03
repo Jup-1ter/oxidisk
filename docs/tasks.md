@@ -46,7 +46,7 @@ Complete on Linux (T6.1–T6.8 merged); cards in the Done table.
 Read ADR-0013 (all). Do not write CAT-003 rules. (CAT-001, CAT-002, PKG-002)
 
 ### T7.1 `disk-catalog` crate
-Status: todo
+Status: doing — branch work/T7.1, worktree .worktrees/T7.1
 Needs: T5.7
 Gate: -
 Crates: disk-catalog, disk-app, disk-gui
