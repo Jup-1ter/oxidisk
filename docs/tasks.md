@@ -104,7 +104,7 @@ Crates: disk-core, disk-app
 Read: ADR-0005 §9. Do: `Snapshot::with_subtrees_replaced`; app rescans the parents of done items with the same `ScanConfig` restricted to them; free-space delta via `FsStats` before/after with the METR-020 caveat. Tests: replacement equals a full rescan of the same fake tree (`same_content_as`) after deleting and adding entries, including hard-link groups whose canonical name was deleted. (CLEAN-050, METR-020)
 
 ### T5.7 Review UI
-Status: todo
+Status: doing — branch work/T5.7, worktree .worktrees/T5.7
 Needs: T5.5, T5.6
 Gate: G3
 Crates: disk-app, disk-gui
