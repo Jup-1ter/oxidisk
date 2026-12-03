@@ -46,7 +46,7 @@ Crates: disk-core, disk-platform-linux, disk-app
 Read: ADR-0011. Do: `disk_core::managed` types and matching; `builtin_managed_regions()` in `disk-platform-linux` (detection with a root-path parameter for tests; the macOS crate is frozen, see AGENTS.md "macOS is suspended"); config additions in settings. Tests per ADR-0011 Consequences. (CLEAN-043)
 
 ### T5.1a Wire managed regions into the app
-Status: todo
+Status: doing — branch work/T5.1a, worktree .worktrees/T5.1a
 Needs: T5.1
 Gate: G3
 Crates: disk-app, disk-gui
@@ -54,7 +54,7 @@ Crates: disk-app, disk-gui
 Do: `Platform` carries the effective `ManagedRegions` (empty default plus a builder, like its other services); the Linux composition root builds them from `builtin_managed_regions(Path::new("/"))` plus `Settings::user_managed_regions()`. Drop user regions whose prefix is empty or not absolute and report them as a notice instead of silently matching everything, and close the non-blocking items of the T5.1 review (`docs/reviews/T5.1.md`): the ordering contract stated plainly, all four built-in hints asserted, a negative settings test for a malformed `[[managed_region]]` table. Tests: built-ins come first and a user table cannot remove one; a bad user prefix is dropped with a notice; the bench platform has an empty list. (CLEAN-043, PKG-003)
 
 ### T5.2 `disk-cleanup` plan and guards
-Status: todo
+Status: doing — branch work/T5.2, worktree .worktrees/T5.2
 Needs: T5.1
 Gate: G3
 Crates: disk-cleanup (new)
@@ -62,7 +62,7 @@ Crates: disk-cleanup (new)
 Do: crate `crates/disk-cleanup` (deps: `disk-core`, `thiserror`). `Marks` (set of `NodePath`) → `Plan { items: Vec<PlanItem { node, path, method, estimate, warnings, refusal: Option<Refusal> }> }` via `selection::normalize`. Guards, each returning a `Refusal` with reason: scan root; filesystem root (node is a root of a `filesystems` entry or has `MOUNT_BOUNDARY`); mount point; outside tree (path does not resolve in the snapshot); managed region; inside a package (warning, not refusal, MAC-004). Estimates: measured `alloc_total`; warnings list per METR-021 (external links flag; dataless; same-filesystem trash; filesystem types with reflink/clone/snapshot/compression capability: btrfs, xfs, zfs, apfs → generic "shared blocks possible" warning). Tests: one positive and one negative test per guard and per warning. (CLEAN-010, CLEAN-011, CLEAN-040, CLEAN-043, METR-020, METR-021)
 
 ### T5.2a `FileId` volume identity on Linux (prerequisite for T5.3)
-Status: todo
+Status: doing — branch work/T5.2a, worktree .worktrees/T5.2a
 Needs: T4.10
 Gate: G3
 Crates: disk-core, disk-scan, docs/decisions
