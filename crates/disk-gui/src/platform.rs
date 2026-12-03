@@ -4,6 +4,9 @@
 //! statistics and configuration directories. Other targets get no platform,
 //! and the binary reports that instead of starting with a broken scanner.
 
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+
 use disk_app::{Platform, ScanBackend};
 use disk_core::ports::{EntryError, EntryErrorKind, MountTable as _};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
@@ -15,7 +18,7 @@ use std::path::Path;
 use disk_platform_linux::{
     LinuxConfigDirs as HostConfigDirs, LinuxDirReader as HostDirReader,
     LinuxFsStats as HostFsStats, LinuxMetadata as HostMetadata, LinuxMountTable as HostMountTable,
-    LinuxOpener as HostOpener, builtin_managed_regions,
+    LinuxOpener as HostOpener, LinuxTrash, UnixRemover, builtin_managed_regions,
 };
 #[cfg(target_os = "macos")]
 use disk_platform_macos::{
@@ -32,9 +35,19 @@ pub fn platform() -> Option<Platform> {
         .with_fs_stats(Box::new(HostFsStats))
         .with_opener(Box::new(HostOpener))
         .with_config(Box::new(HostConfigDirs));
-    // Linux has built-in regions; macOS keeps the empty default (ADR-0016).
+    // Linux has built-in regions and a guarded remover; macOS keeps the empty
+    // default and no destructive path while it is suspended (ADR-0016,
+    // PLAT-004).
     #[cfg(target_os = "linux")]
-    let platform = platform.with_managed_regions(builtin_managed_regions(Path::new("/")));
+    let platform = platform
+        .with_managed_regions(builtin_managed_regions(Path::new("/")))
+        .with_remover(Arc::new(UnixRemover::new()))
+        .with_cleanup_enabled(true);
+    #[cfg(target_os = "linux")]
+    let platform = match LinuxTrash::from_env() {
+        Some(trash) => platform.with_trash(Arc::new(trash)),
+        None => platform,
+    };
     Some(platform)
 }
 

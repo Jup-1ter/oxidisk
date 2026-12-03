@@ -26,6 +26,16 @@ pub fn bytes(count: u64) -> String {
     format!("{whole}.{tenths} {}", UNITS[unit])
 }
 
+/// A signed byte change with an explicit `+`/`-`; zero has no sign.
+#[must_use]
+pub fn signed_bytes(change: i64) -> String {
+    match change {
+        0 => bytes(0),
+        change if change > 0 => format!("+{}", bytes(change.unsigned_abs())),
+        change => format!("-{}", bytes(change.unsigned_abs())),
+    }
+}
+
 /// A duration as seconds with one decimal, or milliseconds below a second.
 #[must_use]
 pub fn duration(elapsed: Duration) -> String {
