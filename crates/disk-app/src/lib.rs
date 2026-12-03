@@ -16,6 +16,7 @@ pub use disk_cleanup::{
     Warning,
 };
 pub use disk_core::age::{AgeEstimate, AgeHist, BUCKET_COUNT, BUCKET_LABELS};
+pub use disk_core::find::HiddenFilter;
 pub use disk_core::stats::{
     Explanation, ExtensionEntry, Extensions, Percentiles, SizeBin, SizeDistribution, Stats,
     UNACCOUNTED_EXPLANATIONS, Unaccounted,
@@ -35,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use disk_core::find::{self, MatchSet, Query};
 use disk_core::managed::ManagedRegions;
@@ -274,8 +276,28 @@ pub enum Command {
     SetTheme(Theme),
     /// Sets the search text and recomputes the matches (FIND-001, FIND-003).
     SetSearch(String),
+    /// Selects which field the search text is matched against (FIND-001).
+    SetSearchTarget(SearchTarget),
     /// Sets or clears the minimum-size filter (FIND-002).
     SetMinSize(Option<u64>),
+    /// Sets or clears the maximum-size filter, inclusive (FIND-002).
+    SetMaxSize(Option<u64>),
+    /// Sets or clears the exact-extension filter; the leading dot is optional
+    /// (FIND-002).
+    SetExtensionFilter(Option<String>),
+    /// Sets or clears the entry-kind filter (FIND-002). Files, directories and
+    /// symlinks are the values of this one filter.
+    SetKind(Option<NodeKind>),
+    /// Sets the inclusive modification-time range; `None` bounds are open
+    /// (FIND-002).
+    SetMtimeRange {
+        /// Inclusive lower bound.
+        after: Option<SystemTime>,
+        /// Inclusive upper bound.
+        before: Option<SystemTime>,
+    },
+    /// Includes all, only hidden or only visible entries (FIND-002).
+    SetHiddenFilter(HiddenFilter),
     /// Sets the number of entries of the largest files and directories lists
     /// (STAT-001); the value is clamped to
     /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
@@ -540,19 +562,49 @@ pub struct Notice {
     pub detail: Option<String>,
 }
 
-/// Active minimum-size filter (FIND-002).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Which field the search text is matched against (FIND-001).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SearchTarget {
+    /// Names only (the M4 behaviour).
+    #[default]
+    Name,
+    /// The absolute path of the entry, the scan root included.
+    Path,
+    /// The extension without the leading dot.
+    Extension,
+}
+
+/// Active search and filters (FIND-002).
+///
+/// Unset fields do not constrain the result. Every set field is combined with
+/// logical AND; [`Command::SetSearch`] and [`Command::SetSearchTarget`] set
+/// the text condition, the remaining fields are filters from the toolbar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
     /// Minimum allocated size in bytes; `None` disables the filter.
     pub min_size: Option<u64>,
+    /// Maximum allocated size in bytes, inclusive; `None` disables it.
+    pub max_size: Option<u64>,
+    /// Exact extension without the leading dot; `None` disables it.
+    pub extension: Option<String>,
+    /// Exact entry kind; `None` includes every kind.
+    pub kind: Option<NodeKind>,
+    /// Inclusive lower bound of the modification time; `None` = no bound.
+    pub mtime_after: Option<SystemTime>,
+    /// Inclusive upper bound of the modification time; `None` = no bound.
+    pub mtime_before: Option<SystemTime>,
+    /// Whether hidden entries are included.
+    pub hidden: HiddenFilter,
 }
 
 /// Search text and its current result (FIND-001, FIND-003).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchState {
-    /// Name substring as entered; empty disables the name filter.
+    /// Search text as entered; empty disables the text condition.
     pub text: String,
-    /// Matches of the current text and filter, or `None` when neither is set.
+    /// Field the text is matched against.
+    pub target: SearchTarget,
+    /// Matches of the current text and filters, or `None` when nothing is set.
     pub matches: Option<MatchSet>,
 }
 
@@ -1408,8 +1460,33 @@ impl App {
                 self.state.search.text = text;
                 self.refresh_matches();
             }
+            Command::SetSearchTarget(target) => {
+                self.state.search.target = target;
+                self.refresh_matches();
+            }
             Command::SetMinSize(min_size) => {
                 self.state.filter.min_size = min_size;
+                self.refresh_matches();
+            }
+            Command::SetMaxSize(max_size) => {
+                self.state.filter.max_size = max_size;
+                self.refresh_matches();
+            }
+            Command::SetExtensionFilter(extension) => {
+                self.state.filter.extension = extension.filter(|text| !text.is_empty());
+                self.refresh_matches();
+            }
+            Command::SetKind(kind) => {
+                self.state.filter.kind = kind;
+                self.refresh_matches();
+            }
+            Command::SetHiddenFilter(hidden) => {
+                self.state.filter.hidden = hidden;
+                self.refresh_matches();
+            }
+            Command::SetMtimeRange { after, before } => {
+                self.state.filter.mtime_after = after;
+                self.state.filter.mtime_before = before;
                 self.refresh_matches();
             }
             Command::SetTopN(top_n) => self.set_top_n(top_n),
@@ -2372,7 +2449,7 @@ impl App {
             .set_sort(&snapshot, view_root, column, order);
     }
 
-    /// Recomputes the match set for the current text and filter.
+    /// Recomputes the match set for the current text and filters.
     ///
     /// Runs the query over the whole snapshot and stores the result; it never
     /// mutates the snapshot (FIND-003).
@@ -2381,13 +2458,26 @@ impl App {
             self.state.search.matches = None;
             return;
         };
+        let text = (!self.state.search.text.is_empty()).then(|| self.state.search.text.clone());
+        let (name_substring, path_substring, extension_substring) = match self.state.search.target {
+            SearchTarget::Name => (text, None, None),
+            SearchTarget::Path => (None, text, None),
+            SearchTarget::Extension => (None, None, text),
+        };
         let query = Query {
-            name_substring: (!self.state.search.text.is_empty())
-                .then(|| self.state.search.text.clone()),
+            name_substring,
+            path_substring,
+            extension_substring,
             min_size: self.state.filter.min_size,
+            max_size: self.state.filter.max_size,
+            extension: self.state.filter.extension.clone(),
+            kind: self.state.filter.kind,
+            mtime_after: self.state.filter.mtime_after,
+            mtime_before: self.state.filter.mtime_before,
+            hidden: self.state.filter.hidden,
             case_sensitive: false,
         };
-        self.state.search.matches = if query.name_substring.is_none() && query.min_size.is_none() {
+        self.state.search.matches = if query.is_empty() {
             None
         } else {
             Some(find::matches(&snapshot, &query))
@@ -3031,7 +3121,7 @@ fn is_stale(snapshot: &Snapshot, id: NodeId, details: &Details) -> bool {
 ///
 /// The compact node record keeps mtime at second precision (ADR-0005), so a
 /// fresh timestamp with nanoseconds must not look like a change.
-fn seconds_since_epoch(time: std::time::SystemTime) -> Option<i64> {
+fn seconds_since_epoch(time: SystemTime) -> Option<i64> {
     match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(duration) => i64::try_from(duration.as_secs()).ok(),
         Err(error) => i64::try_from(error.duration().as_secs()).ok().map(|s| -s),

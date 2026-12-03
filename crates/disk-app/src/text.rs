@@ -13,6 +13,7 @@ use disk_core::stats::Explanation;
 use crate::Method;
 use crate::map::{ColourScheme, Metric};
 use crate::theme::Theme;
+use crate::{HiddenFilter, SearchTarget};
 
 /// Product name: the window title and the macOS application menu.
 pub const APP_NAME: &str = "Disk Analyzer";
@@ -80,6 +81,24 @@ pub enum Msg {
     Search,
     /// Placeholder of the search field.
     SearchHint,
+    /// Toolbar: pick the field the search text is matched against.
+    SearchTarget,
+    /// Toolbar: the maximum-size filter.
+    MaxSize,
+    /// Toolbar: the exact-extension filter; also the extension search target.
+    Extension,
+    /// Filter: include hidden and visible entries.
+    Any,
+    /// Filter: hidden entries only.
+    Hidden,
+    /// Filter: visible entries only.
+    Visible,
+    /// Modification-time filter: lower bound.
+    After,
+    /// Modification-time filter: upper bound.
+    Before,
+    /// Suffix of the day-relative modification-time fields.
+    DaysAgo,
     /// Toolbar: the minimum-size filter.
     MinSize,
     /// Toolbar: toggle the details panel.
@@ -389,6 +408,15 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::RevealHint => "Show the selection in the system file manager",
         Msg::Search => "Search",
         Msg::SearchHint => "name substring",
+        Msg::SearchTarget => "In",
+        Msg::MaxSize => "Max size",
+        Msg::Extension => "Extension",
+        Msg::Any => "Any",
+        Msg::Hidden => "Hidden",
+        Msg::Visible => "Visible",
+        Msg::After => "After",
+        Msg::Before => "Before",
+        Msg::DaysAgo => "days ago",
         Msg::MinSize => "Min size",
         Msg::Details => "Details",
         Msg::Largest => "Largest",
@@ -545,6 +573,26 @@ pub const fn node_kind(kind: NodeKind) -> &'static str {
         NodeKind::Dir => en(Msg::KindDirectory),
         NodeKind::Symlink => en(Msg::KindSymlink),
         NodeKind::Special => en(Msg::KindSpecial),
+    }
+}
+
+/// The label of the field the search text is matched against (FIND-001).
+#[must_use]
+pub const fn search_target(target: SearchTarget) -> &'static str {
+    match target {
+        SearchTarget::Name => en(Msg::ColumnName),
+        SearchTarget::Path => en(Msg::Path),
+        SearchTarget::Extension => en(Msg::Extension),
+    }
+}
+
+/// The label of the hidden-entry filter (FIND-002).
+#[must_use]
+pub const fn hidden_filter(filter: HiddenFilter) -> &'static str {
+    match filter {
+        HiddenFilter::Any => en(Msg::Any),
+        HiddenFilter::Hidden => en(Msg::Hidden),
+        HiddenFilter::Visible => en(Msg::Visible),
     }
 }
 

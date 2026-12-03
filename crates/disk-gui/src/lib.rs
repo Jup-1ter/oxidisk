@@ -12,14 +12,14 @@ pub mod platform;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, Marks, Method, Metric, Order,
-    Outcome, Pane, Plan, PlanItem, Platform, Report, Review, ScanStatus, SelectMode,
-    SizeDistributionState, Theme, Waker, Warning,
+    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter, Marks, Method,
+    Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, ScanStatus,
+    SearchTarget, SelectMode, SizeDistributionState, Theme, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -33,6 +33,24 @@ pub use platform::platform;
 const METRICS: [Metric; 3] = [Metric::Allocated, Metric::Apparent, Metric::Files];
 const COLOURS: [ColourScheme; 3] = [ColourScheme::Type, ColourScheme::Age, ColourScheme::Depth];
 const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+const SEARCH_TARGETS: [SearchTarget; 3] = [
+    SearchTarget::Name,
+    SearchTarget::Path,
+    SearchTarget::Extension,
+];
+const KINDS: [NodeKind; 4] = [
+    NodeKind::File,
+    NodeKind::Dir,
+    NodeKind::Symlink,
+    NodeKind::Special,
+];
+const HIDDEN: [HiddenFilter; 3] = [
+    HiddenFilter::Any,
+    HiddenFilter::Hidden,
+    HiddenFilter::Visible,
+];
+/// Seconds in one day, for the day-relative modification-time filters.
+const DAY_SECS: u64 = 24 * 60 * 60;
 
 /// Row height of the tree table in points (TREE-003).
 const ROW_HEIGHT: f32 = 16.0;
@@ -622,6 +640,7 @@ impl Gui {
                 let colour = state.map.colour;
                 let theme = state.theme;
                 let min_size = state.filter.min_size;
+                let target = state.search.target;
                 let mut next_metric = metric;
                 egui::ComboBox::from_id_salt("metric")
                     .selected_text(text::metric(metric))
@@ -656,6 +675,21 @@ impl Gui {
                 }
                 if std::mem::take(&mut self.focus_search) {
                     response.request_focus();
+                }
+                let mut next_target = target;
+                egui::ComboBox::from_id_salt("search-target")
+                    .selected_text(text::search_target(target))
+                    .show_ui(ui, |ui| {
+                        for option in SEARCH_TARGETS {
+                            ui.selectable_value(
+                                &mut next_target,
+                                option,
+                                text::search_target(option),
+                            );
+                        }
+                    });
+                if next_target != target {
+                    self.app.handle(Command::SetSearchTarget(next_target));
                 }
                 ui.separator();
                 ui.label(text::en(text::Msg::MinSize));
@@ -695,6 +729,114 @@ impl Gui {
                 if self.app.state().snapshot.is_some() {
                     ui.checkbox(&mut self.show_largest, text::en(text::Msg::Largest));
                     ui.checkbox(&mut self.show_statistics, text::en(text::Msg::Statistics));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let (filter, reference) = {
+                    let state = self.app.state();
+                    (
+                        state.filter.clone(),
+                        state
+                            .snapshot
+                            .as_ref()
+                            .map(|snapshot| snapshot.reference_time()),
+                    )
+                };
+                ui.label(text::en(text::Msg::MaxSize));
+                let mut max_size_bytes = filter.max_size.unwrap_or(0);
+                let response = ui.add(
+                    egui::DragValue::new(&mut max_size_bytes)
+                        .speed(1024.0 * 1024.0)
+                        .range(0..=u64::MAX)
+                        .suffix(" B"),
+                );
+                if response.changed() {
+                    self.app.handle(Command::SetMaxSize(
+                        (max_size_bytes > 0).then_some(max_size_bytes),
+                    ));
+                }
+                ui.separator();
+                ui.label(text::en(text::Msg::Extension));
+                let mut extension = filter.extension.clone().unwrap_or_default();
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut extension)
+                        .hint_text("txt")
+                        .desired_width(70.0),
+                );
+                if response.changed() {
+                    let extension = extension.strip_prefix('.').unwrap_or(&extension);
+                    self.app.handle(Command::SetExtensionFilter(
+                        (!extension.is_empty()).then(|| extension.to_owned()),
+                    ));
+                }
+                ui.separator();
+                ui.label(text::en(text::Msg::Kind));
+                let mut next_kind = filter.kind;
+                egui::ComboBox::from_id_salt("kind-filter")
+                    .selected_text(
+                        filter
+                            .kind
+                            .map_or(text::en(text::Msg::Any), text::node_kind),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut next_kind, None, text::en(text::Msg::Any));
+                        for option in KINDS {
+                            ui.selectable_value(
+                                &mut next_kind,
+                                Some(option),
+                                text::node_kind(option),
+                            );
+                        }
+                    });
+                if next_kind != filter.kind {
+                    self.app.handle(Command::SetKind(next_kind));
+                }
+                ui.separator();
+                ui.label(text::en(text::Msg::Hidden));
+                let mut next_hidden = filter.hidden;
+                egui::ComboBox::from_id_salt("hidden-filter")
+                    .selected_text(text::hidden_filter(filter.hidden))
+                    .show_ui(ui, |ui| {
+                        for option in HIDDEN {
+                            ui.selectable_value(
+                                &mut next_hidden,
+                                option,
+                                text::hidden_filter(option),
+                            );
+                        }
+                    });
+                if next_hidden != filter.hidden {
+                    self.app.handle(Command::SetHiddenFilter(next_hidden));
+                }
+                ui.separator();
+                let Some(reference) = reference else {
+                    return;
+                };
+                ui.label(text::en(text::Msg::After));
+                let mut after_days = filter
+                    .mtime_after
+                    .map_or(0, |bound| days_ago(reference, bound));
+                let after = ui.add(
+                    egui::DragValue::new(&mut after_days)
+                        .speed(1.0)
+                        .range(0..=u64::MAX)
+                        .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                );
+                ui.label(text::en(text::Msg::Before));
+                let mut before_days = filter
+                    .mtime_before
+                    .map_or(0, |bound| days_ago(reference, bound));
+                let before = ui.add(
+                    egui::DragValue::new(&mut before_days)
+                        .speed(1.0)
+                        .range(0..=u64::MAX)
+                        .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                );
+                if after.changed() || before.changed() {
+                    self.app.handle(Command::SetMtimeRange {
+                        after: (after_days > 0).then(|| days_before(reference, after_days)),
+                        before: (before_days > 0).then(|| days_before(reference, before_days)),
+                    });
                 }
             });
             ui.add_space(2.0);
@@ -1357,6 +1499,20 @@ fn paint_arrow(painter: &egui::Painter, center: Pos2, left: bool, color: Color32
         center + egui::vec2(apex, 0.0),
     ];
     painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// Whole days between `reference` and an earlier `bound` (0 when later).
+fn days_ago(reference: SystemTime, bound: SystemTime) -> u64 {
+    reference
+        .duration_since(bound)
+        .map_or(0, |elapsed| elapsed.as_secs() / DAY_SECS)
+}
+
+/// The instant `days` whole days before `reference`, clamped at the epoch.
+fn days_before(reference: SystemTime, days: u64) -> SystemTime {
+    reference
+        .checked_sub(Duration::from_secs(days.saturating_mul(DAY_SECS)))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// Paints a solid triangle pointing up or down, for the sorted column.
