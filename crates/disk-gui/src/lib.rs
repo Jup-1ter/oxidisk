@@ -11,8 +11,11 @@ mod macos;
 pub mod platform;
 mod theme;
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll, Wake, Waker as TaskWaker};
 use std::time::{Duration, Instant, SystemTime};
 
 use disk_app::text;
@@ -243,6 +246,10 @@ pub struct Gui {
     bench: Option<bench::BenchRun>,
     /// Theme last applied to the context; `None` before the first frame.
     theme: Option<Theme>,
+    /// Pending platform file dialog, if any (T10.2).
+    dialog: Option<DialogState>,
+    /// When the last dialog finished; used to swallow a queued click.
+    dialog_cooldown: Option<Instant>,
     /// Native application menu (macOS only, MAC-007).
     #[cfg(target_os = "macos")]
     menu: Option<macos::MacMenu>,
@@ -257,6 +264,49 @@ struct MeshCache {
     marks: Marks,
     mesh: Arc<egui::Mesh>,
     labels: Vec<Shape>,
+}
+
+/// How long a finished dialog stays closed against a queued click.
+///
+/// A modal picker used to run inside the click handler; when it returned,
+/// the still-queued click could activate the same button again (T10.2).
+const DIALOG_COOLDOWN: Duration = Duration::from_millis(250);
+
+/// Which command a pending file dialog will produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogPurpose {
+    ChooseDirectory,
+    SaveSnapshot,
+    LoadSnapshot,
+    CompareSnapshot,
+    ExportJson,
+    ExportCsv,
+}
+
+/// A file dialog polled by the event loop instead of blocking it (T10.2).
+struct DialogState {
+    purpose: DialogPurpose,
+    future: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>,
+}
+
+/// Erases the distinct opaque types of the platform dialog futures (T10.2).
+fn dialog_future(
+    future: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+) -> Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> {
+    Box::pin(future)
+}
+
+/// Wakes the UI thread when the platform dialog completes.
+struct RepaintWake(egui::Context);
+
+impl Wake for RepaintWake {
+    fn wake(self: Arc<Self>) {
+        self.0.request_repaint();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.request_repaint();
+    }
 }
 
 impl Gui {
@@ -291,6 +341,8 @@ impl Gui {
             scripted_hover: None,
             bench: options.map(bench::BenchRun::new),
             theme: None,
+            dialog: None,
+            dialog_cooldown: None,
             app,
             #[cfg(target_os = "macos")]
             menu: macos::MacMenu::new(&menu_ctx),
@@ -314,6 +366,7 @@ impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.app.poll();
+        self.poll_dialog(&ctx);
         self.apply_theme(&ctx);
         #[cfg(target_os = "macos")]
         self.menu_events(&ctx);
@@ -422,70 +475,132 @@ impl Gui {
     }
 
     fn choose_directory(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().pick_folder() {
-            self.app.handle(Command::ChooseRoot(path));
-        }
+        self.open_dialog(DialogPurpose::ChooseDirectory);
     }
 
     /// Asks for a `.dascan` path and starts saving the snapshot (SAVE-001).
     fn save_snapshot(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
-            .set_file_name(text::en(text::Msg::SnapshotFileName))
-            .save_file()
-        else {
-            return;
-        };
-        self.app.handle(Command::SaveSnapshot(path));
+        self.open_dialog(DialogPurpose::SaveSnapshot);
     }
 
     /// Asks for a `.dascan` path and starts loading it (SAVE-001).
     fn load_snapshot(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.app.handle(Command::LoadSnapshot(path));
+        self.open_dialog(DialogPurpose::LoadSnapshot);
     }
 
     /// Asks for a `.dascan` baseline and compares it with the current snapshot
     /// (DIFF-001).
     fn compare_snapshot(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
-            .pick_file()
-        else {
-            return;
-        };
-        self.app.handle(Command::CompareSnapshot(path));
+        self.open_dialog(DialogPurpose::CompareSnapshot);
     }
 
     /// Asks for a JSON path and starts exporting the current snapshot
     /// (SAVE-002).
     fn export_snapshot_json(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(text::en(text::Msg::JsonFileFilter), &["json"])
-            .set_file_name(text::en(text::Msg::JsonFileName))
-            .save_file()
-        else {
-            return;
-        };
-        self.app.handle(Command::ExportSnapshotJson(path));
+        self.open_dialog(DialogPurpose::ExportJson);
     }
 
     /// Asks for a CSV path and starts exporting the current snapshot
     /// (SAVE-002).
     fn export_snapshot_csv(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(text::en(text::Msg::CsvFileFilter), &["csv"])
-            .set_file_name(text::en(text::Msg::CsvFileName))
-            .save_file()
-        else {
+        self.open_dialog(DialogPurpose::ExportCsv);
+    }
+
+    /// Whether a new dialog may open now (T10.2).
+    ///
+    /// The short cooldown swallows the click that was queued while the
+    /// previous modal picker was open, so Cancel cannot reopen it.
+    fn dialog_available(&mut self) -> bool {
+        if self.dialog.is_some() {
+            return false;
+        }
+        match self.dialog_cooldown {
+            Some(since) if since.elapsed() < DIALOG_COOLDOWN => false,
+            Some(_) => {
+                self.dialog_cooldown = None;
+                true
+            }
+            None => true,
+        }
+    }
+
+    /// Whether a platform file dialog is waiting for the user (T10.2).
+    const fn dialog_pending(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// Starts the picker for `purpose` without blocking the event loop (T10.2).
+    fn open_dialog(&mut self, purpose: DialogPurpose) {
+        if !self.dialog_available() {
+            return;
+        }
+        let dialog = match purpose {
+            DialogPurpose::ChooseDirectory => {
+                dialog_future(rfd::AsyncFileDialog::new().pick_folder())
+            }
+            DialogPurpose::SaveSnapshot => dialog_future(
+                rfd::AsyncFileDialog::new()
+                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+                    .set_file_name(text::en(text::Msg::SnapshotFileName))
+                    .save_file(),
+            ),
+            DialogPurpose::LoadSnapshot | DialogPurpose::CompareSnapshot => dialog_future(
+                rfd::AsyncFileDialog::new()
+                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+                    .pick_file(),
+            ),
+            DialogPurpose::ExportJson => dialog_future(
+                rfd::AsyncFileDialog::new()
+                    .add_filter(text::en(text::Msg::JsonFileFilter), &["json"])
+                    .set_file_name(text::en(text::Msg::JsonFileName))
+                    .save_file(),
+            ),
+            DialogPurpose::ExportCsv => dialog_future(
+                rfd::AsyncFileDialog::new()
+                    .add_filter(text::en(text::Msg::CsvFileFilter), &["csv"])
+                    .set_file_name(text::en(text::Msg::CsvFileName))
+                    .save_file(),
+            ),
+        };
+        self.dialog = Some(DialogState {
+            purpose,
+            future: dialog,
+        });
+    }
+
+    /// Polls the pending picker once per frame (T10.2).
+    ///
+    /// The platform dialog runs on its own thread (or the portal's event
+    /// source); the UI thread only checks whether it finished, so the window
+    /// keeps repainting and never turns into "application not responding".
+    fn poll_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else {
             return;
         };
-        self.app.handle(Command::ExportSnapshotCsv(path));
+        let waker = TaskWaker::from(Arc::new(RepaintWake(ctx.clone())));
+        let mut task = TaskContext::from_waker(&waker);
+        match dialog.future.as_mut().poll(&mut task) {
+            Poll::Pending => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                self.dialog = Some(dialog);
+            }
+            Poll::Ready(handle) => {
+                self.dialog_cooldown = Some(Instant::now());
+                let Some(handle) = handle else {
+                    return;
+                };
+                let path = handle.path().to_path_buf();
+                let command = match dialog.purpose {
+                    DialogPurpose::ChooseDirectory => Command::ChooseRoot(path),
+                    DialogPurpose::SaveSnapshot => Command::SaveSnapshot(path),
+                    DialogPurpose::LoadSnapshot => Command::LoadSnapshot(path),
+                    DialogPurpose::CompareSnapshot => Command::CompareSnapshot(path),
+                    DialogPurpose::ExportJson => Command::ExportSnapshotJson(path),
+                    DialogPurpose::ExportCsv => Command::ExportSnapshotCsv(path),
+                };
+                self.app.handle(command);
+            }
+        }
     }
 
     /// Applies the app's theme to egui and to the native window (UX-001).
@@ -951,6 +1066,7 @@ impl Gui {
                         state.root.clone(),
                     )
                 };
+                let dialog_pending = self.dialog_pending();
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(text::APP_NAME)
@@ -970,7 +1086,13 @@ impl Gui {
                     ui.add_space(6.0);
                     ui.separator();
 
-                    if ui.button(text::en(text::Msg::ChooseDirectory)).clicked() {
+                    if ui
+                        .add_enabled(
+                            !dialog_pending,
+                            egui::Button::new(text::en(text::Msg::ChooseDirectory)),
+                        )
+                        .clicked()
+                    {
                         self.choose_directory();
                     }
                     if running {
@@ -981,6 +1103,13 @@ impl Gui {
                         .clicked()
                     {
                         self.app.handle(Command::StartScan);
+                    }
+                    if dialog_pending {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new(text::en(text::Msg::DialogPending))
+                                .color(tokens.muted),
+                        );
                     }
 
                     if self.app.cleanup_available() {
@@ -1035,7 +1164,7 @@ impl Gui {
                             ui.menu_button(text::en(text::Msg::SnapshotMenu), |ui| {
                                 if ui
                                     .add_enabled(
-                                        can_save && !persist_pending,
+                                        can_save && !persist_pending && !dialog_pending,
                                         egui::Button::new(text::en(text::Msg::SaveSnapshot)),
                                     )
                                     .on_hover_text(text::en(text::Msg::SaveSnapshotHint))
@@ -1046,7 +1175,7 @@ impl Gui {
                                 }
                                 if ui
                                     .add_enabled(
-                                        !persist_pending,
+                                        !persist_pending && !dialog_pending,
                                         egui::Button::new(text::en(text::Msg::LoadSnapshot)),
                                     )
                                     .on_hover_text(text::en(text::Msg::LoadSnapshotHint))
@@ -1057,7 +1186,7 @@ impl Gui {
                                 }
                                 if ui
                                     .add_enabled(
-                                        can_save && !persist_pending && !running,
+                                        can_save && !persist_pending && !running && !dialog_pending,
                                         egui::Button::new(text::en(text::Msg::CompareSnapshot)),
                                     )
                                     .on_hover_text(text::en(text::Msg::CompareSnapshotHint))
@@ -1069,7 +1198,7 @@ impl Gui {
                                 ui.separator();
                                 if ui
                                     .add_enabled(
-                                        can_save && !persist_pending,
+                                        can_save && !persist_pending && !dialog_pending,
                                         egui::Button::new(text::en(
                                             text::Msg::ExportSnapshotJson,
                                         )),
@@ -1082,7 +1211,7 @@ impl Gui {
                                 }
                                 if ui
                                     .add_enabled(
-                                        can_save && !persist_pending,
+                                        can_save && !persist_pending && !dialog_pending,
                                         egui::Button::new(text::en(
                                             text::Msg::ExportSnapshotCsv,
                                         )),
