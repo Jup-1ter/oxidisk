@@ -105,7 +105,7 @@ fn header_layout_and_zstd_level_are_exact() {
 
     // The payload is exactly one postcard value with no trailing bytes.
     let (_, rest) = postcard::take_from_bytes::<SavedSnapshotV1>(&payload).unwrap();
-    assert_eq!(rest, []);
+    assert_eq!(rest, [] as [u8; 0]);
 }
 
 #[test]

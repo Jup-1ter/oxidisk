@@ -442,6 +442,32 @@ impl Gui {
         self.app.handle(Command::LoadSnapshot(path));
     }
 
+    /// Asks for a JSON path and starts exporting the current snapshot
+    /// (SAVE-002).
+    fn export_snapshot_json(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(text::en(text::Msg::JsonFileFilter), &["json"])
+            .set_file_name(text::en(text::Msg::JsonFileName))
+            .save_file()
+        else {
+            return;
+        };
+        self.app.handle(Command::ExportSnapshotJson(path));
+    }
+
+    /// Asks for a CSV path and starts exporting the current snapshot
+    /// (SAVE-002).
+    fn export_snapshot_csv(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(text::en(text::Msg::CsvFileFilter), &["csv"])
+            .set_file_name(text::en(text::Msg::CsvFileName))
+            .save_file()
+        else {
+            return;
+        };
+        self.app.handle(Command::ExportSnapshotCsv(path));
+    }
+
     /// Applies the app's theme to egui and to the native window (UX-001).
     ///
     /// egui works in points with `pixels_per_point`, so the same code draws
@@ -882,6 +908,26 @@ impl Gui {
                     .clicked()
                 {
                     self.load_snapshot();
+                }
+                if ui
+                    .add_enabled(
+                        can_save && !persist_pending,
+                        egui::Button::new(text::en(text::Msg::ExportSnapshotJson)),
+                    )
+                    .on_hover_text(text::en(text::Msg::ExportSnapshotJsonHint))
+                    .clicked()
+                {
+                    self.export_snapshot_json();
+                }
+                if ui
+                    .add_enabled(
+                        can_save && !persist_pending,
+                        egui::Button::new(text::en(text::Msg::ExportSnapshotCsv)),
+                    )
+                    .on_hover_text(text::en(text::Msg::ExportSnapshotCsvHint))
+                    .clicked()
+                {
+                    self.export_snapshot_csv();
                 }
                 ui.separator();
                 if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {

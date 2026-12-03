@@ -23,6 +23,7 @@ tracing.workspace = true
 disk-scan = { workspace = true, features = ["fake-fs"] }
 criterion.workspace = true
 proptest.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 # Real-file stale-detection tests; the crates are empty on other targets.

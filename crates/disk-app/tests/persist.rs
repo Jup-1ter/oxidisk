@@ -179,3 +179,152 @@ fn save_without_a_snapshot_is_refused() {
     assert!(has_notice(&app, Msg::NoSnapshot));
     assert!(!file.exists());
 }
+
+#[test]
+fn export_json_uses_the_current_snapshot() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("current.json");
+
+    let mut app = test_app();
+    scan_snapshot(&mut app);
+    let root = app.state().root.clone().unwrap();
+
+    app.handle(Command::ExportSnapshotJson(file.clone()));
+    wait_for(&mut app, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotExported)
+    });
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let nodes = value.as_array().unwrap();
+    assert_eq!(nodes.len(), app.state().snapshot.as_ref().unwrap().len());
+    assert_eq!(nodes[0]["path"], root.display().to_string());
+    assert_eq!(nodes[0]["kind"], "dir");
+    assert!(has_notice(&app, Msg::SnapshotExported));
+}
+
+#[test]
+fn export_csv_uses_the_current_snapshot() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("current.csv");
+
+    let mut app = test_app();
+    scan_snapshot(&mut app);
+    let len = app.state().snapshot.as_ref().unwrap().len();
+
+    app.handle(Command::ExportSnapshotCsv(file.clone()));
+    wait_for(&mut app, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotExported)
+    });
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), len + 1, "header plus one row per node");
+    assert_eq!(
+        lines[0],
+        "path,kind,alloc_total,apparent_total,files,dirs,mtime,flags"
+    );
+    assert!(lines[1].starts_with('/'));
+    assert!(has_notice(&app, Msg::SnapshotExported));
+}
+
+#[test]
+fn export_after_a_load_uses_the_loaded_snapshot() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let saved_file = dir.path().join("saved.dascan");
+    let json_file = dir.path().join("loaded.json");
+
+    let mut source = test_app();
+    scan_snapshot(&mut source);
+    let original_len = source.state().snapshot.as_ref().unwrap().len();
+    source.handle(Command::SaveSnapshot(saved_file.clone()));
+    wait_for(&mut source, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotSaved)
+    });
+
+    let mut target = test_app();
+    target.handle(Command::LoadSnapshot(saved_file));
+    wait_for(&mut target, |state| state.snapshot.is_some());
+    target.handle(Command::ExportSnapshotJson(json_file.clone()));
+    wait_for(&mut target, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotExported)
+    });
+
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_file).unwrap()).unwrap();
+    assert_eq!(value.as_array().unwrap().len(), original_len);
+}
+
+#[test]
+fn failed_export_keeps_the_snapshot_and_the_state() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("missing").join("export.json");
+
+    let mut app = test_app();
+    scan_snapshot(&mut app);
+    let before = app.state().snapshot.clone().unwrap();
+    let before_root = app.state().root.clone();
+
+    app.handle(Command::ExportSnapshotJson(missing.clone()));
+    wait_for(&mut app, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotExportFailed)
+    });
+
+    assert!(Arc::ptr_eq(app.state().snapshot.as_ref().unwrap(), &before));
+    assert_eq!(app.state().root, before_root);
+    assert!(!missing.exists());
+    assert!(has_notice(&app, Msg::SnapshotExportFailed));
+}
+
+#[test]
+fn export_without_a_snapshot_is_refused() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("none.csv");
+    let mut app = test_app();
+    app.handle(Command::ExportSnapshotCsv(file.clone()));
+    assert!(has_notice(&app, Msg::NoSnapshot));
+    assert!(!file.exists());
+}
+
+#[test]
+fn export_is_refused_while_another_persist_runs() {
+    // covers: SAVE-002
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("first.json");
+    let second = dir.path().join("second.csv");
+
+    let mut app = test_app();
+    scan_snapshot(&mut app);
+    app.handle(Command::ExportSnapshotJson(first.clone()));
+    app.handle(Command::ExportSnapshotCsv(second.clone()));
+
+    assert!(has_notice(&app, Msg::SnapshotBusy));
+    assert!(!second.exists(), "the refused export writes nothing");
+    wait_for(&mut app, |state| {
+        state
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::SnapshotExported)
+    });
+    assert!(first.exists());
+}
