@@ -777,4 +777,275 @@ mod tests {
         assert_eq!(got.entries[2].stats.count, 1);
         assert_eq!(got.entries[3].stats.count, 1, "README remains Other");
     }
+
+    struct Random(u64);
+
+    impl Random {
+        const fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+
+        fn next(&mut self) -> u64 {
+            let mut value = self.0;
+            value ^= value << 13;
+            value ^= value >> 7;
+            value ^= value << 17;
+            self.0 = value;
+            value
+        }
+
+        fn below(&mut self, upper: u64) -> u64 {
+            self.next() % upper
+        }
+    }
+
+    /// Deterministic pseudo-random file mix with guaranteed extension cases,
+    /// special names and category overrides (STAT-002, MAP-008).
+    fn random_category_entries(rng: &mut Random) -> Vec<(String, u64, u64)> {
+        // Guaranteed coverage: mixed-case extensions from several categories,
+        // no extension, dotfiles, a trailing dot and an overlong extension.
+        let mut names: Vec<(String, u64, u64)> = [
+            ("alpha.RS", 64, 80),
+            ("beta.rs", 64, 96),
+            ("gamma.JPG", 100, 100),
+            ("delta.jpg", 32, 48),
+            ("epsilon.tar.gz", 7, 20),
+            ("zeta.TAR.GZ", 7, 9),
+            ("theta.mp4", 0, 5),
+            ("iota.flac", 12, 12),
+            ("kappa.txt", 2, 2),
+            ("lambda.pdf", 10, 10),
+            ("eta.toml", 5, 5),
+            ("mu.zip", 50, 70),
+            ("nu.exe", 3, 3),
+            ("xi.so", 4, 4),
+            ("omicron.cache", 6, 6),
+            ("pi.foo", 11, 11),
+            ("rho", 0, 0),
+            ("sigma.v2", 25, 30),
+            ("tau.", 9, 9),
+            (".hidden", 13, 13),
+            (".config.json", 14, 14),
+            ("upsilon.verylongextension", 15, 15),
+        ]
+        .into_iter()
+        .map(|(name, allocated, apparent)| (name.to_owned(), allocated, apparent))
+        .collect();
+
+        let suffixes = [
+            "",
+            ".RS",
+            ".rs",
+            ".JPG",
+            ".jpg",
+            ".tar.gz",
+            ".mp4",
+            ".flac",
+            ".txt",
+            ".pdf",
+            ".zip",
+            ".exe",
+            ".so",
+            ".cache",
+            ".foo",
+            ".verylongextension",
+            ".",
+        ];
+        let extras = usize::try_from(rng.below(20)).unwrap();
+        for number in 0..extras {
+            let suffix = suffixes
+                [usize::try_from(rng.below(u64::try_from(suffixes.len()).unwrap())).unwrap()];
+            let allocated = rng.below(512);
+            let apparent = allocated.saturating_add(rng.below(64));
+            names.push((format!("r{number}{suffix}"), allocated, apparent));
+        }
+
+        for index in (1..names.len()).rev() {
+            let other = usize::try_from(rng.below(u64::try_from(index).unwrap() + 1)).unwrap();
+            names.swap(index, other);
+        }
+        names
+    }
+
+    /// Builds the preorder tree that stores one group of files per directory.
+    fn build_category_snapshot(dirs: &[Vec<(String, u64, u64)>]) -> Snapshot {
+        let totals = |entries: &[(String, u64, u64)]| {
+            entries
+                .iter()
+                .fold((0_u64, 0_u64), |(allocated, apparent), (_, a, p)| {
+                    (allocated.saturating_add(*a), apparent.saturating_add(*p))
+                })
+        };
+        let (allocated, apparent) = dirs
+            .iter()
+            .map(|entries| totals(entries))
+            .fold((0_u64, 0_u64), |(a, p), (x, y)| {
+                (a.saturating_add(x), p.saturating_add(y))
+            });
+        let file_count = u32::try_from(dirs.iter().map(Vec::len).sum::<usize>()).unwrap();
+        let dir_count = u32::try_from(dirs.len()).unwrap();
+
+        let mut builder = disk_core::snapshot::SnapshotBuilder::new(
+            std::path::PathBuf::from("/random"),
+            std::time::UNIX_EPOCH,
+            disk_core::ports::Capabilities::default(),
+        );
+        let mut file_ids = Vec::new();
+        let mut next_inode = 1_u64;
+        let mut remember = |id| {
+            file_ids.push((id, disk_core::ports::FileId::new(1, next_inode)));
+            next_inode = next_inode.saturating_add(1);
+        };
+        let root = builder
+            .push_node(
+                std::ffi::OsStr::new("random"),
+                disk_core::snapshot::NodeSpec {
+                    parent: None,
+                    subtree_len: dir_count.saturating_add(file_count).saturating_add(1),
+                    kind: NodeKind::Dir,
+                    alloc_total: allocated,
+                    apparent_total: apparent,
+                    files: file_count,
+                    dirs: dir_count.saturating_add(1),
+                    inodes: file_count,
+                    ..disk_core::snapshot::NodeSpec::dir()
+                },
+            )
+            .expect("push root");
+        remember(root);
+        for (index, entries) in dirs.iter().enumerate() {
+            let (dir_allocated, dir_apparent) = totals(entries);
+            let dir_files = u32::try_from(entries.len()).unwrap();
+            let dir = builder
+                .push_node(
+                    std::ffi::OsStr::new(&format!("d{index}")),
+                    disk_core::snapshot::NodeSpec {
+                        parent: Some(root),
+                        subtree_len: dir_files.saturating_add(1),
+                        kind: NodeKind::Dir,
+                        alloc_total: dir_allocated,
+                        apparent_total: dir_apparent,
+                        files: dir_files,
+                        dirs: 1,
+                        inodes: dir_files,
+                        ..disk_core::snapshot::NodeSpec::dir()
+                    },
+                )
+                .expect("push directory");
+            remember(dir);
+            for (name, allocated, apparent) in entries {
+                let file = builder
+                    .push_node(
+                        std::ffi::OsStr::new(name),
+                        disk_core::snapshot::NodeSpec {
+                            parent: Some(dir),
+                            alloc_total: *allocated,
+                            apparent_total: *apparent,
+                            ..disk_core::snapshot::NodeSpec::file()
+                        },
+                    )
+                    .expect("push file");
+                remember(file);
+            }
+        }
+        builder.set_file_ids(disk_core::snapshot::SideTable::from_rows(file_ids));
+        builder.build().expect("build snapshot")
+    }
+
+    fn random_category_snapshot(seed: u64) -> Snapshot {
+        let mut rng = Random::new(seed);
+        let names = random_category_entries(&mut rng);
+        let dir_count = usize::try_from(rng.below(4)).unwrap() + 1;
+        let mut dirs: Vec<Vec<(String, u64, u64)>> = (0..dir_count).map(|_| Vec::new()).collect();
+        for (index, entry) in names.into_iter().enumerate() {
+            dirs[index % dir_count].push(entry);
+        }
+        build_category_snapshot(&dirs)
+    }
+
+    /// Independent category aggregation over the preorder node list.
+    fn brute_categories(
+        snapshot: &Snapshot,
+        table: &CategoryTable,
+    ) -> (Stats, Vec<(Category, Stats, NodeId)>) {
+        let mut total = Stats::default();
+        let mut groups: Vec<(Category, Stats, NodeId)> = Vec::new();
+        for (id, node) in snapshot.nodes() {
+            if node.kind() != NodeKind::File {
+                continue;
+            }
+            let allocated = node.alloc_total();
+            let apparent = node.apparent_total();
+            total.add_file(allocated, apparent);
+            let category = snapshot
+                .name_bytes(id)
+                .map_or(Category::Other, |name| table.category_of(name));
+            let index = groups
+                .iter()
+                .position(|group| group.0 == category)
+                .unwrap_or_else(|| {
+                    groups.push((category, Stats::default(), id));
+                    groups.len() - 1
+                });
+            let group = &mut groups[index];
+            group.1.add_file(allocated, apparent);
+            let current = group.2;
+            let current_allocated = snapshot.node(current).expect("node").alloc_total();
+            let replace = allocated > current_allocated
+                || (allocated == current_allocated
+                    && snapshot.node_path(id).expect("path")
+                        < snapshot.node_path(current).expect("path"));
+            if replace {
+                group.2 = id;
+            }
+        }
+        groups.sort_by_key(|group| {
+            Category::ALL
+                .iter()
+                .position(|&category| category == group.0)
+                .unwrap_or(Category::ALL.len())
+        });
+        (total, groups)
+    }
+
+    // covers: STAT-002, MAP-008
+    #[test]
+    fn category_stats_match_brute_force_on_random_trees() {
+        let mut table = CategoryTable::new();
+        assert!(table.set_extension("FOO", Category::Cache));
+        assert!(table.set_extension("Rs", Category::Archives));
+
+        for seed in 0..64_u64 {
+            let snapshot = random_category_snapshot(seed);
+            let (total, expected) = brute_categories(&snapshot, &table);
+            let got = categories(&snapshot, &table);
+
+            assert_eq!(got.total, total, "total for seed {seed}");
+            assert_eq!(
+                got.entries.len(),
+                expected.len(),
+                "entry count for seed {seed}"
+            );
+            let mut percentage_sum = 0.0_f64;
+            for (entry, (category, stats, file)) in got.entries.iter().zip(&expected) {
+                assert_eq!(entry.category, *category, "category for seed {seed}");
+                assert_eq!(entry.stats, *stats, "stats for seed {seed}");
+                assert_eq!(entry.file, *file, "representative for seed {seed}");
+                let percentage = Stats::percentage(entry.stats.allocated, got.total.allocated);
+                assert_eq!(
+                    percentage,
+                    Stats::percentage(stats.allocated, total.allocated),
+                    "percentage for seed {seed}"
+                );
+                assert!((0.0..=100.0).contains(&percentage));
+                percentage_sum += percentage;
+            }
+            if total.allocated > 0 {
+                assert!(
+                    (percentage_sum - 100.0).abs() < 1e-9,
+                    "percentages sum to {percentage_sum} for seed {seed}"
+                );
+            }
+        }
+    }
 }
