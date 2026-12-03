@@ -34,7 +34,7 @@ pub use settings::{Settings, SettingsError, TreeColumns};
 pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,6 +55,123 @@ use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
 /// A callback that asks the GUI to repaint.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Runs one confirmed hand-off command (PKG-002, ADR-0013 §4, CLEAN-033).
+///
+/// The runner receives an argv array and must never interpret it through a
+/// shell. It is a `disk-app` concern, not a `disk-core` port, so tests can
+/// inject a fake and never start a real process.
+pub trait HandoffRunner: Send + Sync {
+    /// Runs `argv` and captures its output.
+    ///
+    /// # Errors
+    /// Returns the spawn error when the program cannot be started.
+    fn run(&self, argv: &[OsString]) -> io::Result<HandoffOutput>;
+}
+
+/// Captured output of one hand-off process (PKG-002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffOutput {
+    /// Bytes written to standard output.
+    pub stdout: Vec<u8>,
+    /// Bytes written to standard error.
+    pub stderr: Vec<u8>,
+    /// Exit code; `None` when the process ended without one (for example a
+    /// signal).
+    pub exit: Option<i32>,
+}
+
+impl HandoffOutput {
+    /// Whether the process exited successfully.
+    #[must_use]
+    pub fn success(&self) -> bool {
+        self.exit == Some(0)
+    }
+}
+
+/// What happened when a confirmed hand-off was attempted (PKG-002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoffOutcome {
+    /// The process started and its output was captured.
+    Ran(HandoffOutput),
+    /// The process could not be started.
+    SpawnFailed(String),
+}
+
+impl HandoffOutcome {
+    /// Whether the command was started and exited with status zero.
+    #[must_use]
+    pub fn succeeded(&self) -> bool {
+        match self {
+            Self::Ran(output) => output.success(),
+            Self::SpawnFailed(_) => false,
+        }
+    }
+
+    /// Whether the run failed, either at spawn time or with a non-zero exit.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        !self.succeeded()
+    }
+}
+
+/// A catalog rule hand-off waiting for its second explicit confirmation
+/// (PKG-002, ADR-0013 §4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffConfirmation {
+    /// Catalog rule identity the argv came from.
+    pub rule: String,
+    /// Package manager that owns the region, shown in the UI.
+    pub owner: String,
+    /// Matched path after the whole-argument substitution.
+    pub path: PathBuf,
+    /// Exact argv, derived by the app from the rule.
+    pub argv: Vec<OsString>,
+}
+
+/// Result of one confirmed hand-off (PKG-002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffResult {
+    /// Confirmation the run was started from.
+    pub confirmation: HandoffConfirmation,
+    /// Output or spawn failure.
+    pub outcome: HandoffOutcome,
+}
+
+/// Pending confirmation, running command and last result of one hand-off
+/// (PKG-002).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandoffState {
+    /// Confirmation waiting for the second explicit command; `None` otherwise.
+    pub confirmation: Option<HandoffConfirmation>,
+    /// Confirmation whose command is running on a background thread.
+    pub running: Option<HandoffConfirmation>,
+    /// Result of the last completed run.
+    pub result: Option<HandoffResult>,
+}
+
+/// The production [`HandoffRunner`]: `std::process::Command`, no shell
+/// (CLEAN-033).
+struct SystemHandoff;
+
+impl HandoffRunner for SystemHandoff {
+    fn run(&self, argv: &[OsString]) -> io::Result<HandoffOutput> {
+        let Some((program, arguments)) = argv.split_first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the hand-off command is empty",
+            ));
+        };
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .output()?;
+        Ok(HandoffOutput {
+            stdout: output.stdout,
+            stderr: output.stderr,
+            exit: output.status.code(),
+        })
+    }
+}
 
 /// Platform services injected into [`App`] (ADR-0015).
 pub struct Platform {
@@ -78,6 +195,8 @@ pub struct Platform {
     pub trash: Option<Arc<dyn TrashBackend + Send + Sync>>,
     /// Guarded permanent removal (ADR-0010).
     pub remover: Arc<dyn Remover + Send + Sync>,
+    /// Confirmed catalog hand-off execution (PKG-002, CLEAN-033).
+    pub handoff: Arc<dyn HandoffRunner>,
     /// Whether deletion is offered at all (PLAT-004).
     ///
     /// False keeps the cleanup UI and commands unreachable on platforms whose
@@ -105,6 +224,7 @@ impl Platform {
             managed_regions: ManagedRegions::new(),
             trash: None,
             remover: Arc::new(UnavailableRemover),
+            handoff: Arc::new(SystemHandoff),
             cleanup_enabled: false,
         }
     }
@@ -158,6 +278,15 @@ impl Platform {
     #[must_use]
     pub fn with_remover(mut self, remover: Arc<dyn Remover + Send + Sync>) -> Self {
         self.remover = remover;
+        self
+    }
+
+    /// Replaces the confirmed hand-off runner (PKG-002, CLEAN-033).
+    ///
+    /// Tests inject a fake so no real process is ever started.
+    #[must_use]
+    pub fn with_handoff(mut self, handoff: Arc<dyn HandoffRunner>) -> Self {
+        self.handoff = handoff;
         self
     }
 
@@ -366,6 +495,23 @@ pub enum Command {
     /// Cancels the pending confirmation, stops a running cleanup, or closes the
     /// Review screen (CLEAN-011).
     CancelReview,
+    /// Requests the hand-off of one catalog match (PKG-002).
+    ///
+    /// The args identify the catalog rule and the matched path; the app looks
+    /// the rule up, rejects anything that is not [`Action::Handoff`] and
+    /// derives the argv itself. The hand-off runs only after
+    /// [`Command::ConfirmHandoff`].
+    RequestHandoff {
+        /// Catalog rule identity.
+        rule: String,
+        /// Path of the matched node below the scan root.
+        path: NodePath,
+    },
+    /// Confirms and runs the pending catalog hand-off (PKG-002).
+    ConfirmHandoff,
+    /// Cancels the pending hand-off confirmation or dismisses its result
+    /// (PKG-002).
+    CancelHandoff,
 }
 
 /// How a selection command combines with the current selection.
@@ -889,6 +1035,8 @@ pub struct AppState {
     pub marks: Marks,
     /// Open Review screen, if any (CLEAN-002, CLEAN-011).
     pub review: Option<Review>,
+    /// Pending, running and last catalog hand-off (PKG-002).
+    pub handoff: HandoffState,
     /// Observed free-space change of the last cleanup refresh (CLEAN-050,
     /// METR-020); `None` until a cleanup was followed by a successful refresh.
     pub observed_space: Option<ObservedSpace>,
@@ -959,6 +1107,11 @@ pub struct App {
     cleanup: Option<CleanupRun>,
     /// Generation of the last cleanup; older results are dropped.
     cleanup_generation: u64,
+    /// Hand-off executing on a background thread; at most one at a time
+    /// (PKG-002).
+    handoff: Option<HandoffWorker>,
+    /// Generation of the last hand-off; older results are dropped.
+    handoff_generation: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity, area metric and the
@@ -1002,6 +1155,12 @@ struct UnaccountedWorker {
 struct CleanupRun {
     generation: u64,
     cancel: CancelToken,
+    handle: JoinHandle<()>,
+}
+
+/// A hand-off executing on a background thread (PKG-002, CLEAN-033).
+struct HandoffWorker {
+    generation: u64,
     handle: JoinHandle<()>,
 }
 
@@ -1064,6 +1223,10 @@ enum Internal {
     Cleanup {
         generation: u64,
         report: Box<Report>,
+    },
+    Handoff {
+        generation: u64,
+        result: Box<HandoffResult>,
     },
 }
 
@@ -1170,6 +1333,8 @@ impl App {
             refresh_generation: 0,
             cleanup: None,
             cleanup_generation: 0,
+            handoff: None,
+            handoff_generation: 0,
         }
     }
 
@@ -1333,6 +1498,12 @@ impl App {
         self.state.review.as_ref()
     }
 
+    /// Pending, running and last catalog hand-off (PKG-002).
+    #[must_use]
+    pub const fn handoff(&self) -> &HandoffState {
+        &self.state.handoff
+    }
+
     /// Whether `path` is marked for deletion (CLEAN-010).
     #[must_use]
     pub fn is_marked(&self, path: &NodePath) -> bool {
@@ -1487,6 +1658,10 @@ impl App {
     }
 
     /// Applies one command.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per user command keeps the dispatch table together"
+    )]
     pub fn handle(&mut self, command: Command) {
         match command {
             Command::ChooseRoot(root) => self.state.root = Some(root),
@@ -1587,6 +1762,9 @@ impl App {
             Command::ConfirmTrash => self.confirm_trash(),
             Command::ConfirmPermanent => self.confirm_permanent(),
             Command::CancelReview => self.cancel_review(),
+            Command::RequestHandoff { rule, path } => self.request_handoff(&rule, &path),
+            Command::ConfirmHandoff => self.confirm_handoff(),
+            Command::CancelHandoff => self.cancel_handoff(),
         }
     }
 
@@ -1646,6 +1824,9 @@ impl App {
                 }) => self.apply_cleanup_progress(generation, completed, total),
                 Ok(Internal::Cleanup { generation, report }) => {
                     self.apply_cleanup(generation, *report);
+                }
+                Ok(Internal::Handoff { generation, result }) => {
+                    self.apply_handoff(generation, *result);
                 }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -1897,6 +2078,139 @@ impl App {
             return;
         }
         self.state.review = None;
+    }
+
+    /// Requests the hand-off of one catalog match (PKG-002, ADR-0013 §4).
+    ///
+    /// The app, not the UI, derives the argv from the catalog rule; a rule
+    /// that does not exist or does not offer a hand-off is refused.
+    fn request_handoff(&mut self, rule_id: &str, path: &NodePath) {
+        if self.handoff.is_some() || self.state.handoff.running.is_some() {
+            self.push_notice(text::Msg::HandoffRunning, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        let Some(id) = snapshot.resolve(path) else {
+            self.push_notice(text::Msg::HandoffPathUnresolved, None);
+            return;
+        };
+        let Some(rule) = self
+            .state
+            .catalog
+            .rules()
+            .iter()
+            .find(|rule| rule.id() == rule_id)
+        else {
+            self.push_notice(text::Msg::HandoffUnknownRule, Some(rule_id.to_owned()));
+            return;
+        };
+        let Action::Handoff(handoff) = rule.action() else {
+            self.push_notice(text::Msg::HandoffNotOffered, Some(rule_id.to_owned()));
+            return;
+        };
+        let Some(absolute) = snapshot.path(id) else {
+            self.push_notice(text::Msg::HandoffPathUnresolved, None);
+            return;
+        };
+        // The only substitution is the whole `{path}` argument (ADR-0013 §4).
+        let argv = handoff.argv(&absolute);
+        self.state.handoff = HandoffState {
+            confirmation: Some(HandoffConfirmation {
+                rule: rule_id.to_owned(),
+                owner: handoff.owner().to_owned(),
+                path: absolute,
+                argv,
+            }),
+            running: None,
+            result: None,
+        };
+    }
+
+    /// Runs the pending hand-off after the second explicit confirmation
+    /// (PKG-002, CLEAN-033). Nothing starts before this call.
+    fn confirm_handoff(&mut self) {
+        if self.handoff.is_some() || self.state.handoff.running.is_some() {
+            self.push_notice(text::Msg::HandoffRunning, None);
+            return;
+        }
+        let Some(confirmation) = self.state.handoff.confirmation.take() else {
+            return;
+        };
+        self.state.handoff.result = None;
+        self.state.handoff.running = Some(confirmation.clone());
+        self.handoff_generation = self.handoff_generation.wrapping_add(1);
+        let generation = self.handoff_generation;
+        let argv = confirmation.argv.clone();
+        let thread_confirmation = confirmation.clone();
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-handoff".into())
+            .spawn(move || {
+                let outcome = match platform.handoff.run(&argv) {
+                    Ok(output) => HandoffOutcome::Ran(output),
+                    Err(error) => HandoffOutcome::SpawnFailed(error.to_string()),
+                };
+                let _ = tx.send(Internal::Handoff {
+                    generation,
+                    result: Box::new(HandoffResult {
+                        confirmation: thread_confirmation,
+                        outcome,
+                    }),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.handoff = Some(HandoffWorker { generation, handle });
+            }
+            Err(error) => self.apply_handoff(
+                generation,
+                HandoffResult {
+                    confirmation,
+                    outcome: HandoffOutcome::SpawnFailed(error.to_string()),
+                },
+            ),
+        }
+    }
+
+    /// Clears the pending confirmation or the last result (PKG-002).
+    ///
+    /// A running hand-off is left alone; it has no cancellation and the app
+    /// must not pretend it stopped.
+    fn cancel_handoff(&mut self) {
+        if self.handoff.is_some() || self.state.handoff.running.is_some() {
+            self.push_notice(text::Msg::HandoffRunning, None);
+            return;
+        }
+        self.state.handoff.confirmation = None;
+        self.state.handoff.result = None;
+    }
+
+    fn apply_handoff(&mut self, generation: u64, result: HandoffResult) {
+        if generation != self.handoff_generation {
+            return;
+        }
+        if let Some(worker) = self.handoff.take() {
+            if worker.generation == generation {
+                let _ = worker.handle.join();
+            } else {
+                self.handoff = Some(worker);
+            }
+        }
+        let msg = if result.outcome.failed() {
+            text::Msg::HandoffFailed
+        } else {
+            text::Msg::HandoffComplete
+        };
+        self.state.handoff.running = None;
+        self.state.handoff.confirmation = None;
+        self.state.handoff.result = Some(result);
+        self.push_notice(msg, None);
     }
 
     /// Runs `plan` on a background thread (CLEAN-002, REL-002).
