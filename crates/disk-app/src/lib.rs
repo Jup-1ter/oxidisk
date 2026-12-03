@@ -15,7 +15,9 @@ pub use disk_cleanup::{
     Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
     Warning,
 };
-pub use disk_core::stats::{ExtensionEntry, Extensions, Stats};
+pub use disk_core::stats::{
+    ExtensionEntry, Extensions, Percentiles, SizeBin, SizeDistribution, Stats,
+};
 pub use map::{
     Categories, Category, CategoryEntry, CategoryTable, CellStyle, ColourScheme, MapSettings,
     Metric, Overlay, Rgb, SnapshotTree,
@@ -276,6 +278,16 @@ pub enum Command {
     /// (STAT-001); the value is clamped to
     /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
     SetTopN(usize),
+    /// Sets the size distribution histogram bin width (STAT-003): `None` for
+    /// log2 bins, `Some(width)` for fixed-width linear bins from zero. A width
+    /// below [`settings::MIN_SIZE_BIN_WIDTH`] is clamped. The cached
+    /// distribution is invalidated; the next
+    /// [`Command::ComputeSizeDistribution`] uses the new width.
+    SetSizeBinWidth(Option<u64>),
+    /// Computes the size distribution of the current snapshot on a background
+    /// thread (STAT-003). Without a snapshot the command is refused with a
+    /// notice.
+    ComputeSizeDistribution,
     /// Reads fresh metadata for the Details panel (INFO-002).
     RequestDetails(NodeId),
     /// Shows the node in the platform file manager (MAC-007).
@@ -606,6 +618,26 @@ impl FsState {
     }
 }
 
+/// On-demand size distribution of the current snapshot (STAT-003).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SizeDistributionState {
+    /// Last completed distribution; `None` until computed and after a snapshot
+    /// replacement or bin-width change.
+    pub distribution: Option<SizeDistribution>,
+    /// Whether a computation is in flight.
+    pub loading: bool,
+    /// Why the last computation failed, for display.
+    pub error: Option<String>,
+}
+
+impl SizeDistributionState {
+    /// The completed distribution, if there is one.
+    #[must_use]
+    pub const fn distribution(&self) -> Option<&SizeDistribution> {
+        self.distribution.as_ref()
+    }
+}
+
 /// Progress of a running cleanup (CLEAN-002, REL-002).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReviewProgress {
@@ -694,6 +726,12 @@ pub struct AppState {
     /// Recomputed only when a new snapshot is installed or the category table
     /// changes; a selection or view-root change leaves it untouched.
     pub categories_stats: Categories,
+    /// On-demand size distribution of the current snapshot (STAT-003).
+    ///
+    /// Computed only by [`Command::ComputeSizeDistribution`]; a new snapshot or
+    /// a bin-width change invalidates it, and a selection or view-root change
+    /// leaves it untouched.
+    pub size_distribution: SizeDistributionState,
     /// Status of the current or last scan.
     pub scan: ScanStatus,
     /// Entries the scan skipped because a platform privacy mechanism denied
@@ -765,6 +803,12 @@ pub struct App {
     details_generation: u64,
     /// Generation of the last filesystem-statistics request.
     fs_generation: u64,
+    /// Generation of the last size-distribution request; older results are
+    /// dropped.
+    size_generation: u64,
+    /// Size-distribution computation running on a background thread; at most
+    /// one tracked at a time (STAT-003).
+    size_worker: Option<SizeWorker>,
     /// Configuration of the last full scan; partial rescans reuse every field
     /// except `root` (CLEAN-050).
     scan_config: Option<ScanConfig>,
@@ -799,6 +843,13 @@ struct SpaceBefore {
 struct Refresh {
     generation: u64,
     cancel: CancelToken,
+    handle: JoinHandle<()>,
+}
+
+/// A size-distribution computation running on a background thread
+/// (STAT-003).
+struct SizeWorker {
+    generation: u64,
     handle: JoinHandle<()>,
 }
 
@@ -847,6 +898,10 @@ enum Internal {
     FsStats {
         generation: u64,
         result: io::Result<FsSpace>,
+    },
+    SizeDistribution {
+        generation: u64,
+        distribution: Box<SizeDistribution>,
     },
     Refresh {
         generation: u64,
@@ -944,6 +999,8 @@ impl App {
             settings_path,
             details_generation: 0,
             fs_generation: 0,
+            size_generation: 0,
+            size_worker: None,
             scan_config: None,
             space_before: Vec::new(),
             refresh: None,
@@ -1002,6 +1059,16 @@ impl App {
     #[must_use]
     pub const fn category_stats(&self) -> &Categories {
         &self.state.categories_stats
+    }
+
+    /// On-demand size distribution of the current snapshot (STAT-003).
+    ///
+    /// The result is cached: selection and view-root changes leave it
+    /// untouched. A snapshot replacement or a bin-width change invalidates it,
+    /// and it is only computed by [`Command::ComputeSizeDistribution`].
+    #[must_use]
+    pub const fn size_distribution(&self) -> &SizeDistributionState {
+        &self.state.size_distribution
     }
 
     /// Whether [`Command::Back`] can move the view root.
@@ -1244,6 +1311,8 @@ impl App {
                 self.refresh_matches();
             }
             Command::SetTopN(top_n) => self.set_top_n(top_n),
+            Command::SetSizeBinWidth(width) => self.set_size_bin_width(width),
+            Command::ComputeSizeDistribution => self.compute_size_distribution(),
             Command::RequestDetails(id) => self.request_details(id),
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
@@ -1280,6 +1349,10 @@ impl App {
                 Ok(Internal::FsStats { generation, result }) => {
                     self.apply_fs_stats(generation, result);
                 }
+                Ok(Internal::SizeDistribution {
+                    generation,
+                    distribution,
+                }) => self.apply_size_distribution(generation, *distribution),
                 Ok(Internal::Refresh {
                     generation,
                     outcome,
@@ -1917,6 +1990,7 @@ impl App {
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
                 self.state.tree.rebuild(&snapshot, view_root);
+                self.invalidate_size_distribution();
                 self.state.details = DetailsState::default();
                 self.details_generation = self.details_generation.wrapping_add(1);
                 self.refresh_matches();
@@ -1998,6 +2072,7 @@ impl App {
                 if let Some(snapshot) = self.state.snapshot.clone() {
                     self.state.tree.rebuild(&snapshot, root);
                 }
+                self.invalidate_size_distribution();
                 self.state.details = DetailsState::default();
                 self.details_generation = self.details_generation.wrapping_add(1);
                 self.state.fs = FsState::default();
@@ -2373,6 +2448,89 @@ impl App {
         }
         self.state.settings.top_n = top_n;
         self.recompute_largest();
+    }
+
+    /// Sets the size distribution histogram bin width (STAT-003).
+    ///
+    /// `None` selects log2 bins; `Some(width)` selects fixed-width linear bins
+    /// from zero and is clamped to at least
+    /// [`settings::MIN_SIZE_BIN_WIDTH`]. The cached distribution is invalidated
+    /// only when the effective width changes; a selection or view-root change
+    /// never reaches this method.
+    fn set_size_bin_width(&mut self, width: Option<u64>) {
+        let width = width.map(settings::clamp_size_bin_width);
+        if self.state.settings.size_bin_width == width {
+            return;
+        }
+        self.state.settings.size_bin_width = width;
+        self.invalidate_size_distribution();
+    }
+
+    /// Starts an on-demand size distribution computation on a background
+    /// thread (STAT-003).
+    ///
+    /// Without a snapshot the command is refused with a notice. A new request
+    /// supersedes an older one by generation; the older worker keeps running to
+    /// completion but its result is dropped, and it is never joined.
+    fn compute_size_distribution(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        let bin_width = self.state.settings.size_bin_width;
+        self.size_generation = self.size_generation.wrapping_add(1);
+        let generation = self.size_generation;
+        self.state.size_distribution.loading = true;
+        self.state.size_distribution.error = None;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-size-distribution".into())
+            .spawn(move || {
+                let distribution = stats::size_distribution(&snapshot, bin_width);
+                let _ = tx.send(Internal::SizeDistribution {
+                    generation,
+                    distribution: Box::new(distribution),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                // Dropping a superseded worker detaches its thread; only a
+                // completed current result is joined in `apply_size_distribution`.
+                self.size_worker = Some(SizeWorker { generation, handle });
+            }
+            Err(error) => {
+                self.state.size_distribution.loading = false;
+                self.state.size_distribution.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn apply_size_distribution(&mut self, generation: u64, distribution: SizeDistribution) {
+        if generation != self.size_generation {
+            return;
+        }
+        if let Some(worker) = self.size_worker.take() {
+            if worker.generation == generation {
+                let _ = worker.handle.join();
+            } else {
+                self.size_worker = Some(worker);
+            }
+        }
+        self.state.size_distribution.loading = false;
+        self.state.size_distribution.distribution = Some(distribution);
+        self.state.size_distribution.error = None;
+    }
+
+    /// Drops the cached size distribution and any in-flight result (STAT-003).
+    ///
+    /// The worker, if any, is detached rather than joined: it may still be
+    /// running and must never block the UI thread.
+    fn invalidate_size_distribution(&mut self) {
+        self.size_generation = self.size_generation.wrapping_add(1);
+        self.size_worker = None;
+        self.state.size_distribution = SizeDistributionState::default();
     }
 
     /// Recomputes the largest files and directories of the current snapshot

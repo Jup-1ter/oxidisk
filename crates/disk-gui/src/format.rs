@@ -26,6 +26,18 @@ pub fn bytes(count: u64) -> String {
     format!("{whole}.{tenths} {}", UNITS[unit])
 }
 
+/// A non-negative mean in binary units, rounded to the nearest byte
+/// (STAT-003).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the caller only passes a finite non-negative mean in the u64 range"
+)]
+pub fn mean_bytes(value: f64) -> String {
+    bytes(value.round() as u64)
+}
+
 /// A signed byte change with an explicit `+`/`-`; zero has no sign.
 #[must_use]
 pub fn signed_bytes(change: i64) -> String {
