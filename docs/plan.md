@@ -4,11 +4,11 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-03)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off) and M8 (persistence, export, comparison) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. All remaining cards are blocked (T9.2 needs the macOS track), so there is no ready card. The order of cards is the order in `tasks.md`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off) and M8 (persistence, export, comparison) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. M10 (GUI redesign from the developer's hands-on review) is the current focus. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), and the decision to resume macOS for T9.2. The coordinator keeps this line current.
+**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), the decision to resume macOS for T9.2, and **G5**: the Nix package build fails because nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`; the proposed one-line `flake.nix` fix puts `pkg-config`/`zstd.dev` in the package's build inputs (or unsets the variable before the build). The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -199,6 +199,27 @@ Status: complete on Linux (T8.1–T8.3 merged); the later release at M8 awaits t
 - [ ] macOS `.app` bundle (ad-hoc signed), Nix package on `aarch64-darwin` (MAC-008): deferred (ADR-0016)
 - [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions
 - [ ] Packaging for non-Nix distributions as demand appears
+
+## M10 — GUI redesign
+
+Status: in progress. The MVP works but the developer's hands-on review found a
+dated look and thirteen interaction/rendering defects. This milestone replaces
+the ad-hoc styling with one design language and fixes the defects without
+changing the headless app's behavior. The cards are in `tasks.md`.
+
+- [ ] Design foundation and shell (T10.1)
+- [ ] Non-blocking persistence dialogs (T10.2)
+- [ ] Treemap legibility (T10.3)
+- [ ] Window responsiveness and catalog speed (T10.4)
+- [ ] Navigation and search feedback (T10.5)
+- [ ] Tree view rendering stability (T10.6)
+
+**Covers:** UX-001, UX-003, TREE-001/003, MAP-002/005/006/007, FIND-001/003,
+STAT-002, CAT-001/002, SAVE-001/002.
+
+**Exit:** the thirteen findings of the 2026-12-03 review are gone; the GUI
+still drives every action through `Command`s, `scripts/check.sh --quick` is
+green, and the Xvfb benchmark has no regression beyond noise.
 
 ## Backlog (unscheduled)
 

@@ -83,6 +83,90 @@ Crates: flake.nix, packaging
 
 Resume only when the developer says so. Scope per `docs/plan.md` M9.
 
+### T9.3 Nix package build with zstd
+Status: blocked — awaiting G5: nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`, so `zstd-sys` probes pkg-config, which the package build does not provide; add `pkg-config`/`zstd.dev` to the package inputs (and `zstd` to the wrapped runtime) or unset the variable in the package before `cargoBuildHook`
+Needs: T9.1
+Gate: G5
+Crates: flake.nix
+
+`nix flake check` is red on Linux while `cargo`/`clippy`/tests are green. Fix
+the package derivation only; do not weaken the dev shell or the cross clippy.
+
+## M10 — GUI redesign (developer review, 2026-12-03)
+
+Read `docs/architecture.md` §7 and the spec sections named by each card. The
+MVP is functionally complete; this milestone is visual and interaction work
+from the developer's hands-on review. Rendering and input stay in `disk-gui`;
+anything that needs state or policy goes through `disk-app`.
+
+### T10.1 Design foundation and shell
+Status: doing — branch work/T10.1, worktree .worktrees/T10.1
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+One visual language (spacing, typography, surfaces, accent, radii, light and
+dark), a real app bar with grouped primary actions, a navigation/filter bar,
+pane headers and a status bar. Give an explicit pre-scan state when a root is
+chosen but no snapshot exists (#12). The pane focus indicator must not paint
+over headers or text (#13). (UX-001, TREE-001)
+
+### T10.2 Non-blocking persistence dialogs
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui, disk-app
+
+File dialogs run on a worker so the event loop keeps pumping: no "application
+not responding" while the picker is open (#2), and a cancelled dialog never
+reopens from the queued click (#3). Disable the initiating control while a
+dialog is pending and keep save/load/compare/export notices unchanged.
+(SAVE-001/002)
+
+### T10.3 Treemap legibility
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui, disk-app
+
+Hover text that wraps paths at component boundaries instead of one character
+per line (#4). Distinct fills and visible gutters in Type, Age and Depth so
+adjacent cells never merge (#5), including cells at the same depth. Invalidate
+cached galleys on theme and DPI changes so labels survive a theme switch
+(#11). (MAP-002, MAP-005, UX-001)
+
+### T10.4 Window responsiveness and catalog speed
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui, disk-app
+
+Statistics adapts to resizing with scrolling and a responsive layout (#6).
+Catalog matches is computed once per snapshot and the table is virtualized, so
+opening or scrolling it is not O(nodes × rules) per frame (#7). (STAT-002,
+CAT-001/002)
+
+### T10.5 Navigation and search feedback
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui, disk-app
+
+Mouse buttons 4/5 drive Back/Forward (#8). "Reveal in tree" expands ancestors
+and scrolls the selected file into view (#9). Search shows that it is running
+and reports a result count; typing is debounced so large snapshots stay
+responsive (#10). (MAP-006/007, TREE-002, FIND-001/003)
+
+### T10.6 Tree view rendering stability
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui
+
+Stable row and header metrics; no clipped glyphs or fragments while scrolling
+a fully expanded tree (#11), and no focus outline overlapping column titles
+(#13). Keep the table virtualized. (TREE-001/003)
+
 ## Done
 
 Commit hashes are from the experiment card log (M1–M2) and the commit subjects (M4). Plan and measurements: `docs/plan.md`, `docs/measurements.md`.
