@@ -1,6 +1,6 @@
 # 0010 — Safe recursive removal
 
-- Status: accepted (Linux); macOS behaviour to verify on the Mac
+- Status: accepted (Linux); macOS behaviour to verify on the Mac (deferred, ADR-0016)
 - Date: 2026-11-29
 - Requirements: CLEAN-040, CLEAN-041, CLEAN-042, CLEAN-033, REL-002, UX-002
 - Supersedes / superseded by: -

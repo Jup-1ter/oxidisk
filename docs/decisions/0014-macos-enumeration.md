@@ -1,6 +1,6 @@
 # 0014 — macOS directory enumeration
 
-- Status: proposed (decided for implementation; acceptance after the Mac benchmark)
+- Status: proposed (decided for implementation; acceptance after the Mac benchmark, which is suspended, ADR-0016)
 - Date: 2026-11-29
 - Requirements: PERF-001, MAC-003, SCAN-010
 - Supersedes / superseded by: -

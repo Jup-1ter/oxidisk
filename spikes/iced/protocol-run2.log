@@ -1,3 +1,0 @@
-protocol check: treemap pane 1000x900 (expected 1000x900), root cells 53722, rows 21, layout 3.7 ms, tree gen+rows 132 ms
-error: XDG_RUNTIME_DIR is invalid or not set in the environment.
-startup to first frame: 283 ms

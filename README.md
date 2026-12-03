@@ -1,12 +1,12 @@
 # Disk Analyzer
 
-A desktop application to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. Base platforms: Linux (FHS and NixOS) and macOS (Apple Silicon).
+A desktop application to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. Target: Linux (FHS and NixOS); macOS is suspended (ADR-0016).
 
-Status: early development (milestone M0). Nothing is usable yet.
+Status: Linux MVP in progress. The scanner, the CLI and the read-only explorer GUI (`disk-analyzer`) work on Linux; cleanup is not implemented yet.
 
 - Requirements: [docs/spec.md](docs/spec.md)
 - Architecture: [docs/architecture.md](docs/architecture.md)
-- Plan and progress: [docs/plan.md](docs/plan.md)
+- Plan: [docs/plan.md](docs/plan.md); task state: [docs/tasks.md](docs/tasks.md)
 - Testing: [docs/testing.md](docs/testing.md)
 - Decisions: [docs/decisions/](docs/decisions/README.md)
 - Contributor and agent rules: [AGENTS.md](AGENTS.md)
@@ -17,7 +17,10 @@ Status: early development (milestone M0). Nothing is usable yet.
 nix develop                 # or direnv with `use flake`
 scripts/check.sh            # all required checks
 scripts/check.sh --quick    # without nix flake check and cargo-deny
+scripts/status.sh           # where the work stopped (no dev shell needed)
 ```
+
+With an AI agent (Claude Code, OpenCode): open the repository and say "continue". The agent becomes the coordinator, finds the state with `scripts/status.sh` and resumes ([docs/coordinator.md](docs/coordinator.md)).
 
 ## License
 

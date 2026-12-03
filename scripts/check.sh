@@ -2,6 +2,7 @@
 # Required checks (docs/testing.md §8). Run inside the dev shell:
 #   nix develop -c scripts/check.sh            all checks
 #   nix develop -c scripts/check.sh --quick    skip nix flake check and cargo-deny
+# Both modes also run scripts/check-docs.sh (links, spec IDs, docs/tasks.md, ADR status lines).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -31,6 +32,9 @@ no_warnings() {
   fi
   rm -f "$log"
 }
+
+step "docs"
+scripts/check-docs.sh
 
 step "cargo fmt"
 cargo fmt --all --check

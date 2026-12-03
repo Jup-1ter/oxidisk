@@ -1,10 +1,9 @@
 //! Benchmark mode: a synthetic snapshot and the frame-interval timer.
 //!
-//! The protocol follows the GUI spike (`spikes/README.md`): a fixed warm-up,
-//! deterministic hover and zoom actions, and nearest-rank percentiles of the
-//! interval between frame starts. The tree generator is re-implemented here
-//! rather than imported from `spikes/common`, which is not part of the
-//! workspace (T4.7). Measurements are labelled software rendering when run
+//! The protocol follows the former GUI spike (ADR-0008; its final state is in
+//! git at `ac59fd9`): a fixed warm-up, deterministic hover and zoom actions,
+//! and nearest-rank percentiles of the interval between frame starts. The tree
+//! generator is re-implemented here rather than shared with the spike (T4.7). Measurements are labelled software rendering when run
 //! under Xvfb; they say nothing about real hardware.
 
 use std::ffi::OsStr;

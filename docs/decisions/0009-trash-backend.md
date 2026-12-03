@@ -1,6 +1,6 @@
 # 0009 — Trash backend
 
-- Status: accepted for Linux; proposed for macOS (API facts to verify on the Mac)
+- Status: accepted for Linux; proposed for macOS (API facts to verify on the Mac; macOS deferred, ADR-0016)
 - Date: 2026-11-29
 - Requirements: CLEAN-030, CLEAN-031, CLEAN-033, MAC-006, PLAT-004, UX-002
 - Supersedes / superseded by: -

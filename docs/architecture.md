@@ -1,6 +1,6 @@
 # Disk Analyzer — Architecture
 
-Status: draft v0.4 (v0.4: ADR-0005/0007/0009–0015 decided, see decisions/) · Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code.
+Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code. macOS is suspended (ADR-0016): the macOS parts describe the intended design, not verified code.
 
 ## 1. Principles
 
@@ -266,7 +266,7 @@ Candidates for the spike: GPUI, egui/eframe, iced, Slint. GTK4 and Tauri are not
 7. Feasibility of automated UI tests.
 8. License compatibility with `MIT OR Apache-2.0` (ADR-0001), including Slint's license terms.
 
-The spike code is throwaway and lives outside the workspace (`spikes/<candidate>/`). Interactive criteria (feel, text quality, input latency) are judged by the developer on real hardware; measurable criteria are recorded by the spike itself.
+The spike code was throwaway and lived outside the workspace; it was removed on 2026-12-03 (ADR-0008 holds the result; the final state is in git at `ac59fd9`). Interactive criteria (feel, text quality, input latency) are judged by the developer on real hardware; measurable criteria are recorded by the spike itself.
 
 Output: ADR-0008 with a decision table. The headless `disk-app` makes the decision reversible at the cost of rewriting `disk-gui` only.
 

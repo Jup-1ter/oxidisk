@@ -1,6 +1,6 @@
 # 0011 — Managed region detection
 
-- Status: accepted (macOS list to verify on the Mac)
+- Status: accepted (macOS list to verify on the Mac; deferred, ADR-0016)
 - Date: 2026-11-29
 - Requirements: CLEAN-043, MAC-005, PKG-001, PKG-003
 - Supersedes / superseded by: -

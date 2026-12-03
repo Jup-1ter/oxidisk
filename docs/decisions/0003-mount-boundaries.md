@@ -1,6 +1,7 @@
 # 0003 — Mount and filesystem boundary detection
 
-- Status: proposed
+- Status: accepted (Linux part implemented and oracle-checked since M1; macOS amendment accepted by the developer 2026-12-01, see Amendment below; macOS is frozen, ADR-0016)
+- Decided by: developer (macOS amendment, 2026-12-01; the Linux part has no recorded acceptance date and was taken as accepted when this field was corrected, 2026-12-03)
 - Date: 2026-11-29
 - Requirements: SCAN-014, SCAN-017, MAC-001
 - Supersedes / superseded by: -

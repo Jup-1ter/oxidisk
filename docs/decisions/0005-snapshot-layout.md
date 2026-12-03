@@ -1,6 +1,6 @@
 # 0005 — Snapshot layout and metric semantics
 
-- Status: accepted (item 10 added 2026-12-02)
+- Status: accepted (item 10 added 2026-12-02; its macOS part is deferred, ADR-0016)
 - Date: 2026-11-29
 - Requirements: METR-003, METR-004, METR-010…012, MAC-003, SCAN-031, SCAN-032, MEM-001, PERF-003
 - Supersedes / superseded by: -

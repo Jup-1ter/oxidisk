@@ -58,6 +58,8 @@ Runner-up: **Slint**, if the developer accepts its royalty-free license (amendin
 
 ## Verification
 
+Note (2026-12-03): the `spikes/` tree named below was removed. Every file in it is at commit `ac59fd9` (`git show ac59fd9:spikes/PARITY.md`). Step 2 below (Mac) is suspended, ADR-0016; step 1 is gate G4.
+
 Done (sandbox): all four prototypes built and ran under Xvfb; screenshots in `spikes/*/shots/`; round-1 benchmarks in `spikes/*/bench*.json`; round-2 parity audit and protocol-v2 runs in `spikes/PARITY.md` and `spikes/*/protocol-run*.{json,load,log}`.
 
 Required before acceptance (developer):

@@ -1,4 +1,4 @@
-//! Builder validation and snapshot accessors (playbook T2.1).
+//! Builder validation and snapshot accessors (card T2.1).
 
 // Test fixtures use short node names (`a`, `x`, …) because the assertions read
 // like the tree diagram next to them; splitting the fixture would obscure that.

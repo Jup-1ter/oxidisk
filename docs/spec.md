@@ -1,6 +1,6 @@
 # Disk Analyzer — Specification
 
-Status: draft v0.3 (v0.3: macOS became a base platform) · Replaces: `plan.md` v0.1 (monolith) · See also: [architecture](architecture.md), [plan](plan.md), [testing](testing.md), [decisions](decisions/README.md)
+Living document; macOS is suspended (ADR-0016). See also: [architecture](architecture.md), [plan](plan.md), [testing](testing.md), [decisions](decisions/README.md)
 
 ## 0. How to read this document
 
@@ -34,7 +34,7 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 
 ## 3. Platform policy
 
-- **PLAT-001** [M0] The base platforms are Linux (FHS-layout systems and NixOS) and macOS. Both are implemented from the same milestones; a milestone's exit criteria MUST pass on both (macOS verification procedure: testing.md §9).
+- **PLAT-001** [M0] The base platforms are Linux (FHS-layout systems and NixOS) and macOS. Amended by ADR-0016 (2026-12-03): while macOS is suspended, a milestone's exit criteria MUST pass on Linux only; the macOS code is kept compiling (cross clippy) and is not verified. The earlier macOS procedure is in `docs/macos/`.
 - **PLAT-006** [M0] macOS target: Apple Silicon (`aarch64-apple-darwin`), macOS 14 or later. Intel Macs are not targeted; code SHOULD NOT preclude them.
 - **PLAT-002** [M0] Crates above the platform layer MUST NOT use OS-specific APIs (`std::os::unix`, `libc`, …). OS access goes through ports defined in `disk-core` (see architecture §3).
 - **PLAT-003** [M1] File names and paths MUST be carried as `OsString`/`PathBuf` end to end. Non-UTF-8 names MUST be representable, searchable and displayable (lossy rendering with a visible indicator).
@@ -44,6 +44,8 @@ Ideas from existing analyzers (QDirStat, Disktree and similar) may inform the de
 - **GUI-002** [M0] All application state and logic MUST live outside the GUI crate (headless `disk-app`), so the GUI framework stays replaceable.
 
 ### 3.1 macOS specifics
+
+Deferred while macOS is suspended (ADR-0016): no milestone schedules MAC-001…008. They stay as the requirements for the day macOS resumes.
 
 Facts behind these requirements are from memory and MUST be verified on a Mac before the related ADR is accepted.
 

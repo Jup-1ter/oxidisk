@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Throwaway GUI spike packages (architecture §10); each is its own workspace.
-exclude = ["spikes"]
 
 [workspace.package]
 version = "0.0.0"
