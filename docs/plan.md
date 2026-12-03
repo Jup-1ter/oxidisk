@@ -4,7 +4,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-03)
 
-**Goal: a Linux MVP** (ADR-0016). MVP = release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1). Release 0.2 = M5 (cleanup, Linux only) follows immediately. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). MVP = release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1). M5 (cleanup, Linux only) is complete; release 0.2 awaits the developer's release decision, and M6 is the next ready work. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
@@ -139,6 +139,8 @@ Record the outcome in this section.
 
 
 ## M5 — Cleanup → release 0.2
+
+Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews/`); release 0.2 awaits the developer's release decision.
 
 **Goal:** safe deletion with review.
 

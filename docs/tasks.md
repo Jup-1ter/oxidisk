@@ -37,80 +37,6 @@ Note (coordinator, 2026-12-03): the branch is ready at `work/T9.1` (commits `179
 
 Every M5 card ends with: work on a branch `work/<card>` in a worktree (coordinator.md §5), report, and **gate G3**: an independent review verdict file in `docs/reviews/` before the branch is merged to `main`. Read AGENTS.md "Safety-critical code" and testing.md §6 before each card. No destructive code path may be reachable in a macOS build while macOS is suspended.
 
-### T5.1 Managed regions
-Status: done — merged from work/T5.1, review docs/reviews/T5.1.md (approve)
-Needs: T4.10
-Gate: G3
-Crates: disk-core, disk-platform-linux, disk-app
-
-Read: ADR-0011. Do: `disk_core::managed` types and matching; `builtin_managed_regions()` in `disk-platform-linux` (detection with a root-path parameter for tests; the macOS crate is frozen, see AGENTS.md "macOS is suspended"); config additions in settings. Tests per ADR-0011 Consequences. (CLEAN-043)
-
-### T5.1a Wire managed regions into the app
-Status: done — merged from work/T5.1a, review docs/reviews/T5.1a.md (approve)
-Needs: T5.1
-Gate: G3
-Crates: disk-app, disk-gui
-
-Do: `Platform` carries the effective `ManagedRegions` (empty default plus a builder, like its other services); the Linux composition root builds them from `builtin_managed_regions(Path::new("/"))` plus `Settings::user_managed_regions()`. Drop user regions whose prefix is empty or not absolute and report them as a notice instead of silently matching everything, and close the non-blocking items of the T5.1 review (`docs/reviews/T5.1.md`): the ordering contract stated plainly, all four built-in hints asserted, a negative settings test for a malformed `[[managed_region]]` table. Tests: built-ins come first and a user table cannot remove one; a bad user prefix is dropped with a notice; the bench platform has an empty list. (CLEAN-043, PKG-003)
-
-### T5.2 `disk-cleanup` plan and guards
-Status: done — merged from work/T5.2, review docs/reviews/T5.2.md (approve)
-Needs: T5.1
-Gate: G3
-Crates: disk-cleanup (new)
-
-Do: crate `crates/disk-cleanup` (deps: `disk-core`, `thiserror`). `Marks` (set of `NodePath`) → `Plan { items: Vec<PlanItem { node, path, method, estimate, warnings, refusal: Option<Refusal> }> }` via `selection::normalize`. Guards, each returning a `Refusal` with reason: scan root; filesystem root (node is a root of a `filesystems` entry or has `MOUNT_BOUNDARY`); mount point; outside tree (path does not resolve in the snapshot); managed region; inside a package (warning, not refusal, MAC-004). Estimates: measured `alloc_total`; warnings list per METR-021 (external links flag; dataless; same-filesystem trash; filesystem types with reflink/clone/snapshot/compression capability: btrfs, xfs, zfs, apfs → generic "shared blocks possible" warning). Tests: one positive and one negative test per guard and per warning. (CLEAN-010, CLEAN-011, CLEAN-040, CLEAN-043, METR-020, METR-021)
-
-### T5.2a `FileId` volume identity on Linux (prerequisite for T5.3)
-Status: done — merged from work/T5.2a, review docs/reviews/T5.2a.md (approve)
-Needs: T4.10
-Gate: G3
-Crates: disk-core, disk-scan, disk-platform-linux, docs/decisions
-
-Read: ADR-0005 item 10, `crates/disk-core/src/ports.rs` (`FileId`), `crates/disk-scan/src/walk.rs` (`note_links`). Do (Linux only, macOS part deferred by ADR-0016): add a test that on Linux `FileId.volume == st_dev` for scanned entries, and record in ADR-0005 item 10 (dated amendment, not a rewrite) that the macOS volume identity (`statfs` fsid) is deferred and that no destructive code path may be reachable on macOS while it is suspended. Do not change the `nlink > 1` condition, the snapshot format or the dedup algorithm. Why it stays a card: CLEAN-041 re-verifies this identity before deletion, so T5.3 must rest on a stated, tested identity. (METR-010, METR-011, CLEAN-041)
-
-Coordinator decision 2026-12-03: the identity is produced by the Linux reader (already covered next to `dir_reader.rs`) and carried by the scanner, so the integration test belongs in `crates/disk-platform-linux/tests/`, Linux-gated, with `disk-scan` as a Linux dev-dependency there; `disk-platform-linux` was missing from this card's Crates and is added.
-
-### T5.3 `Remover`
-Status: done — merged from work/T5.3, review docs/reviews/T5.3.md (approve)
-Needs: T5.2a
-Gate: G3
-Crates: disk-platform-unix, disk-platform-linux, disk-core (approved `RemoveError`)
-
-Read: ADR-0010 (all). Do: `disk_platform_unix::remove::UnixRemover` exactly per ADR-0010 §1–7, including the approved `RemoveError` port change; re-export from `disk-platform-linux`; the macOS crate re-exports nothing while frozen. Tests: every case listed in ADR-0010 Consequences, all inside `TempDir`, `allowed_root` = the temp dir. Stop if: any test needs a real path outside a temp dir. (CLEAN-040, CLEAN-041, CLEAN-042)
-
-### T5.4 Trash backend (Linux)
-Status: done — merged from work/T5.4, review docs/reviews/T5.4.md (approve)
-Needs: T4.10
-Gate: G3
-Crates: disk-platform-linux
-
-Read: ADR-0009. Do: Linux backend per ADR-0009 (tests with `XDG_DATA_HOME` in a temp dir; the env var is set only in a child process or with a constructor parameter, never globally in the test process). macOS backend: deferred (ADR-0016). The macOS composition root must report trash and remover as unavailable so the cleanup UI is hidden there (PLAT-004). (CLEAN-030, CLEAN-031)
-
-### T5.5 Executor
-Status: done — merged from work/T5.5, review docs/reviews/T5.5.md (approve)
-Needs: T5.2, T5.3, T5.4
-Gate: G3
-Crates: disk-cleanup
-
-Do: `disk_cleanup::execute(plan, method, platform, cancel, on_progress) -> Report` with per-item outcome `Done | Skipped(reason) | Failed(reason)` (REL-002): re-run guards, re-verify identity through `Remover` (CLEAN-041), trash or remove, never fall back from trash to permanent; cancel between items. `allowed_root` = canonicalized scan root. Tests: mixed plan in a temp dir (done, refused, identity changed, failed due to read-only dir); cancel mid-plan. (CLEAN-002, CLEAN-030, CLEAN-041, REL-002, UX-002)
-
-### T5.6 Partial rescan and snapshot replacement
-Status: done — merged from work/T5.6 (d534bb9), review docs/reviews/T5.6.md (approve)
-Needs: T5.5
-Gate: G3
-Crates: disk-core, disk-app
-
-Read: ADR-0005 §9. Do: `Snapshot::with_subtrees_replaced`; app rescans the parents of done items with the same `ScanConfig` restricted to them; free-space delta via `FsStats` before/after with the METR-020 caveat. Tests: replacement equals a full rescan of the same fake tree (`same_content_as`) after deleting and adding entries, including hard-link groups whose canonical name was deleted. (CLEAN-050, METR-020)
-
-### T5.7 Review UI
-Status: done — merged from work/T5.7 (1843b49), review docs/reviews/T5.7.md (approve)
-Needs: T5.5, T5.6
-Gate: G3
-Crates: disk-app, disk-gui
-
-Do: app commands `Mark`, `Unmark`, `OpenReview`, `ConfirmTrash`, `ConfirmPermanent` (second confirmation listing paths, CLEAN-032), `CancelReview`; GUI Review screen per CLEAN-011, marks overlay on the treemap, report screen. Tests: scripted app tests; GUI by screenshot. (CLEAN-002, CLEAN-011, CLEAN-031, CLEAN-032)
-
 ## M6 — analytics
 
 Each view navigates to the object via `SelectId` + `ZoomTo`. Tests: each statistic against a brute-force computation on random fake trees. (STAT-001…004, FS-002, FIND-001/002, TREE-004, MAP-003)
@@ -283,3 +209,12 @@ Commit hashes are from the experiment card log (M1–M2) and the commit subjects
 | T4.7 | `e4f647c` | Tree view and treemap rendering |
 | T4.8 | `3bea539` | macOS specifics (frozen, ADR-0016) |
 | T4.9 | `0650ac0` | Themes, HiDPI, strings |
+| T5.1 | `869deb5` | Managed regions (Linux) |
+| T5.1a | `de09b1c` | Managed regions wired into the app |
+| T5.2 | `dc5541f` | `disk-cleanup` plan and guards |
+| T5.2a | `1fd111d` | `FileId` volume identity on Linux |
+| T5.3 | `a4e8331` | `Remover` per ADR-0010 |
+| T5.4 | `2f56f32` | Freedesktop trash backend (Linux) |
+| T5.5 | `933f085` | Executor with per-item outcomes |
+| T5.6 | `946fd76` | Partial rescan and snapshot replacement |
+| T5.7 | `2d69616` | Review UI and report |
