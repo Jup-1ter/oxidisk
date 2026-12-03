@@ -14,6 +14,7 @@ rustix.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+disk-scan.workspace = true
 tempfile.workspace = true
 rustix = { workspace = true, features = ["process"] }
 
