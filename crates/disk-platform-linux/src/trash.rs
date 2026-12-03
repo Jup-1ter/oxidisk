@@ -23,7 +23,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use disk_core::ports::{EntryKind, FsToken, MountTable, TrashBackend, TrashSupport};
+use disk_core::ports::{EntryKind, MountTable, TrashBackend, TrashSupport};
 use disk_platform_unix::{OpenDir, kind_from_mode};
 use rustix::fs::{Access, AtFlags, CWD, Mode, OFlags, Stat};
 use rustix::io::Errno;
@@ -93,7 +93,7 @@ impl LinuxTrash {
             }
         }
         std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
+            .filter(|home| Path::new(home).is_absolute())
             .map(|home| Self::new(PathBuf::from(home).join(".local").join("share")))
     }
 }
@@ -226,15 +226,35 @@ impl<M: MountTable, D: DeviceProbe> LinuxTrash<M, D> {
     }
 
     /// The mount point of the filesystem holding `path` (ADR-0009).
+    ///
+    /// Mounts are matched by the `st_dev` of their mount point, never by the
+    /// mountinfo `major:minor`: on btrfs a subvolume has its own anonymous
+    /// `st_dev`, so the two are not comparable (ADR-0003).
     fn top_for(&self, path: &Path, device: u64) -> Result<PathBuf, ChoiceError> {
         let mounts = self.mounts.mounts().map_err(ChoiceError::Io)?;
-        mounts
-            .iter()
-            .filter(|mount| mount.filesystem == FsToken::new(device))
-            .filter(|mount| path.starts_with(&mount.mount_point))
-            .max_by_key(|mount| mount.mount_point.as_os_str().len())
-            .map(|mount| mount.mount_point.clone())
-            .ok_or_else(|| infeasible("no same-filesystem trash exists for the item's filesystem"))
+        let mut best: Option<PathBuf> = None;
+        for mount in &mounts {
+            if !path.starts_with(&mount.mount_point) {
+                continue;
+            }
+            match self.devices.device(&mount.mount_point) {
+                Ok(mount_device) if mount_device == device => {
+                    if best.as_ref().is_none_or(|current| {
+                        mount.mount_point.as_os_str().len() > current.as_os_str().len()
+                    }) {
+                        best = Some(mount.mount_point.clone());
+                    }
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => return Err(ChoiceError::Io(error)),
+            }
+        }
+        best.ok_or_else(|| infeasible("no same-filesystem trash exists for the item's filesystem"))
     }
 }
 

@@ -8,6 +8,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -23,21 +24,28 @@ use disk_platform_linux::{DeviceProbe, LinuxTrash};
 
 /// Device seam with synthetic `st_dev` values (ADR-0009 Consequences).
 struct FakeDevices {
-    /// Parent of the item under test.
-    parent: PathBuf,
-    /// Synthetic `st_dev` for that parent.
-    device: u64,
+    /// Synthetic `st_dev` for named paths.
+    devices: BTreeMap<PathBuf, u64>,
     /// Synthetic `st_dev` for everything else.
     default_device: u64,
 }
 
+impl FakeDevices {
+    fn new(devices: impl IntoIterator<Item = (PathBuf, u64)>, default_device: u64) -> Self {
+        Self {
+            devices: devices.into_iter().collect(),
+            default_device,
+        }
+    }
+}
+
 impl DeviceProbe for FakeDevices {
     fn device(&self, path: &Path) -> io::Result<u64> {
-        if path == self.parent {
-            Ok(self.device)
-        } else {
-            Ok(self.default_device)
-        }
+        Ok(self
+            .devices
+            .get(path)
+            .copied()
+            .unwrap_or(self.default_device))
     }
 }
 
@@ -237,11 +245,7 @@ fn probe_is_infeasible_without_a_same_filesystem_trash() {
     let trash = LinuxTrash::with_seams(
         &data_home,
         FakeMounts(Vec::new()),
-        FakeDevices {
-            parent: top,
-            device: 1,
-            default_device: 2,
-        },
+        FakeDevices::new([(top, 1)], 2),
     );
     match trash.probe(&item) {
         TrashSupport::Infeasible { reason } => {
@@ -265,11 +269,7 @@ fn item_on_another_filesystem_uses_the_top_trash_with_a_relative_path() {
     let item = item_dir.join("file");
     fs::write(&item, b"x").unwrap();
 
-    let devices = FakeDevices {
-        parent: item_dir,
-        device: 1,
-        default_device: 2,
-    };
+    let devices = FakeDevices::new([(top.clone(), 1), (item_dir, 1)], 2);
     let trash = LinuxTrash::with_seams(&data_home, FakeMounts(vec![mount_at(&top, 1)]), devices);
 
     assert_eq!(
@@ -293,6 +293,41 @@ fn item_on_another_filesystem_uses_the_top_trash_with_a_relative_path() {
 
 // covers: CLEAN-030
 #[test]
+fn mountinfo_device_differs_from_the_mount_point_st_dev() {
+    let (_tmp, root) = temp_root();
+    let data_home = root.join("data");
+    let top = root.join("top");
+    fs::create_dir_all(&top).unwrap();
+    let item = top.join("file");
+    fs::write(&item, b"x").unwrap();
+
+    // The btrfs shape (ADR-0003): mountinfo reports the superblock's
+    // `major:minor` (99), while the subvolume's `st_dev` is 1 for both the
+    // mount point and the item's parent. The mount must be found by the
+    // mount point's `st_dev`, not by the mountinfo token.
+    let trash = LinuxTrash::with_seams(
+        &data_home,
+        FakeMounts(vec![mount_at(&top, 99)]),
+        FakeDevices::new([(top.clone(), 1)], 2),
+    );
+    assert_eq!(
+        trash.probe(&item),
+        TrashSupport::Feasible {
+            same_filesystem: true
+        }
+    );
+    trash.trash(&item).unwrap();
+
+    let uid = rustix::process::getuid().as_raw();
+    assert_eq!(
+        fs::read(top.join(format!(".Trash-{uid}")).join("files").join("file")).unwrap(),
+        b"x"
+    );
+    assert!(!data_home.exists(), "the home trash must not be used");
+}
+
+// covers: CLEAN-030
+#[test]
 fn uses_dot_trash_uid_when_dot_trash_is_a_real_sticky_directory() {
     let (_tmp, root) = temp_root();
     let data_home = root.join("data");
@@ -306,11 +341,7 @@ fn uses_dot_trash_uid_when_dot_trash_is_a_real_sticky_directory() {
     let trash = LinuxTrash::with_seams(
         &data_home,
         FakeMounts(vec![mount_at(&top, 1)]),
-        FakeDevices {
-            parent: top.clone(),
-            device: 1,
-            default_device: 2,
-        },
+        FakeDevices::new([(top.clone(), 1)], 2),
     );
     trash.trash(&item).unwrap();
 
@@ -337,11 +368,7 @@ fn a_symlink_named_dot_trash_is_not_followed() {
     let trash = LinuxTrash::with_seams(
         &data_home,
         FakeMounts(vec![mount_at(&top, 1)]),
-        FakeDevices {
-            parent: top.clone(),
-            device: 1,
-            default_device: 2,
-        },
+        FakeDevices::new([(top.clone(), 1)], 2),
     );
     trash.trash(&item).unwrap();
 
@@ -371,11 +398,7 @@ fn a_dot_trash_without_the_sticky_bit_falls_back_to_the_private_trash() {
     let trash = LinuxTrash::with_seams(
         &data_home,
         FakeMounts(vec![mount_at(&top, 1)]),
-        FakeDevices {
-            parent: top.clone(),
-            device: 1,
-            default_device: 2,
-        },
+        FakeDevices::new([(top.clone(), 1)], 2),
     );
     trash.trash(&item).unwrap();
 
