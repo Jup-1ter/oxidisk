@@ -51,9 +51,10 @@ impl ManagedRegion {
 
 /// An ordered list of managed regions (ADR-0011 §1).
 ///
-/// The first region that manages a path wins, so a specific region added by
-/// the user can be placed before a broader one only by the code that builds
-/// the list; the built-in set comes first.
+/// The order is the matching order and is chosen by the code that builds the
+/// list: the built-in regions come first and user regions are appended, so a
+/// user region can neither shadow nor narrow a built-in one. The first region
+/// that manages a path wins.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ManagedRegions {
     regions: Vec<ManagedRegion>,

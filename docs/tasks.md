@@ -46,7 +46,7 @@ Crates: disk-core, disk-platform-linux, disk-app
 Read: ADR-0011. Do: `disk_core::managed` types and matching; `builtin_managed_regions()` in `disk-platform-linux` (detection with a root-path parameter for tests; the macOS crate is frozen, see AGENTS.md "macOS is suspended"); config additions in settings. Tests per ADR-0011 Consequences. (CLEAN-043)
 
 ### T5.1a Wire managed regions into the app
-Status: doing — branch work/T5.1a, worktree .worktrees/T5.1a
+Status: done — merged from work/T5.1a, review docs/reviews/T5.1a.md (approve)
 Needs: T5.1
 Gate: G3
 Crates: disk-app, disk-gui

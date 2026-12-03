@@ -17,6 +17,8 @@ use disk_app::{
     App, Category, ColourScheme, Command, Metric, Platform, ScanBackend, SettingsError, Theme,
 };
 use disk_core::ports::{ConfigDirs, MountInfo};
+#[cfg(target_os = "linux")]
+use disk_platform_linux::builtin_managed_regions;
 use disk_scan::fake::{FakeFs, FakeFsBuilder};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
 
@@ -156,4 +158,107 @@ fn saving_without_a_config_directory_reports_an_error() {
     assert_eq!(app.settings_path(), None);
     app.handle(Command::SaveSettings);
     assert!(has_notice(&app, Msg::SettingsSaveFailed));
+}
+
+// covers: CLEAN-043, PKG-003
+#[cfg(target_os = "linux")]
+#[test]
+fn builtin_regions_come_first_and_a_user_region_cannot_remove_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings::path_in(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "[[managed_region]]\nprefix = \"/nix/store\"\nowner = \"User\"\n",
+    )
+    .unwrap();
+
+    let fs = fake_fs();
+    let mounts = fs.mounts().to_vec();
+    let app = App::new(
+        Platform::new(Box::new(FakeBackend { fs, mounts }))
+            .with_config(Box::new(TestConfig {
+                dir: dir.path().to_path_buf(),
+            }))
+            .with_managed_regions(builtin_managed_regions(Path::new("/"))),
+        Arc::new(|| {}),
+    );
+
+    let regions = app.managed_regions();
+    assert_eq!(regions.regions()[0].prefix, PathBuf::from("/nix/store"));
+    assert_eq!(regions.regions()[0].owner, "Nix");
+    let managed = regions
+        .owner_of(Path::new("/nix/store/abc"))
+        .expect("the built-in region still matches");
+    assert_eq!(managed.owner, "Nix");
+    let user = regions
+        .regions()
+        .last()
+        .expect("the user region is appended");
+    assert_eq!(user.prefix, PathBuf::from("/nix/store"));
+    assert_eq!(user.owner, "User");
+    assert!(!has_notice(&app, Msg::ManagedRegionsDropped));
+}
+
+// covers: CLEAN-043, PKG-003
+#[cfg(target_os = "linux")]
+#[test]
+fn invalid_user_prefixes_are_dropped_with_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings::path_in(dir.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        concat!(
+            "[[managed_region]]\n",
+            "prefix = \"\"\n",
+            "owner = \"Empty\"\n",
+            "\n",
+            "[[managed_region]]\n",
+            "prefix = \"opt/rel\"\n",
+            "owner = \"Rel\"\n",
+            "\n",
+            "[[managed_region]]\n",
+            "prefix = \"/opt/ok\"\n",
+            "owner = \"Ok\"\n",
+        ),
+    )
+    .unwrap();
+
+    let fs = fake_fs();
+    let mounts = fs.mounts().to_vec();
+    let app = App::new(
+        Platform::new(Box::new(FakeBackend { fs, mounts }))
+            .with_config(Box::new(TestConfig {
+                dir: dir.path().to_path_buf(),
+            }))
+            .with_managed_regions(builtin_managed_regions(Path::new("/"))),
+        Arc::new(|| {}),
+    );
+
+    let regions = app.managed_regions();
+    assert!(
+        regions.owner_of(Path::new("/home/u")).is_none(),
+        "the empty prefix must not manage every path"
+    );
+    assert!(
+        regions
+            .regions()
+            .iter()
+            .all(|region| !region.prefix.as_os_str().is_empty() && region.prefix.is_absolute())
+    );
+    let ok = regions
+        .owner_of(Path::new("/opt/ok/cache"))
+        .expect("the valid user region is appended");
+    assert_eq!(ok.owner, "Ok");
+
+    let notice = app
+        .state()
+        .messages
+        .iter()
+        .find(|notice| notice.msg == Msg::ManagedRegionsDropped)
+        .expect("the dropped regions are reported");
+    let detail = notice.detail.as_deref().expect("the notice names them");
+    assert!(detail.contains("empty prefix"), "{detail}");
+    assert!(detail.contains("not absolute: opt/rel"), "{detail}");
 }

@@ -9,10 +9,13 @@ use disk_core::ports::{EntryError, EntryErrorKind, MountTable as _};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
 
 #[cfg(target_os = "linux")]
+use std::path::Path;
+
+#[cfg(target_os = "linux")]
 use disk_platform_linux::{
     LinuxConfigDirs as HostConfigDirs, LinuxDirReader as HostDirReader,
     LinuxFsStats as HostFsStats, LinuxMetadata as HostMetadata, LinuxMountTable as HostMountTable,
-    LinuxOpener as HostOpener,
+    LinuxOpener as HostOpener, builtin_managed_regions,
 };
 #[cfg(target_os = "macos")]
 use disk_platform_macos::{
@@ -24,13 +27,15 @@ use disk_platform_macos::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[must_use]
 pub fn platform() -> Option<Platform> {
-    Some(
-        Platform::new(Box::new(HostScan))
-            .with_metadata(Box::new(HostMetadata))
-            .with_fs_stats(Box::new(HostFsStats))
-            .with_opener(Box::new(HostOpener))
-            .with_config(Box::new(HostConfigDirs)),
-    )
+    let platform = Platform::new(Box::new(HostScan))
+        .with_metadata(Box::new(HostMetadata))
+        .with_fs_stats(Box::new(HostFsStats))
+        .with_opener(Box::new(HostOpener))
+        .with_config(Box::new(HostConfigDirs));
+    // Linux has built-in regions; macOS keeps the empty default (ADR-0016).
+    #[cfg(target_os = "linux")]
+    let platform = platform.with_managed_regions(builtin_managed_regions(Path::new("/")));
+    Some(platform)
 }
 
 /// Platform services for the host OS, or `None` when it has no scanner yet.
@@ -65,5 +70,23 @@ impl ScanBackend for HostScan {
         };
         let reader = HostDirReader::new();
         disk_scan::scan(&reader, &mounts, config, cancel, on_event)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    // covers: CLEAN-043
+    #[test]
+    fn the_linux_platform_carries_the_builtin_regions_with_all_hints() {
+        let platform = platform().expect("linux has a platform");
+        let hints: Vec<&str> = platform
+            .managed_regions
+            .regions()
+            .iter()
+            .map(|region| region.hint.as_str())
+            .collect();
+        assert_eq!(hints, ["use nix-collect-garbage", "", "", ""]);
     }
 }

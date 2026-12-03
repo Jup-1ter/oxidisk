@@ -37,6 +37,9 @@ pub enum Msg {
     SettingsLoadFailed,
     /// The settings file contains keys of a newer version.
     SettingsUnknownKeys,
+    /// User-defined managed regions with an empty or relative prefix were
+    /// ignored (CLEAN-043).
+    ManagedRegionsDropped,
     /// macOS privacy protection denied access to some locations (MAC-002).
     FullDiskAccessNeeded,
     /// The platform has no file manager integration.
@@ -178,6 +181,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SettingsSaveFailed => "Could not save the settings.",
         Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
         Msg::SettingsUnknownKeys => "The settings file has keys this version does not know.",
+        Msg::ManagedRegionsDropped => "Some managed regions in the settings were ignored.",
         Msg::FullDiskAccessNeeded => {
             "Some folders were skipped because macOS privacy protection denied access. \
              Grant Full Disk Access in System Settings > Privacy & Security > Full Disk Access, \

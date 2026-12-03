@@ -520,6 +520,12 @@ pub fn platform(nodes: usize) -> Platform {
 mod tests {
     use super::*;
 
+    // covers: CLEAN-043
+    #[test]
+    fn the_bench_platform_has_no_managed_regions() {
+        assert_eq!(platform(10).managed_regions.regions(), []);
+    }
+
     // covers: PERF-002
     #[test]
     fn percentile_is_nearest_rank() {
