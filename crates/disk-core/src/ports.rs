@@ -18,6 +18,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::snapshot::NodePath;
+
 // ---------------------------------------------------------------------------
 // Identities
 // ---------------------------------------------------------------------------
@@ -390,6 +392,42 @@ pub struct ExpectedIdentity {
     pub file_id: FileId,
 }
 
+/// Why a removal failed (CLEAN-040…042, REL-002).
+///
+/// The executor reports this outcome per item; a failure never aborts the
+/// whole plan and already removed entries stay removed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RemoveErrorKind {
+    /// A guard refused the removal before or during the walk.
+    #[error("refused: {0}")]
+    Refused(&'static str),
+    /// The entry no longer matches the identity recorded in the snapshot
+    /// (CLEAN-041); the user is asked to re-scan.
+    #[error("the entry changed since the scan; re-scan before removing")]
+    IdentityChanged,
+    /// The removal would cross a filesystem boundary (CLEAN-040).
+    #[error("the removal would cross a filesystem boundary")]
+    CrossesFilesystem,
+    /// An operating-system call failed.
+    #[error("I/O error: {0}")]
+    Io(io::ErrorKind),
+}
+
+/// A failed removal and the progress made before it (REL-002).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{kind} (at {path_relative:?}; {removed_entries} entries removed)")]
+pub struct RemoveError {
+    /// What kind of failure ended the removal.
+    pub kind: RemoveErrorKind,
+    /// Path below `allowed_root` where the removal stopped.
+    ///
+    /// Empty when the requested path could not be expressed below the allowed
+    /// root (a lexical refusal such as an outside path).
+    pub path_relative: NodePath,
+    /// Entries already removed before the failure; they cannot be restored.
+    pub removed_entries: u64,
+}
+
 /// Guarded, directory-relative permanent removal (CLEAN-040…042, ADR-0010).
 pub trait Remover {
     /// Removes `path` (recursively for directories) if and only if it lies
@@ -397,14 +435,14 @@ pub trait Remover {
     /// symbolic link or descends into another mount.
     ///
     /// # Errors
-    /// Returns an I/O error describing the first failure; partial progress of
-    /// a recursive removal is reported by the error.
+    /// Returns a typed [`RemoveError`] describing the first failure; partial
+    /// progress of a recursive removal is reported by `removed_entries`.
     fn remove(
         &self,
         allowed_root: &Path,
         path: &Path,
         expected: &ExpectedIdentity,
-    ) -> io::Result<()>;
+    ) -> Result<(), RemoveError>;
 }
 
 // ---------------------------------------------------------------------------

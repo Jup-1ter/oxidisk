@@ -1,7 +1,7 @@
 //! POSIX-common building blocks shared by `disk-platform-linux` and
 //! `disk-platform-macos` (architecture §2): descriptor-relative directory
-//! reading, `fstatat`, `readlinkat`, `statvfs`, and errno classification.
-//! Descriptor-relative removal follows in M5.
+//! reading, `fstatat`, `readlinkat`, `statvfs`, errno classification and
+//! guarded descriptor-relative removal (ADR-0010).
 //!
 //! This crate implements no port by itself. Everything here uses only POSIX
 //! calls that exist on Linux and macOS (through `rustix`), contains no
@@ -11,10 +11,12 @@
 
 mod dir;
 mod errno;
+mod remove;
 mod space;
 mod time;
 
 pub use dir::{DirItem, OpenDir, kind_from_mode, lstat_at, read_link_at, target_exists_at};
 pub use errno::{classify_errno, entry_error};
+pub use remove::UnixRemover;
 pub use space::statvfs_space;
 pub use time::system_time;
