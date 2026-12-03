@@ -4,7 +4,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-03)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only) is complete; release 0.2 awaits the developer's release decision, and M6 is the next ready work. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only) and M6 (analytics) are complete; release 0.2 awaits the developer's release decision, and M7 is the next ready work. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
@@ -164,7 +164,7 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 - [x] Unaccounted space (FS-002)
 - [x] Full filters and path/extension search (FIND-001/002 full)
 - [x] Column reordering and visibility (TREE-004)
-- [ ] Optional "bytes older than T" area metric
+- [x] Optional "bytes older than T" area metric (MAP-003)
 
 **Covers:** STAT-001…004, FS-002, FIND-001/002 (full), TREE-004, MAP-003.
 **Exit:** every view works from one snapshot and navigates to the object in the main UI.

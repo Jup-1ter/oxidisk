@@ -17,9 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter, Marks, Method,
-    Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, Row, ScanStatus,
-    SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
+    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter, MAX_OLDER_THAN,
+    Marks, Method, Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, Row,
+    ScanStatus, SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel,
+    Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -30,7 +31,12 @@ use egui_extras::{Column as ExtraColumn, TableBuilder};
 
 pub use platform::platform;
 
-const METRICS: [Metric; 3] = [Metric::Allocated, Metric::Apparent, Metric::Files];
+const METRICS: [Metric; 4] = [
+    Metric::Allocated,
+    Metric::Apparent,
+    Metric::Files,
+    Metric::OlderThan,
+];
 const COLOURS: [ColourScheme; 3] = [ColourScheme::Type, ColourScheme::Age, ColourScheme::Depth];
 const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
 const SEARCH_TARGETS: [SearchTarget; 3] = [
@@ -758,19 +764,42 @@ impl Gui {
                 let state = self.app.state();
                 let metric = state.map.metric;
                 let colour = state.map.colour;
+                let older_than = state.map.older_than;
                 let theme = state.theme;
                 let min_size = state.filter.min_size;
                 let target = state.search.target;
                 let mut next_metric = metric;
                 egui::ComboBox::from_id_salt("metric")
-                    .selected_text(text::metric(metric))
+                    .selected_text(text::metric_label(metric, older_than))
                     .show_ui(ui, |ui| {
                         for option in METRICS {
-                            ui.selectable_value(&mut next_metric, option, text::metric(option));
+                            ui.selectable_value(
+                                &mut next_metric,
+                                option,
+                                text::metric_label(option, older_than),
+                            );
                         }
                     });
                 if next_metric != metric {
                     self.app.handle(Command::SetMetric(next_metric));
+                }
+                if metric == Metric::OlderThan {
+                    ui.label(text::en(text::Msg::OlderThan));
+                    let mut next_older_than = older_than;
+                    egui::ComboBox::from_id_salt("older-than")
+                        .selected_text(text::age_bound(older_than))
+                        .show_ui(ui, |ui| {
+                            for index in 0..=MAX_OLDER_THAN {
+                                ui.selectable_value(
+                                    &mut next_older_than,
+                                    index,
+                                    text::age_bound(index),
+                                );
+                            }
+                        });
+                    if next_older_than != older_than {
+                        self.app.handle(Command::SetOlderThan(next_older_than));
+                    }
                 }
                 let mut next_colour = colour;
                 egui::ComboBox::from_id_salt("colour")
@@ -2538,7 +2567,7 @@ fn hover_tooltip(app: &App, cell: &disk_treemap::Cell<NodeId>) -> HoverText {
     });
     let detail = match app.state().map.metric {
         Metric::Files => text::file_weight(cell.weight),
-        Metric::Allocated | Metric::Apparent => format::bytes(cell.weight),
+        Metric::Allocated | Metric::Apparent | Metric::OlderThan => format::bytes(cell.weight),
     };
     HoverText { name, detail }
 }

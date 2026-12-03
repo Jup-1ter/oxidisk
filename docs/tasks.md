@@ -39,71 +39,7 @@ Every M5 card ends with: work on a branch `work/<card>` in a worktree (coordinat
 
 ## M6 — analytics
 
-Each view navigates to the object via `SelectId` + `ZoomTo`. Tests: each statistic against a brute-force computation on random fake trees. (STAT-001…004, FS-002, FIND-001/002, TREE-004, MAP-003)
-
-### T6.1 Largest files and directories
-Status: done — merged from work/T6.1 (beb3073)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Largest files/dirs (top N with a bounded heap over the preorder slice).
-
-### T6.2 Extension and category stats
-Status: done — merged from work/T6.2 (bd43653)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Extension and category stats (one pass, `HashMap<lowercased extension, Stats>`).
-
-### T6.3 Size distribution
-Status: done — merged from work/T6.3 (b47bc62)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Size distribution (log2 bins default, configurable bins, exact percentiles from a sorted `Vec<u64>` of file sizes, computed on demand on a background thread).
-
-### T6.4 Age stats
-Status: done — merged from work/T6.4 (e6e64d3)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Age stats from `dir_age` of the view root.
-
-### T6.5 Unaccounted space
-Status: done — merged from work/T6.5 (12ceb0e)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Unaccounted space (FS-002) when the scan root is a mount point: `fs.used − alloc_total(root)` with the explanation list.
-
-### T6.6 Full filters
-Status: done — merged from work/T6.6 (1a387c5)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Full filters (FIND-001/002 M6 parts) extending `Query`.
-
-### T6.7 Column reordering and visibility
-Status: done — merged from work/T6.7 (89005ee)
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-Column reordering/visibility (TREE-004) in settings.
-
-### T6.8 "Bytes older than T" area metric
-Status: doing — branch work/T6.8, worktree .worktrees/T6.8
-Needs: T5.7
-Gate: -
-Crates: disk-core, disk-app, disk-gui
-
-"Bytes older than T" area metric (MAP-003).
+Complete on Linux (T6.1–T6.8 merged); cards in the Done table.
 
 ## M7 — catalog and hand-off
 
@@ -218,3 +154,11 @@ Commit hashes are from the experiment card log (M1–M2) and the commit subjects
 | T5.5 | `933f085` | Executor with per-item outcomes |
 | T5.6 | `946fd76` | Partial rescan and snapshot replacement |
 | T5.7 | `2d69616` | Review UI and report |
+| T6.1 | `beb3073` | Largest files and directories |
+| T6.2 | `bd43653` | Extension and category stats |
+| T6.3 | `b47bc62` | Size distribution |
+| T6.4 | `e6e64d3` | Age stats |
+| T6.5 | `12ceb0e` | Unaccounted space |
+| T6.6 | `1a387c5` | Full filters |
+| T6.7 | `89005ee` | Column reordering and visibility |
+| T6.8 | `77d3377` | "Bytes older than T" area metric |

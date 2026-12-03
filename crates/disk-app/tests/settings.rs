@@ -14,8 +14,8 @@ use std::sync::Arc;
 use disk_app::settings::{self, Settings};
 use disk_app::text::Msg;
 use disk_app::{
-    App, Category, ColourScheme, Column, Command, Metric, Platform, ScanBackend, SettingsError,
-    Theme,
+    App, Category, ColourScheme, Column, Command, MAX_OLDER_THAN, Metric, Platform, ScanBackend,
+    SettingsError, Theme,
 };
 use disk_core::ports::{ConfigDirs, MountInfo};
 #[cfg(target_os = "linux")]
@@ -112,6 +112,31 @@ fn settings_round_trip_and_restore_the_ui_state() {
     assert_eq!(restored.state().theme, Theme::Dark);
     assert_eq!(restored.state().settings.size_bin_width, Some(4096));
     assert_eq!(restored.categories().category_of(b"x.foo"), Category::Cache);
+}
+
+// covers: MAP-003, METR-032, CFG-001
+#[test]
+fn older_than_threshold_is_clamped_by_the_command_and_persisted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(dir.path());
+
+    app.handle(Command::SetOlderThan(3));
+    assert_eq!(app.state().map.older_than, 3);
+    assert_eq!(app.state().settings.older_than, 3);
+
+    app.handle(Command::SetOlderThan(usize::MAX));
+    assert_eq!(app.state().map.older_than, MAX_OLDER_THAN);
+    assert_eq!(app.state().settings.older_than, MAX_OLDER_THAN);
+
+    app.handle(Command::SetOlderThan(3));
+    app.handle(Command::SaveSettings);
+    assert!(has_notice(&app, Msg::SettingsSaved));
+
+    let path = settings::path_in(dir.path());
+    assert_eq!(Settings::load(&path).unwrap().older_than, 3);
+    let restored = app_with(dir.path());
+    assert_eq!(restored.state().map.older_than, 3);
+    assert_eq!(restored.state().settings.older_than, 3);
 }
 
 #[test]
