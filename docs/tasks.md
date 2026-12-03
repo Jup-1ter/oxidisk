@@ -124,7 +124,7 @@ dialog is pending and keep save/load/compare/export notices unchanged.
 (SAVE-001/002)
 
 ### T10.3 Treemap legibility
-Status: todo
+Status: doing — branch work/T10.3, worktree .worktrees/T10.3
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app
