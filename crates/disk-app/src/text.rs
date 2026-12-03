@@ -158,6 +158,10 @@ pub enum Msg {
     ForwardHint,
     /// Toolbar: reveal the selection in the file manager.
     RevealHint,
+    /// Treemap context menu: show the item in the tree view (TREE-002).
+    RevealInTree,
+    /// Tooltip of the reveal-in-tree action.
+    RevealInTreeHint,
     /// Toolbar: the search field.
     Search,
     /// Placeholder of the search field.
@@ -308,6 +312,8 @@ pub enum Msg {
     NoSnapshot,
     /// The scan is not running.
     Idle,
+    /// A debounced search is waiting to run (FIND-001).
+    Searching,
     /// A scan was started but has not reported progress yet.
     Starting,
     /// The scan could not read every entry.
@@ -607,6 +613,8 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::BackHint => "Back (Alt+Left)",
         Msg::ForwardHint => "Forward (Alt+Right)",
         Msg::RevealHint => "Show the selection in the system file manager",
+        Msg::RevealInTree => "Reveal in tree",
+        Msg::RevealInTreeHint => "Expand the folders and show the item in the tree (Ctrl+Shift+T)",
         Msg::Search => "Search",
         Msg::SearchHint => "name substring",
         Msg::SearchTarget => "In",
@@ -683,6 +691,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ThemeDark => "Dark",
         Msg::NoSnapshot => "No snapshot",
         Msg::Idle => "Idle",
+        Msg::Searching => "Searching…",
         Msg::Starting => "Starting…",
         Msg::Incomplete => "incomplete",
         Msg::Location => "Location",
@@ -976,6 +985,12 @@ pub fn counts(files: u64, directories: u64, errors: u64) -> String {
     )
 }
 
+/// `<count> match|matches`, for the search result count (FIND-001).
+#[must_use]
+pub fn matches(count: usize) -> String {
+    format!("{count} {}", plural(count as u64, "match", "matches"))
+}
+
 /// `<apparent> apparent, <allocated> allocated`.
 #[must_use]
 pub fn sizes(apparent: &str, allocated: &str) -> String {
@@ -1128,6 +1143,14 @@ mod tests {
         assert_eq!(rows(1), "1 row");
         assert_eq!(rows(2), "2 rows");
         assert_eq!(file_weight(1), "1 file");
+    }
+
+    // covers: FIND-001
+    #[test]
+    fn matches_use_singular_and_plural_forms() {
+        assert_eq!(matches(0), "0 matches");
+        assert_eq!(matches(1), "1 match");
+        assert_eq!(matches(5), "5 matches");
     }
 
     // covers: MAP-003, METR-032

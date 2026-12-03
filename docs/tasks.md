@@ -147,7 +147,7 @@ opening or scrolling it is not O(nodes × rules) per frame (#7). (STAT-002,
 CAT-001/002)
 
 ### T10.5 Navigation and search feedback
-Status: doing — branch work/T10.5, worktree .worktrees/T10.5
+Status: done — 2026-12-03: mouse 4/5 Back/Forward, reveal-in-tree with ancestor expansion and scroll, 250 ms search debounce with count; `scripts/check.sh --quick` green
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app

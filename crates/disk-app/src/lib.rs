@@ -400,6 +400,10 @@ pub enum Command {
     /// Expands every directory below `id`; above
     /// [`tree::EXPAND_ALL_LIMIT`] rows a second command confirms (TREE-002).
     ExpandAll(NodeId),
+    /// Expands the ancestors of `id`, selects it in the tree view and focuses
+    /// that pane (TREE-002, MAP-006). Unknown nodes and nodes outside the
+    /// current view root are ignored.
+    RevealInTree(NodeId),
     /// Sorts the tree view by `column` in `order` (TREE-001).
     SortBy(Column, Order),
     /// Shows or hides a tree column (TREE-004). Hiding the last visible column
@@ -1824,6 +1828,7 @@ impl App {
                 self.state.tree.collapse(id);
             }
             Command::ExpandAll(id) => self.expand_all(id),
+            Command::RevealInTree(id) => self.reveal_in_tree(id),
             Command::SortBy(column, order) => self.sort_by(column, order),
             Command::SetColumnVisible { column, visible } => {
                 self.state
@@ -3031,6 +3036,36 @@ impl App {
             .set_sort(&snapshot, view_root, column, order);
     }
 
+    /// Expands the ancestors of `id`, selects it and focuses the tree view
+    /// (TREE-002, MAP-006).
+    ///
+    /// The walk goes from the node up to the current view root, which is
+    /// already expanded; the expansion runs from the top down so every
+    /// ancestor is visible when its own children are spliced in. An unknown
+    /// node, or one outside the current view root, leaves the state unchanged.
+    fn reveal_in_tree(&mut self, id: NodeId) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        let Some(view_root) = self.state.view_root else {
+            return;
+        };
+        let mut ancestors = Vec::new();
+        let mut current = id;
+        while current != view_root {
+            let Some(parent) = snapshot.parent(current) else {
+                return;
+            };
+            ancestors.push(parent);
+            current = parent;
+        }
+        for &ancestor in ancestors.iter().rev() {
+            self.state.tree.expand(&snapshot, ancestor);
+        }
+        self.select_id(id, SelectMode::Replace);
+        self.state.focus = Pane::Tree;
+    }
+
     /// Recomputes the match set for the current text and filters.
     ///
     /// Runs the query over the whole snapshot and stores the result; it never
@@ -4050,4 +4085,117 @@ fn sibling(snapshot: &Snapshot, current: NodeId, offset: isize) -> Option<NodeId
     let index = siblings.iter().position(|&id| id == current)?;
     let target = index.checked_add_signed(offset)?;
     siblings.get(target).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use disk_core::ports::MountInfo;
+    use disk_scan::fake::{FakeFs, FakeFsBuilder};
+
+    use super::*;
+
+    struct FakeBackend {
+        fs: FakeFs,
+        mounts: Vec<MountInfo>,
+    }
+
+    impl ScanBackend for FakeBackend {
+        fn scan(
+            &self,
+            config: &ScanConfig,
+            cancel: &CancelToken,
+            on_event: &(dyn Fn(ScanEvent) + Sync),
+        ) -> ScanOutcome {
+            disk_scan::scan(&self.fs, &self.mounts, config, cancel, on_event)
+        }
+    }
+
+    fn app_with(fs: FakeFs) -> App {
+        let mounts = fs.mounts().to_vec();
+        App::new(
+            Platform::new(Box::new(FakeBackend { fs, mounts })),
+            Arc::new(|| {}),
+        )
+    }
+
+    fn wait_for(app: &mut App, mut done: impl FnMut(&AppState) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.poll();
+            if done(app.state()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out; state: {:?}",
+                app.state()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn scan(app: &mut App) {
+        app.handle(Command::ChooseRoot(PathBuf::from("/")));
+        app.handle(Command::StartScan);
+        wait_for(app, |state| {
+            state.snapshot.is_some() && state.scan == ScanStatus::Idle
+        });
+    }
+
+    fn id(app: &App, parts: &[&str]) -> NodeId {
+        let path = NodePath::from_components(parts.iter().map(|part| OsString::from(*part)));
+        app.state()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .resolve(&path)
+            .unwrap()
+    }
+
+    fn sample_fs() -> FakeFs {
+        let mut builder = FakeFsBuilder::new();
+        builder.dir("/a/sub");
+        builder.file("/a/sub/f", 100, Some(100));
+        builder.file("/a/f", 1000, Some(1000));
+        builder.dir("/b");
+        builder.file("/b/f", 2000, Some(2000));
+        builder.build().unwrap()
+    }
+
+    // covers: TREE-002, MAP-006
+    #[test]
+    fn reveal_in_tree_expands_ancestors_and_selects_the_node() {
+        let mut app = app_with(sample_fs());
+        scan(&mut app);
+        let deep = id(&app, &["a", "sub", "f"]);
+        let sub = id(&app, &["a", "sub"]);
+        assert_eq!(app.state().tree.row_of(deep), None, "starts hidden");
+        assert!(!app.state().tree.is_expanded(sub));
+
+        app.handle(Command::RevealInTree(deep));
+
+        assert!(app.state().tree.row_of(deep).is_some());
+        assert!(app.state().tree.is_expanded(sub));
+        assert_eq!(app.state().selection.primary(), Some(deep));
+        assert_eq!(app.state().focus, Pane::Tree);
+    }
+
+    // covers: TREE-002
+    #[test]
+    fn reveal_in_tree_ignores_unknown_nodes() {
+        let mut app = app_with(sample_fs());
+        scan(&mut app);
+        let before_focus = app.state().focus;
+        let before = app.state().tree.rows().to_vec();
+
+        app.handle(Command::RevealInTree(NodeId::from_index(u32::MAX)));
+
+        assert_eq!(app.state().tree.rows(), before.as_slice());
+        assert!(app.state().selection.primary().is_none());
+        assert_eq!(app.state().focus, before_focus);
+    }
 }
