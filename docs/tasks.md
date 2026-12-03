@@ -54,7 +54,7 @@ Crates: disk-app, disk-gui
 Do: `Platform` carries the effective `ManagedRegions` (empty default plus a builder, like its other services); the Linux composition root builds them from `builtin_managed_regions(Path::new("/"))` plus `Settings::user_managed_regions()`. Drop user regions whose prefix is empty or not absolute and report them as a notice instead of silently matching everything, and close the non-blocking items of the T5.1 review (`docs/reviews/T5.1.md`): the ordering contract stated plainly, all four built-in hints asserted, a negative settings test for a malformed `[[managed_region]]` table. Tests: built-ins come first and a user table cannot remove one; a bad user prefix is dropped with a notice; the bench platform has an empty list. (CLEAN-043, PKG-003)
 
 ### T5.2 `disk-cleanup` plan and guards
-Status: doing — branch work/T5.2, worktree .worktrees/T5.2
+Status: done — merged from work/T5.2, review docs/reviews/T5.2.md (approve)
 Needs: T5.1
 Gate: G3
 Crates: disk-cleanup (new)

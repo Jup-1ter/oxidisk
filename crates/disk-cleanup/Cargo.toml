@@ -1,0 +1,15 @@
+[package]
+name = "disk-cleanup"
+description = "Cleanup plans and guards over a scan snapshot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+disk-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
