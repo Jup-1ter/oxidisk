@@ -6,6 +6,7 @@
 
 pub mod age;
 pub mod find;
+pub mod managed;
 pub mod names;
 pub mod ports;
 pub mod selection;

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use disk_core::managed::ManagedRegion;
+
 use crate::map::{Category, ColourScheme, Metric};
 use crate::theme::Theme;
 
@@ -35,6 +37,11 @@ pub struct Settings {
     /// Package extension overrides (MAC-004): `true` adds an extension,
     /// `false` removes a built-in one.
     pub package_extensions: BTreeMap<String, bool>,
+    /// Managed regions added by the user (CLEAN-043, PKG-003, ADR-0011 §4).
+    /// They are appended to the platform's built-in set; users cannot remove
+    /// built-in regions in v1.
+    #[serde(rename = "managed_region")]
+    pub managed_regions: Vec<ManagedRegionSettings>,
     /// Keys of a newer version; they are reported and dropped on save.
     #[serde(flatten, skip_serializing)]
     pub unknown: BTreeMap<String, toml::Value>,
@@ -81,6 +88,47 @@ impl Settings {
     pub fn unknown_keys(&self) -> Vec<String> {
         self.unknown.keys().cloned().collect()
     }
+
+    /// Managed regions added by the user, in file order.
+    ///
+    /// The composition root appends them to the platform's built-in set
+    /// (ADR-0011 §4); nothing here can remove a built-in region.
+    #[must_use]
+    pub fn user_managed_regions(&self) -> Vec<ManagedRegion> {
+        self.managed_regions
+            .iter()
+            .map(ManagedRegion::from)
+            .collect()
+    }
+}
+
+/// A user-defined managed region from a `[[managed_region]]` table
+/// (ADR-0011 §4, PKG-003).
+///
+/// The fields mirror [`ManagedRegion`]; `disk-core` has no `serde` dependency,
+/// so the settings layer owns this type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManagedRegionSettings {
+    /// Path prefix of the region; the prefix itself is managed.
+    pub prefix: PathBuf,
+    /// Owner named in the UI.
+    pub owner: String,
+    /// Suggested action; empty when the region has none.
+    pub hint: String,
+    /// Paths inside `prefix` that are not managed.
+    pub except: Vec<PathBuf>,
+}
+
+impl From<&ManagedRegionSettings> for ManagedRegion {
+    fn from(settings: &ManagedRegionSettings) -> Self {
+        Self {
+            prefix: settings.prefix.clone(),
+            owner: settings.owner.clone(),
+            hint: settings.hint.clone(),
+            except: settings.except.clone(),
+        }
+    }
 }
 
 /// Location of the settings file for a config directory.
@@ -115,6 +163,7 @@ mod tests {
             theme: Theme::Dark,
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
             package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
+            managed_regions: Vec::new(),
             unknown: BTreeMap::new(),
         };
         settings.save(&path).unwrap();
@@ -167,5 +216,70 @@ mod tests {
             Settings::load(&path),
             Err(SettingsError::Parse(_))
         ));
+    }
+
+    // covers: PKG-003
+    #[test]
+    fn managed_region_tables_are_read_and_converted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            concat!(
+                "[[managed_region]]\n",
+                "prefix = \"/opt/foo\"\n",
+                "owner = \"Foo\"\n",
+                "hint = \"use foo clean\"\n",
+                "except = [\"/opt/foo/keep\"]\n",
+                "\n",
+                "[[managed_region]]\n",
+                "prefix = \"/opt/bar\"\n",
+                "owner = \"Bar\"\n",
+            ),
+        )
+        .unwrap();
+
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.managed_regions.len(), 2);
+        assert_eq!(
+            loaded.managed_regions[0],
+            ManagedRegionSettings {
+                prefix: PathBuf::from("/opt/foo"),
+                owner: "Foo".to_owned(),
+                hint: "use foo clean".to_owned(),
+                except: vec![PathBuf::from("/opt/foo/keep")],
+            }
+        );
+        assert_eq!(loaded.managed_regions[1].prefix, PathBuf::from("/opt/bar"));
+        assert_eq!(loaded.managed_regions[1].hint, "");
+        assert_eq!(loaded.managed_regions[1].except, Vec::<PathBuf>::new());
+
+        let regions = loaded.user_managed_regions();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].owner, "Foo");
+        assert!(regions[0].contains(Path::new("/opt/foo/cache")));
+        assert!(!regions[0].contains(Path::new("/opt/foo/keep/x")));
+        assert!(regions[1].contains(Path::new("/opt/bar")));
+    }
+
+    // covers: PKG-003
+    #[test]
+    fn managed_region_tables_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let settings = Settings {
+            managed_regions: vec![ManagedRegionSettings {
+                prefix: PathBuf::from("/opt/foo"),
+                owner: "Foo".to_owned(),
+                hint: String::new(),
+                except: vec![PathBuf::from("/opt/foo/keep")],
+            }],
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[managed_region]]"), "{text}");
+        assert_eq!(Settings::load(&path).unwrap(), settings);
     }
 }

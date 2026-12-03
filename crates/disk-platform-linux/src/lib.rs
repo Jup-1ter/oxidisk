@@ -8,6 +8,7 @@
 //! - [`LinuxMetadata`]: `MetadataReader` from `statx`.
 //! - [`LinuxConfigDirs`]: `ConfigDirs` per the XDG specification.
 //! - [`LinuxOpener`]: `Opener` through `xdg-open`.
+//! - [`builtin_managed_regions`]: the built-in managed regions (ADR-0011).
 //!
 //! Empty on other targets, so `cargo check --workspace` works everywhere.
 #![cfg(target_os = "linux")]
@@ -15,6 +16,7 @@
 mod config;
 mod details;
 mod dir_reader;
+mod managed;
 mod mountinfo;
 mod open;
 mod stats;
@@ -22,6 +24,7 @@ mod stats;
 pub use config::LinuxConfigDirs;
 pub use details::LinuxMetadata;
 pub use dir_reader::{LinuxDir, LinuxDirReader};
+pub use managed::builtin_managed_regions;
 pub use mountinfo::{
     LinuxMountTable, MOUNTINFO_PATH, MountEntry, MountInfoError, classify_fs_type, parse_mountinfo,
 };
