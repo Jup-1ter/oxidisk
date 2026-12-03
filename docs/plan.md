@@ -202,10 +202,12 @@ Status: complete on Linux (T8.1–T8.3 merged); the later release at M8 awaits t
 
 ## M10 — GUI redesign
 
-Status: in progress. The MVP works but the developer's hands-on review found a
-dated look and thirteen interaction/rendering defects. This milestone replaces
-the ad-hoc styling with one design language and fixes the defects without
-changing the headless app's behavior. The cards are in `tasks.md`.
+Status: implementation complete 2026-12-03 (T10.1–T10.6 merged). The MVP
+works but the developer's hands-on review found a dated look and thirteen
+interaction/rendering defects. This milestone replaced the ad-hoc styling
+with one design language and fixed the defects without changing the headless
+app's behavior. The cards are in `tasks.md`; the hands-on confirmation of the
+thirteen findings is the developer's, since the agent has no display.
 
 - [x] Design foundation and shell (T10.1)
 - [x] Non-blocking persistence dialogs (T10.2)
@@ -220,6 +222,13 @@ STAT-002, CAT-001/002, SAVE-001/002.
 **Exit:** the thirteen findings of the 2026-12-03 review are gone; the GUI
 still drives every action through `Command`s, `scripts/check.sh --quick` is
 green, and the Xvfb benchmark has no regression beyond noise.
+
+**Evidence:** `scripts/check.sh --quick` green after the last card; `cargo
+deny` green; `--bench` after the redesign is p50 12.3 / p95 40.2 ms against
+the M4 baseline p50 12.8–13.1 / p95 41.9–45.2 ms ([measurements.md](measurements.md)
+M10). Findings and cards: design/shell 1, 12 (T10.1); dialogs 2, 3 (T10.2);
+treemap 4, 5, 11 (T10.3); windows 6, 7 (T10.4); navigation/search 8, 9, 10
+(T10.5); tree rendering 11, 13 (T10.6).
 
 ## Backlog (unscheduled)
 

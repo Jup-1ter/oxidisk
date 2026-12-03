@@ -62,3 +62,13 @@ T4.10 done 2026-12-03: full `nix develop -c scripts/check.sh` green on Linux x86
 The host was shared (load average 9–14 on 16 cores), so the tail is partly scheduling noise, but software rendering cannot meet 16 ms in any case. These numbers do not establish PERF-002; they are a reproducibility baseline, and the G4 request in [plan.md](plan.md) M4 asks for the real-hardware run. The single T4.7 run (p50 13.3, p95 43.0, mean 17.8, p99 48.7, max 83.6) is consistent with them.
 
 PERF-003 is structural, not a frame number: `crates/disk-app/tests/navigation.rs::selection_does_not_invalidate_the_layout` asserts that selecting, toggling, switching the focused pane and keyboard movement leave `AppState::layout_generation` unchanged; only a zoom, a new snapshot or a view-root change bumps it, so selection costs O(depth) and triggers no relayout.
+
+## M10 — GUI redesign benchmark
+
+T10.6 done 2026-12-03: `--bench` rerun after the redesign on the same protocol as the M4 baseline — `nix develop .#gui -c xvfb-run -s "-screen 0 1600x1000x24" cargo run --release -p disk-gui -- --bench`, 1600×1000 window, wgpu on Mesa **software rendering**, 1 000 000 synthetic nodes, 600 timed frames after 10 warm-up frames:
+
+| `/proc/loadavg` before → after | p50 | p95 | mean | p99 | max | cells | rows |
+|---|---|---|---|---|---|---|---|
+| 8.45 8.29 7.59 → 9.31 8.50 7.68 | 12.3 ms | 40.2 ms | 16.7 ms | 48.9 ms | 78.4 ms | 1706 | 262 143 |
+
+No regression: the M4 runs were p50 12.8–13.1 ms and p95 41.9–45.2 ms, and this run landed slightly below them. The taller tree rows (24 pt, T10.6) do not change the cell count or the visible-row count, because the table stays virtualized. Software rendering still cannot meet 16 ms; PERF-002 still needs the G4 real-hardware run.
