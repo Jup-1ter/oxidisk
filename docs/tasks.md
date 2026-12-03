@@ -88,7 +88,7 @@ Crates: disk-platform-linux
 Read: ADR-0009. Do: Linux backend per ADR-0009 (tests with `XDG_DATA_HOME` in a temp dir; the env var is set only in a child process or with a constructor parameter, never globally in the test process). macOS backend: deferred (ADR-0016). The macOS composition root must report trash and remover as unavailable so the cleanup UI is hidden there (PLAT-004). (CLEAN-030, CLEAN-031)
 
 ### T5.5 Executor
-Status: todo
+Status: done — merged from work/T5.5, review docs/reviews/T5.5.md (approve)
 Needs: T5.2, T5.3, T5.4
 Gate: G3
 Crates: disk-cleanup
