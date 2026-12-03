@@ -13,6 +13,8 @@ use disk_core::snapshot::{NodeFlags, NodeId, NodeKind, Snapshot};
 use disk_treemap::{Cell, CellKind, Lod, WeightTree};
 use serde::{Deserialize, Serialize};
 
+use crate::Marks;
+
 /// Area metric of the treemap (MAP-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -118,6 +120,8 @@ pub enum Overlay {
     None,
     /// The node is selected.
     Selection,
+    /// The node is marked for deletion (CLEAN-002, CLEAN-010).
+    Marked,
     /// The node's subtree was partly unreadable (SCAN-031).
     Incomplete,
 }
@@ -478,14 +482,26 @@ pub fn fill(
     }
 }
 
-/// Overlay of a cell: selection wins over incompleteness (MAP-002).
+/// Overlay of a cell: selection wins over marked, marked over incomplete
+/// (MAP-002, CLEAN-010).
 #[must_use]
-pub fn overlay(snapshot: &Snapshot, selected: &[NodeId], cell: &Cell<NodeId>) -> Overlay {
+pub fn overlay(
+    snapshot: &Snapshot,
+    selected: &[NodeId],
+    marked: &Marks,
+    cell: &Cell<NodeId>,
+) -> Overlay {
     let Some(id) = cell.node else {
         return Overlay::None;
     };
     if selected.contains(&id) {
         return Overlay::Selection;
+    }
+    if snapshot
+        .node_path(id)
+        .is_some_and(|path| marked.contains(&path))
+    {
+        return Overlay::Marked;
     }
     if snapshot
         .node(id)
@@ -494,4 +510,81 @@ pub fn overlay(snapshot: &Snapshot, selected: &[NodeId], cell: &Cell<NodeId>) ->
         return Overlay::Incomplete;
     }
     Overlay::None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: MAP-002, CLEAN-010
+    #[test]
+    fn selection_wins_over_marked_and_incomplete() {
+        let mut builder = disk_core::snapshot::SnapshotBuilder::new(
+            std::path::PathBuf::from("/scan"),
+            std::time::UNIX_EPOCH,
+            disk_core::ports::Capabilities::default(),
+        );
+        let root = builder
+            .push_node(
+                std::ffi::OsStr::new("scan"),
+                disk_core::snapshot::NodeSpec {
+                    subtree_len: 2,
+                    files: 1,
+                    dirs: 1,
+                    inodes: 1,
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    flags: NodeFlags::INCOMPLETE,
+                    ..disk_core::snapshot::NodeSpec::dir()
+                },
+            )
+            .expect("push root");
+        let file = builder
+            .push_node(
+                std::ffi::OsStr::new("file"),
+                disk_core::snapshot::NodeSpec {
+                    parent: Some(root),
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    flags: NodeFlags::INCOMPLETE,
+                    ..disk_core::snapshot::NodeSpec::file()
+                },
+            )
+            .expect("push file");
+        builder.set_file_ids(disk_core::snapshot::SideTable::from_rows(vec![
+            (root, disk_core::ports::FileId::new(1, 1)),
+            (file, disk_core::ports::FileId::new(1, 2)),
+        ]));
+        let snapshot = builder.build().expect("build snapshot");
+        let cell = Cell {
+            node: Some(file),
+            rect: disk_treemap::Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+            depth: 1,
+            weight: 10,
+            kind: CellKind::Leaf,
+        };
+        let marked: Marks = std::iter::once(disk_core::snapshot::NodePath::from_components([
+            std::ffi::OsString::from("file"),
+        ]))
+        .collect();
+
+        assert_eq!(
+            overlay(&snapshot, &[], &Marks::new(), &cell),
+            Overlay::Incomplete
+        );
+        assert_eq!(
+            overlay(&snapshot, &[], &marked, &cell),
+            Overlay::Marked,
+            "a mark wins over incompleteness"
+        );
+        assert_eq!(
+            overlay(&snapshot, &[file], &marked, &cell),
+            Overlay::Selection,
+            "selection wins over a mark"
+        );
+        assert_eq!(
+            overlay(&snapshot, &[], &Marks::new(), &Cell { node: None, ..cell }),
+            Overlay::None
+        );
+    }
 }

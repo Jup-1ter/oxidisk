@@ -26,6 +26,16 @@ pub fn bytes(count: u64) -> String {
     format!("{whole}.{tenths} {}", UNITS[unit])
 }
 
+/// A signed byte change with an explicit `+`/`-`; zero has no sign.
+#[must_use]
+pub fn signed_bytes(change: i64) -> String {
+    match change {
+        0 => bytes(0),
+        change if change > 0 => format!("+{}", bytes(change.unsigned_abs())),
+        change => format!("-{}", bytes(change.unsigned_abs())),
+    }
+}
+
 /// A duration as seconds with one decimal, or milliseconds below a second.
 #[must_use]
 pub fn duration(elapsed: Duration) -> String {
@@ -90,6 +100,16 @@ mod tests {
         assert_eq!(bytes(1024), "1.0 KiB");
         assert_eq!(bytes(1536), "1.5 KiB");
         assert_eq!(bytes(1024 * 1024 * 1024), "1.0 GiB");
+    }
+
+    // covers: METR-020
+    #[test]
+    fn signed_bytes_keep_the_sign() {
+        assert_eq!(signed_bytes(0), "0 B");
+        assert_eq!(signed_bytes(1536), "+1.5 KiB");
+        assert_eq!(signed_bytes(-1536), "-1.5 KiB");
+        assert_eq!(signed_bytes(i64::MAX), "+8191.9 PiB");
+        assert_eq!(signed_bytes(i64::MIN), "-8192.0 PiB");
     }
 
     // covers: INFO-001

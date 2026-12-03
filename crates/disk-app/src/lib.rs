@@ -11,6 +11,10 @@ pub mod text;
 pub mod theme;
 pub mod tree;
 
+pub use disk_cleanup::{
+    Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
+    Warning,
+};
 pub use map::{
     Category, CategoryTable, CellStyle, ColourScheme, MapSettings, Metric, Overlay, Rgb,
     SnapshotTree,
@@ -20,6 +24,7 @@ pub use settings::{Settings, SettingsError};
 pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +34,8 @@ use std::thread::JoinHandle;
 use disk_core::find::{self, MatchSet, Query};
 use disk_core::managed::ManagedRegions;
 use disk_core::ports::{
-    AccessHint, ConfigDirs, Details, EntryErrorKind, FsSpace, FsStats, MetadataReader, Opener,
+    AccessHint, ConfigDirs, Details, EntryErrorKind, ExpectedIdentity, FsSpace, FsStats,
+    MetadataReader, Opener, RemoveError, RemoveErrorKind, Remover, TrashBackend,
 };
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
@@ -56,6 +62,15 @@ pub struct Platform {
     /// first, then the user regions from the settings. The first match wins,
     /// so a user region can neither shadow nor narrow a built-in one.
     pub managed_regions: ManagedRegions,
+    /// Move-to-Trash backend, if the platform has one (CLEAN-030).
+    pub trash: Option<Arc<dyn TrashBackend + Send + Sync>>,
+    /// Guarded permanent removal (ADR-0010).
+    pub remover: Arc<dyn Remover + Send + Sync>,
+    /// Whether deletion is offered at all (PLAT-004).
+    ///
+    /// False keeps the cleanup UI and commands unreachable on platforms whose
+    /// destructive path is suspended.
+    pub cleanup_enabled: bool,
 }
 
 impl Platform {
@@ -76,6 +91,9 @@ impl Platform {
             opener: None,
             config: Box::new(UnavailableConfig),
             managed_regions: ManagedRegions::new(),
+            trash: None,
+            remover: Arc::new(UnavailableRemover),
+            cleanup_enabled: false,
         }
     }
 
@@ -116,6 +134,30 @@ impl Platform {
         self.managed_regions = managed_regions;
         self
     }
+
+    /// Replaces the Move-to-Trash backend (CLEAN-030).
+    #[must_use]
+    pub fn with_trash(mut self, trash: Arc<dyn TrashBackend + Send + Sync>) -> Self {
+        self.trash = Some(trash);
+        self
+    }
+
+    /// Replaces the guarded permanent remover (ADR-0010).
+    #[must_use]
+    pub fn with_remover(mut self, remover: Arc<dyn Remover + Send + Sync>) -> Self {
+        self.remover = remover;
+        self
+    }
+
+    /// Enables or disables deletion on this platform (PLAT-004).
+    ///
+    /// A disabled platform provides neither a trash backend nor a working
+    /// remover, so no destructive code path is reachable.
+    #[must_use]
+    pub const fn with_cleanup_enabled(mut self, enabled: bool) -> Self {
+        self.cleanup_enabled = enabled;
+        self
+    }
 }
 
 /// Metadata reader of a platform that does not provide one.
@@ -139,6 +181,24 @@ impl FsStats for UnavailableFsStats {
             io::ErrorKind::Unsupported,
             "no filesystem statistics configured",
         ))
+    }
+}
+
+/// A remover for a platform where deletion is unavailable (PLAT-004).
+struct UnavailableRemover;
+
+impl Remover for UnavailableRemover {
+    fn remove(
+        &self,
+        _allowed_root: &Path,
+        _path: &Path,
+        _expected: &ExpectedIdentity,
+    ) -> Result<(), RemoveError> {
+        Err(RemoveError {
+            kind: RemoveErrorKind::Refused("deletion is not available on this platform"),
+            path_relative: NodePath::new(),
+            removed_entries: 0,
+        })
     }
 }
 
@@ -220,6 +280,23 @@ pub enum Command {
     /// snapshot (CLEAN-050). Paths that no longer resolve are ignored; a
     /// cancellation or failure keeps the previous snapshot.
     RefreshAfterCleanup(Vec<NodePath>),
+    /// Marks a path for deletion (CLEAN-010).
+    ///
+    /// The path is resolved against the current snapshot; unresolved paths and
+    /// managed regions are refused with an explanation (CLEAN-043).
+    Mark(NodePath),
+    /// Removes one mark (CLEAN-010).
+    Unmark(NodePath),
+    /// Opens the Review screen for the current marks (CLEAN-002, CLEAN-011).
+    OpenReview,
+    /// Confirms and executes the Move-to-Trash plan (CLEAN-030).
+    ConfirmTrash,
+    /// Confirms permanent deletion; the first call lists the affected paths and
+    /// the second one executes (CLEAN-032).
+    ConfirmPermanent,
+    /// Cancels the pending confirmation, stops a running cleanup, or closes the
+    /// Review screen (CLEAN-011).
+    CancelReview,
 }
 
 /// How a selection command combines with the current selection.
@@ -523,6 +600,45 @@ impl FsState {
     }
 }
 
+/// Progress of a running cleanup (CLEAN-002, REL-002).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReviewProgress {
+    /// Items examined so far.
+    pub completed: usize,
+    /// Planned items, refused ones included.
+    pub total: usize,
+}
+
+/// The Review screen and its execution state (CLEAN-002, CLEAN-011, CLEAN-032).
+///
+/// The plans are built from the marks when the screen opens. Every plan item
+/// keeps its per-item estimate, warnings and refusal; the GUI shows both
+/// methods and lets the user unmark one item or cancel the whole operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// Plan for Move to Trash; `None` when the platform has no trash backend.
+    pub trash: Option<Plan>,
+    /// Plan for Delete Permanently.
+    pub permanent: Plan,
+    /// Filesystem of every planned item, in plan order.
+    pub filesystems: Vec<Option<FsInfo>>,
+    /// Original mark of every planned item, in plan order (CLEAN-011).
+    ///
+    /// `None` when the mark cannot be recovered; a mark that no longer
+    /// resolves still carries its relative path so the Review screen can
+    /// unmark it.
+    pub unmark_paths: Vec<Option<NodePath>>,
+    /// Method chosen for the confirmed run.
+    pub method: Method,
+    /// Paths listed by the permanent-deletion confirmation (CLEAN-032);
+    /// empty while no confirmation is pending.
+    pub confirming: Vec<PathBuf>,
+    /// Progress while a run is in flight.
+    pub progress: Option<ReviewProgress>,
+    /// Report of the last run, including a cancelled one (REL-002).
+    pub report: Option<Report>,
+}
+
 /// Observed change of free space on the filesystems a cleanup touched
 /// (CLEAN-050, METR-020).
 ///
@@ -582,6 +698,10 @@ pub struct AppState {
     pub details: DetailsState,
     /// Filesystem statistics of the selected object (FS-001).
     pub fs: FsState,
+    /// Paths marked for deletion; kept beside the snapshot (CLEAN-010).
+    pub marks: Marks,
+    /// Open Review screen, if any (CLEAN-002, CLEAN-011).
+    pub review: Option<Review>,
     /// Observed free-space change of the last cleanup refresh (CLEAN-050,
     /// METR-020); `None` until a cleanup was followed by a successful refresh.
     pub observed_space: Option<ObservedSpace>,
@@ -633,6 +753,10 @@ pub struct App {
     refresh: Option<Refresh>,
     /// Generation of the last partial rescan; older results are dropped.
     refresh_generation: u64,
+    /// Cleanup executing on a background thread; at most one at a time.
+    cleanup: Option<CleanupRun>,
+    /// Generation of the last cleanup; older results are dropped.
+    cleanup_generation: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity and area metric.
@@ -652,6 +776,13 @@ struct SpaceBefore {
 
 /// A partial rescan running on a background thread (CLEAN-050).
 struct Refresh {
+    generation: u64,
+    cancel: CancelToken,
+    handle: JoinHandle<()>,
+}
+
+/// A cleanup executing on a background thread (CLEAN-002, CLEAN-032).
+struct CleanupRun {
     generation: u64,
     cancel: CancelToken,
     handle: JoinHandle<()>,
@@ -699,6 +830,15 @@ enum Internal {
     Refresh {
         generation: u64,
         outcome: Box<RefreshOutcome>,
+    },
+    CleanupProgress {
+        generation: u64,
+        completed: usize,
+        total: usize,
+    },
+    Cleanup {
+        generation: u64,
+        report: Box<Report>,
     },
 }
 
@@ -786,6 +926,8 @@ impl App {
             space_before: Vec::new(),
             refresh: None,
             refresh_generation: 0,
+            cleanup: None,
+            cleanup_generation: 0,
         }
     }
 
@@ -822,6 +964,53 @@ impl App {
     #[must_use]
     pub const fn can_go_forward(&self) -> bool {
         self.state.history.can_go_forward()
+    }
+
+    /// Whether the platform offers deletion at all (PLAT-004).
+    #[must_use]
+    pub fn cleanup_available(&self) -> bool {
+        self.platform.cleanup_enabled
+    }
+
+    /// Whether the platform has a Move-to-Trash backend (CLEAN-030).
+    #[must_use]
+    pub fn trash_available(&self) -> bool {
+        self.platform.trash.is_some()
+    }
+
+    /// Whether a partial rescan for observed free space is still running
+    /// (CLEAN-050).
+    #[must_use]
+    pub const fn refresh_pending(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    /// Paths marked for deletion, in path order (CLEAN-010).
+    #[must_use]
+    pub const fn marks(&self) -> &Marks {
+        &self.state.marks
+    }
+
+    /// Open Review screen, if any (CLEAN-011).
+    #[must_use]
+    pub const fn review(&self) -> Option<&Review> {
+        self.state.review.as_ref()
+    }
+
+    /// Whether `path` is marked for deletion (CLEAN-010).
+    #[must_use]
+    pub fn is_marked(&self, path: &NodePath) -> bool {
+        self.state.marks.contains(path)
+    }
+
+    /// Whether `id` is marked for deletion (CLEAN-010).
+    #[must_use]
+    pub fn is_node_marked(&self, id: NodeId) -> bool {
+        self.state
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.node_path(id))
+            .is_some_and(|path| self.state.marks.contains(&path))
     }
 
     /// The path from the scan root to the view root, with display labels.
@@ -889,7 +1078,12 @@ impl App {
         };
         CellStyle {
             fill: map::fill(self.state.map.colour, &self.categories, snapshot, cell),
-            overlay: map::overlay(snapshot, self.state.selection.ids(), cell),
+            overlay: map::overlay(
+                snapshot,
+                self.state.selection.ids(),
+                &self.state.marks,
+                cell,
+            ),
         }
     }
 
@@ -1002,6 +1196,12 @@ impl App {
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
             Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
+            Command::Mark(path) => self.mark(path),
+            Command::Unmark(path) => self.unmark(&path),
+            Command::OpenReview => self.open_review(),
+            Command::ConfirmTrash => self.confirm_trash(),
+            Command::ConfirmPermanent => self.confirm_permanent(),
+            Command::CancelReview => self.cancel_review(),
         }
     }
 
@@ -1047,12 +1247,436 @@ impl App {
                     }
                     self.apply_refresh(generation, *outcome);
                 }
+                Ok(Internal::CleanupProgress {
+                    generation,
+                    completed,
+                    total,
+                }) => self.apply_cleanup_progress(generation, completed, total),
+                Ok(Internal::Cleanup { generation, report }) => {
+                    self.apply_cleanup(generation, *report);
+                }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
     }
 
+    /// Marks `path` for deletion (CLEAN-010, CLEAN-043).
+    fn mark(&mut self, path: NodePath) {
+        if !self.platform.cleanup_enabled {
+            self.push_notice(text::Msg::CleanupUnavailable, None);
+            return;
+        }
+        if self.cleanup.is_some() {
+            // The running plan is already fixed; changing marks now would
+            // suggest an influence on it that does not exist.
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        let Some(id) = snapshot.resolve(&path) else {
+            let detail = path
+                .as_os_strings()
+                .iter()
+                .map(|component| component.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            self.push_notice(text::Msg::MarkUnresolved, Some(detail));
+            return;
+        };
+        let absolute = snapshot.path(id).unwrap_or_default();
+        if let Some(region) = self.platform.managed_regions.owner_of(&absolute) {
+            let refusal = Refusal::ManagedRegion {
+                owner: region.owner.clone(),
+                hint: region.hint.clone(),
+            };
+            self.push_notice(text::Msg::CannotMark, Some(refusal.to_string()));
+            return;
+        }
+        if self.state.marks.insert(path) {
+            self.review_changed();
+        }
+    }
+
+    /// Removes one mark (CLEAN-010).
+    fn unmark(&mut self, path: &NodePath) {
+        if self.cleanup.is_some() {
+            // See `mark`: the running plan cannot react to this change.
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        if self.state.marks.remove(path) {
+            self.review_changed();
+        }
+    }
+
+    /// Keeps an open Review screen consistent with the mark set.
+    fn review_changed(&mut self) {
+        if self.state.review.is_none() {
+            return;
+        }
+        match self.build_review() {
+            Ok(review) => self.state.review = Some(review),
+            Err(msg) => {
+                self.state.review = None;
+                self.push_notice(msg, None);
+            }
+        }
+    }
+
+    /// Opens the Review screen for the current marks (CLEAN-002, CLEAN-011).
+    fn open_review(&mut self) {
+        if !self.platform.cleanup_enabled {
+            self.push_notice(text::Msg::CleanupUnavailable, None);
+            return;
+        }
+        if self.running.is_some() || self.refresh.is_some() || self.cleanup.is_some() {
+            self.push_notice(text::Msg::CannotReview, None);
+            return;
+        }
+        if self.state.marks.is_empty() {
+            self.push_notice(text::Msg::NoMarks, None);
+            return;
+        }
+        match self.build_review() {
+            Ok(review) => self.state.review = Some(review),
+            Err(msg) => self.push_notice(msg, None),
+        }
+    }
+
+    /// Builds both method plans and the per-item filesystem list.
+    fn build_review(&self) -> Result<Review, text::Msg> {
+        let snapshot = self
+            .state
+            .snapshot
+            .as_deref()
+            .ok_or(text::Msg::NoSnapshot)?;
+        let packages = &self.packages;
+        let package = |name: &OsStr| packages.is_package(name);
+        let managed_regions = &self.platform.managed_regions;
+        let trash_backend = self
+            .platform
+            .trash
+            .as_ref()
+            .map(|trash| trash.as_ref() as &dyn TrashBackend);
+
+        let permanent = disk_cleanup::plan(
+            snapshot,
+            &self.state.marks,
+            &disk_cleanup::PlanContext {
+                managed_regions,
+                method: Method::Permanent,
+                trash: trash_backend,
+                package: Some(&package),
+            },
+        );
+        let trash = trash_backend.map(|_| {
+            disk_cleanup::plan(
+                snapshot,
+                &self.state.marks,
+                &disk_cleanup::PlanContext {
+                    managed_regions,
+                    method: Method::Trash,
+                    trash: trash_backend,
+                    package: Some(&package),
+                },
+            )
+        });
+
+        let filesystems = permanent
+            .items
+            .iter()
+            .map(|item| {
+                item.node
+                    .and_then(|node| snapshot.filesystem(node))
+                    .cloned()
+            })
+            .collect();
+        let unmark_paths = permanent
+            .items
+            .iter()
+            .map(|item| {
+                // Resolved items know their relative path. An unresolved item
+                // has no node, so recover the original mark by rebuilding its
+                // absolute path from the scan root and comparing with the plan.
+                item.node
+                    .and_then(|node| snapshot.node_path(node))
+                    .or_else(|| {
+                        self.state
+                            .marks
+                            .iter()
+                            .find(|mark| absolute_path(snapshot.root_path(), mark) == item.path)
+                            .cloned()
+                    })
+            })
+            .collect();
+        let method = if trash.is_some() {
+            Method::Trash
+        } else {
+            Method::Permanent
+        };
+
+        Ok(Review {
+            trash,
+            permanent,
+            filesystems,
+            unmark_paths,
+            method,
+            confirming: Vec::new(),
+            progress: None,
+            report: None,
+        })
+    }
+
+    /// Confirms and executes the Move-to-Trash plan (CLEAN-030).
+    fn confirm_trash(&mut self) {
+        let Some(review) = self.state.review.as_ref() else {
+            return;
+        };
+        if review.progress.is_some() {
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        let Some(plan) = review.trash.clone() else {
+            self.push_notice(text::Msg::CleanupUnavailable, None);
+            return;
+        };
+        if !has_executable(&plan) {
+            self.push_notice(text::Msg::NoAllowedItems, None);
+            return;
+        }
+        self.start_cleanup(Method::Trash, &plan);
+    }
+
+    /// Confirms permanent deletion; the first call lists the paths and the
+    /// second one executes (CLEAN-032).
+    fn confirm_permanent(&mut self) {
+        let Some(review) = self.state.review.as_ref() else {
+            return;
+        };
+        if review.progress.is_some() {
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+
+        if review.confirming.is_empty() {
+            let paths = review
+                .permanent
+                .items
+                .iter()
+                .filter(|item| item.refusal.is_none())
+                .map(|item| item.path.clone())
+                .collect::<Vec<_>>();
+            if paths.is_empty() {
+                self.push_notice(text::Msg::NoAllowedItems, None);
+                return;
+            }
+            if let Some(review) = self.state.review.as_mut() {
+                review.method = Method::Permanent;
+                review.confirming = paths;
+            }
+            return;
+        }
+
+        let plan = review.permanent.clone();
+        if !has_executable(&plan) {
+            self.push_notice(text::Msg::NoAllowedItems, None);
+            return;
+        }
+        self.start_cleanup(Method::Permanent, &plan);
+    }
+
+    /// Cancels the pending confirmation, the running run, or the screen
+    /// (CLEAN-011).
+    fn cancel_review(&mut self) {
+        let Some(review) = self.state.review.as_mut() else {
+            return;
+        };
+        if !review.confirming.is_empty() {
+            review.confirming.clear();
+            return;
+        }
+        if review.progress.is_some() {
+            if let Some(cleanup) = &self.cleanup {
+                cleanup.cancel.cancel();
+            }
+            return;
+        }
+        self.state.review = None;
+    }
+
+    /// Runs `plan` on a background thread (CLEAN-002, REL-002).
+    fn start_cleanup(&mut self, method: Method, plan: &Plan) {
+        if self.cleanup.is_some() {
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        let paths = plan
+            .items
+            .iter()
+            .filter(|item| item.refusal.is_none() && item.estimate.releasable.is_some())
+            .filter_map(|item| item.node.and_then(|node| snapshot.node_path(node)))
+            .collect::<Vec<NodePath>>();
+        self.capture_space_before(&paths);
+
+        self.cleanup_generation = self.cleanup_generation.wrapping_add(1);
+        let generation = self.cleanup_generation;
+        let cancel = CancelToken::new();
+        let thread_cancel = cancel.clone();
+        let thread_plan: Plan = plan.clone();
+        let allowed_root = snapshot.root_path().to_path_buf();
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        tracing::debug!(items = plan.len(), "starting cleanup");
+        let spawned = std::thread::Builder::new()
+            .name("disk-cleanup".into())
+            .spawn(move || {
+                let context = disk_cleanup::ExecuteContext {
+                    method,
+                    managed_regions: &platform.managed_regions,
+                    metadata: platform.metadata.as_ref(),
+                    remover: platform.remover.as_ref(),
+                    trash: platform
+                        .trash
+                        .as_ref()
+                        .map(|trash| trash.as_ref() as &dyn TrashBackend),
+                };
+                let on_progress = |progress: disk_cleanup::Progress<'_>| {
+                    let _ = tx.send(Internal::CleanupProgress {
+                        generation,
+                        completed: progress.completed,
+                        total: progress.total,
+                    });
+                    waker();
+                };
+                let report = disk_cleanup::execute(
+                    &snapshot,
+                    &thread_plan,
+                    &context,
+                    &allowed_root,
+                    &|| thread_cancel.is_cancelled(),
+                    &on_progress,
+                );
+                tracing::debug!(cancelled = report.cancelled, "cleanup finished");
+                let _ = tx.send(Internal::Cleanup {
+                    generation,
+                    report: Box::new(report),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.cleanup = Some(CleanupRun {
+                    generation,
+                    cancel,
+                    handle,
+                });
+                // A new run must never show the previous run's observation.
+                self.state.observed_space = None;
+                if let Some(review) = self.state.review.as_mut() {
+                    review.method = method;
+                    review.confirming.clear();
+                    review.progress = Some(ReviewProgress {
+                        completed: 0,
+                        total: plan.len(),
+                    });
+                    review.report = None;
+                }
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::CleanupStartFailed, Some(error.to_string()));
+            }
+        }
+    }
+
+    /// Applies the final report, drops the marks that were removed, and
+    /// rescans the affected parents (CLEAN-050, REL-002).
+    fn apply_cleanup(&mut self, generation: u64, report: Report) {
+        if generation != self.cleanup_generation {
+            return;
+        }
+        if let Some(cleanup) = self.cleanup.take()
+            && cleanup.generation == generation
+        {
+            let _ = cleanup.handle.join();
+        }
+
+        let mut done = Vec::new();
+        let mut succeeded = 0_usize;
+        let mut failed = 0_usize;
+        let mut skipped = 0_usize;
+        let snapshot = self.state.snapshot.clone();
+        for item in &report.items {
+            match &item.outcome {
+                Outcome::Done => {
+                    succeeded = succeeded.saturating_add(1);
+                    if let Some(path) = snapshot
+                        .as_deref()
+                        .zip(item.node)
+                        .and_then(|(snapshot, node)| snapshot.node_path(node))
+                    {
+                        // The plan normalizes an ancestor over its descendants,
+                        // so a done item also covers every mark below it.
+                        let covered = self
+                            .state
+                            .marks
+                            .iter()
+                            .filter(|mark| mark.as_os_strings().starts_with(path.as_os_strings()))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        for mark in covered {
+                            self.state.marks.remove(&mark);
+                        }
+                        done.push(path);
+                    }
+                }
+                Outcome::Failed(_) => failed = failed.saturating_add(1),
+                Outcome::Skipped(_) => skipped = skipped.saturating_add(1),
+            }
+        }
+        let detail = text::report(succeeded, failed, skipped);
+        let msg = if report.cancelled {
+            text::Msg::CleanupCancelled
+        } else if failed > 0 {
+            text::Msg::CleanupFailed
+        } else {
+            text::Msg::CleanupComplete
+        };
+        if let Some(review) = self.state.review.as_mut() {
+            review.progress = None;
+            review.confirming.clear();
+            review.report = Some(report);
+        }
+        self.push_notice(msg, Some(detail));
+        if !done.is_empty() {
+            self.start_refresh(&done);
+        }
+    }
+
+    const fn apply_cleanup_progress(&mut self, generation: u64, completed: usize, total: usize) {
+        if generation != self.cleanup_generation {
+            return;
+        }
+        if let Some(review) = self.state.review.as_mut() {
+            review.progress = Some(ReviewProgress { completed, total });
+        }
+    }
+
     fn start_scan(&mut self) {
+        if self.cleanup.is_some() {
+            self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        // A Review screen describes the current snapshot; a new scan would
+        // make its plans stale. Marks survive and can be reviewed again.
+        self.state.review = None;
         if let Some(running) = &mut self.running {
             running.cancel.cancel();
             running.restart = true;
@@ -1846,6 +2470,22 @@ fn observed_space(platform: &Platform, before: Vec<SpaceBefore>) -> Option<Obser
 fn signed_delta(after: u64, before: u64) -> i64 {
     let delta = i128::from(after) - i128::from(before);
     i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX })
+}
+
+/// Rebuilds the absolute path of a mark below `root` (CLEAN-011).
+fn absolute_path(root: &Path, path: &NodePath) -> PathBuf {
+    let mut absolute = root.to_path_buf();
+    for component in path.as_os_strings() {
+        absolute.push(component);
+    }
+    absolute
+}
+
+/// Whether at least one planned item passed the guards and can run (CLEAN-011).
+fn has_executable(plan: &Plan) -> bool {
+    plan.items
+        .iter()
+        .any(|item| item.refusal.is_none() && item.estimate.releasable.is_some())
 }
 
 /// Nearest ancestor-or-self of `path` that exists in `snapshot`.

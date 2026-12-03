@@ -142,15 +142,15 @@ Record the outcome in this section.
 
 **Goal:** safe deletion with review.
 
-- [~] Marks in app state, normalization, Review screen — normalization and `Marks` in `disk-cleanup` (T5.2, done); app-state marks and Review screen open (T5.7)
+- [x] Marks in app state, normalization, Review screen — `Marks` and normalization in `disk-cleanup` (T5.2); app-state marks, Review screen and marks overlay (T5.7)
 - [x] Estimates per method with warnings (METR-020/021) — T5.2
 - [x] Guards: scan root, fs root, mount points, outside-tree, managed regions (built-in set) — T5.2; managed regions wired into `Platform` (T5.1a)
 - [x] `TrashBackend` (Linux freedesktop; macOS deferred) with per-path probe; option hidden or disabled as specified — T5.4
 - [x] `Remover` (shared POSIX code in `disk-platform-unix`): directory-relative removal, no symlink following, mount-safe — T5.3
 - Deferred (ADR-0016): macOS managed regions (MAC-005), synced-location and inside-package warnings
 - [x] `FileId` volume identity on Linux (`st_dev`, tested and documented; macOS fsid deferred) — prerequisite for the `Remover` identity re-check (T5.2a, gate G3)
-- [~] Identity revalidation, confirmations, progress, per-item report — revalidation, progress and the per-item report in `disk-cleanup` (T5.5, done); confirmations open (T5.7)
-- [~] Partial rescan and snapshot replacement; free-space delta — replacement, rescan and observed-delta state with the METR-020 caveat (T5.6, done); report display open (T5.7)
+- [x] Identity revalidation, confirmations, progress, per-item report — revalidation, progress and per-item report in `disk-cleanup` (T5.5); two-step permanent confirmation and progress/report screens (T5.7)
+- [x] Partial rescan and snapshot replacement; free-space delta — replacement, rescan and observed-delta state with the METR-020 caveat (T5.6); report display with the caveat (T5.7)
 
 **ADRs due:** 0009 (trash), 0010 (safe removal), 0011 (managed regions).
 **Covers:** CLEAN-002, 010, 011, 030–033, 040–043, 050; METR-020/021; REL-002; UX-002 (MAC-003…006 deferred, ADR-0016).

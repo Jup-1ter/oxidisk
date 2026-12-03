@@ -624,6 +624,7 @@ name = "disk-app"
 version = "0.0.0"
 dependencies = [
  "criterion",
+ "disk-cleanup",
  "disk-core",
  "disk-platform-linux",
  "disk-platform-macos",

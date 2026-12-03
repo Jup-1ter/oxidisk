@@ -8,6 +8,7 @@
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
 
+use crate::Method;
 use crate::map::{ColourScheme, Metric};
 use crate::theme::Theme;
 
@@ -81,6 +82,18 @@ pub enum Msg {
     MinSize,
     /// Toolbar: toggle the details panel.
     Details,
+    /// Toolbar: open the cleanup review.
+    Review,
+    /// Tooltip of the review button.
+    ReviewHint,
+    /// Toolbar: mark the selection for deletion.
+    Mark,
+    /// Tooltip of the mark action.
+    MarkHint,
+    /// Toolbar: unmark the selection.
+    Unmark,
+    /// Tooltip of the unmark action.
+    UnmarkHint,
     /// Toolbar: the theme picker.
     Theme,
     /// Theme: follow the system.
@@ -97,6 +110,83 @@ pub enum Msg {
     Starting,
     /// The scan could not read every entry.
     Incomplete,
+
+    /// Review: no path is marked for deletion.
+    NoMarks,
+    /// Review cannot open while a scan or refresh is running.
+    CannotReview,
+    /// The platform has no cleanup support.
+    CleanupUnavailable,
+    /// A cleanup is already running; wait for its report.
+    CleanupRunning,
+    /// A path cannot be marked for deletion.
+    CannotMark,
+    /// A mark does not resolve in the current snapshot.
+    MarkUnresolved,
+    /// No marked item can use the chosen method.
+    NoAllowedItems,
+    /// The cleanup could not start.
+    CleanupStartFailed,
+    /// The cleanup finished.
+    CleanupComplete,
+    /// The cleanup was cancelled.
+    CleanupCancelled,
+    /// The cleanup failed.
+    CleanupFailed,
+    /// Review heading.
+    ReviewHeading,
+    /// Review: the chosen method.
+    Method,
+    /// Review: the path of one item.
+    Path,
+    /// Filesystem statistics: free bytes.
+    Free,
+    /// Filesystem statistics: bytes available to the current user.
+    Available,
+    /// Filesystem statistics: used bytes.
+    Used,
+    /// Review: the measured size of one item.
+    Measured,
+    /// Review: a per-method estimate column.
+    Estimate,
+    /// Report: the outcome of one item.
+    Outcome,
+    /// Review: the filesystem of one item.
+    Filesystem,
+    /// Review: the warnings of one item.
+    Warnings,
+    /// Review: an item without warnings.
+    NoWarnings,
+    /// Review: per-item unmark action.
+    UnmarkItem,
+    /// Review: move the marked items to the trash.
+    MoveToTrash,
+    /// Review: delete the marked items permanently.
+    DeletePermanently,
+    /// Review: the permanent-deletion confirmation title.
+    ConfirmPermanent,
+    /// Review: the list of paths the permanent deletion will remove.
+    PermanentPathList,
+    /// Review: the button that confirms the permanent deletion.
+    ConfirmDeletePermanently,
+    /// Review: cancel the whole operation.
+    CancelReview,
+    /// Review: close the report.
+    CloseReport,
+    /// Report heading.
+    ReportHeading,
+    /// Report: one succeeded item.
+    Succeeded,
+    /// Report: one failed item.
+    Failed,
+    /// Report: one skipped item.
+    Skipped,
+    /// Report: the observed free-space section.
+    ObservedSpace,
+    /// Report: the after-space was not read.
+    NoObservedSpace,
+    /// Report: the after-space is still being read.
+    ObservedSpacePending,
 
     /// Tree pane title.
     TreeView,
@@ -177,6 +267,10 @@ pub enum Msg {
 
 /// Returns the English text of `msg`.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive lookup table for every user-facing string"
+)]
 pub const fn en(msg: Msg) -> &'static str {
     match msg {
         Msg::NoRootChosen => "Choose a directory to scan.",
@@ -215,6 +309,12 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SearchHint => "name substring",
         Msg::MinSize => "Min size",
         Msg::Details => "Details",
+        Msg::Review => "Review…",
+        Msg::ReviewHint => "Review the marked items before deleting them",
+        Msg::Mark => "Mark for deletion",
+        Msg::MarkHint => "Mark the selected items for review (Space)",
+        Msg::Unmark | Msg::UnmarkItem => "Unmark",
+        Msg::UnmarkHint => "Remove the mark from the selected items",
         Msg::Theme => "Theme",
         Msg::ThemeSystem => "System",
         Msg::ThemeLight => "Light",
@@ -223,6 +323,44 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Idle => "Idle",
         Msg::Starting => "Starting…",
         Msg::Incomplete => "incomplete",
+
+        Msg::NoMarks => "No items are marked for deletion.",
+        Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",
+        Msg::CleanupUnavailable => "Deletion is not available on this platform.",
+        Msg::CleanupRunning => "A cleanup is already running; wait for its report.",
+        Msg::CannotMark => "This item cannot be marked for deletion.",
+        Msg::MarkUnresolved => "The path is outside the scanned tree.",
+        Msg::NoAllowedItems => "No marked item can use this method.",
+        Msg::CleanupStartFailed => "The cleanup could not start.",
+        Msg::CleanupComplete => "Cleanup complete.",
+        Msg::CleanupCancelled => "Cleanup cancelled.",
+        Msg::CleanupFailed => "Cleanup failed.",
+        Msg::ReviewHeading => "Review cleanup",
+        Msg::Method => "Method",
+        Msg::Path => "Path",
+        Msg::Free => "Free",
+        Msg::Available => "Available",
+        Msg::Used => "Used",
+        Msg::Measured => "Measured",
+        Msg::Estimate => "estimate",
+        Msg::Outcome => "Outcome",
+        Msg::Filesystem => "Filesystem",
+        Msg::Warnings => "Warnings",
+        Msg::NoWarnings => "No warnings",
+        Msg::MoveToTrash => "Move to Trash",
+        Msg::DeletePermanently => "Delete Permanently",
+        Msg::ConfirmPermanent => "Confirm permanent deletion",
+        Msg::PermanentPathList => "These paths will be deleted permanently and cannot be restored:",
+        Msg::ConfirmDeletePermanently => "Delete permanently",
+        Msg::CancelReview => "Cancel review",
+        Msg::CloseReport => "Close report",
+        Msg::ReportHeading => "Cleanup report",
+        Msg::Succeeded => "succeeded",
+        Msg::Failed => "failed",
+        Msg::Skipped => "skipped",
+        Msg::ObservedSpace => "Observed free-space change",
+        Msg::NoObservedSpace => "Free space after the cleanup could not be read.",
+        Msg::ObservedSpacePending => "Free space after the cleanup is still being read…",
 
         Msg::TreeView => "Tree View",
         Msg::ExpandAll => "Expand all",
@@ -393,6 +531,45 @@ pub fn rows(count: usize) -> String {
 #[must_use]
 pub fn in_total(detail: &str) -> String {
     format!("{detail} in total")
+}
+
+/// `<count> marked`, for the review button (CLEAN-002).
+#[must_use]
+pub fn marked(count: usize) -> String {
+    format!(
+        "{count} {}",
+        plural(count as u64, "marked item", "marked items")
+    )
+}
+
+/// The label of `method` (CLEAN-030, CLEAN-032).
+#[must_use]
+pub const fn method(method: Method) -> &'static str {
+    match method {
+        Method::Trash => en(Msg::MoveToTrash),
+        Method::Permanent => en(Msg::DeletePermanently),
+    }
+}
+
+/// `<count> remaining`, for the report (CLEAN-050).
+#[must_use]
+pub fn remaining(count: usize) -> String {
+    format!(
+        "{count} {}",
+        plural(count as u64, "item remaining", "items remaining")
+    )
+}
+
+/// `<succeeded> succeeded, <failed> failed, <skipped> skipped` with singular
+/// forms, for the report screen (CLEAN-050).
+#[must_use]
+pub fn report(succeeded: usize, failed: usize, skipped: usize) -> String {
+    format!(
+        "{succeeded} {}, {failed} {}, {skipped} {}",
+        en(Msg::Succeeded),
+        en(Msg::Failed),
+        en(Msg::Skipped)
+    )
 }
 
 /// `<count> files`, for a treemap cell weighted by file count.

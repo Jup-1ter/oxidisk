@@ -17,11 +17,11 @@ use std::time::{Instant, SystemTime};
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    App, ColourScheme, Command, Direction, Metric, Order, Pane, Platform, ScanStatus, SelectMode,
-    Theme, Waker,
+    App, ColourScheme, Command, Direction, Marks, Method, Metric, Order, Outcome, Pane, Plan,
+    PlanItem, Platform, Report, Review, ScanStatus, SelectMode, Theme, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
-use disk_core::snapshot::{NodeId, NodeKind};
+use disk_core::snapshot::{NodeId, NodeKind, NodePath};
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
@@ -97,6 +97,8 @@ struct MeshCache {
     layout: Arc<Layout<NodeId>>,
     origin: Pos2,
     colour: ColourScheme,
+    /// The mark set the fills were built for; marks change without a layout.
+    marks: Marks,
     mesh: Arc<egui::Mesh>,
     labels: Vec<Shape>,
 }
@@ -159,6 +161,7 @@ impl eframe::App for Gui {
         self.shortcuts(&ctx);
         self.toolbar(ui);
         self.fda_banner(ui);
+        self.review_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -222,9 +225,31 @@ impl Gui {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
             self.zoom_to_selection();
         }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            self.toggle_primary_mark();
+        }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)) {
             self.app.handle(Command::ZoomOut);
         }
+    }
+
+    /// Marks or unmarks the primary selection (CLEAN-010).
+    fn toggle_primary_mark(&mut self) {
+        let Some(path) = self.app.state().selection.primary().and_then(|id| {
+            self.app
+                .state()
+                .snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.node_path(id))
+        }) else {
+            return;
+        };
+        let command = if self.app.is_marked(&path) {
+            Command::Unmark(path)
+        } else {
+            Command::Mark(path)
+        };
+        self.app.handle(command);
     }
 
     fn choose_directory(&mut self) {
@@ -278,6 +303,50 @@ impl Gui {
             return;
         };
         self.app.handle(Command::RevealInFileManager(id));
+    }
+
+    /// Shows the Review screen and the report (CLEAN-002, CLEAN-011, CLEAN-032).
+    fn review_window(&mut self, ctx: &egui::Context) {
+        if !self.app.cleanup_available() {
+            return;
+        }
+        let Some(review) = self.app.review().cloned() else {
+            return;
+        };
+        let observed = self.app.state().observed_space.clone();
+        let refresh_pending = self.app.refresh_pending();
+        let remaining = self.app.marks().len();
+        let title = if review.report.is_some() {
+            text::en(text::Msg::ReportHeading)
+        } else {
+            text::en(text::Msg::ReviewHeading)
+        };
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(1020.0)
+            .default_height(420.0)
+            .show(ctx, |ui| {
+                if let Some(report) = &review.report {
+                    report_contents(ui, report, observed.as_ref(), refresh_pending, remaining);
+                    if ui.button(text::en(text::Msg::CloseReport)).clicked() {
+                        commands.push(Command::CancelReview);
+                    }
+                } else if !review.confirming.is_empty() {
+                    permanent_confirmation(ui, &review, &mut commands);
+                } else {
+                    review_contents(ui, &review, &review.unmark_paths, &mut commands);
+                }
+            });
+        if !open {
+            commands.push(Command::CancelReview);
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
     }
 
     /// Explains a TCC-denied scan (MAC-002).
@@ -358,6 +427,56 @@ impl Gui {
                     .clicked()
                 {
                     self.reveal_selection();
+                }
+                // Deletion controls are absent, not disabled, when the
+                // platform suspends the destructive path (PLAT-004, ADR-0016).
+                if self.app.cleanup_available() {
+                    ui.separator();
+                    let primary_path = self.app.state().selection.primary().and_then(|id| {
+                        self.app
+                            .state()
+                            .snapshot
+                            .as_deref()
+                            .and_then(|snapshot| snapshot.node_path(id))
+                    });
+                    let marked = primary_path
+                        .as_ref()
+                        .is_some_and(|path| self.app.is_marked(path));
+                    let mark_count = self.app.marks().len();
+                    let review_label = if mark_count == 0 {
+                        text::en(text::Msg::Review).to_owned()
+                    } else {
+                        format!(
+                            "{} ({})",
+                            text::en(text::Msg::Review),
+                            text::marked(mark_count)
+                        )
+                    };
+                    if ui
+                        .button(review_label)
+                        .on_hover_text(text::en(text::Msg::ReviewHint))
+                        .clicked()
+                    {
+                        self.app.handle(Command::OpenReview);
+                    }
+                    if let Some(path) = &primary_path {
+                        let (label, hint, command) = if marked {
+                            (
+                                text::en(text::Msg::Unmark),
+                                text::en(text::Msg::UnmarkHint),
+                                Command::Unmark(path.clone()),
+                            )
+                        } else {
+                            (
+                                text::en(text::Msg::Mark),
+                                text::en(text::Msg::MarkHint),
+                                Command::Mark(path.clone()),
+                            )
+                        };
+                        if ui.button(label).on_hover_text(hint).clicked() {
+                            self.app.handle(command);
+                        }
+                    }
                 }
                 ui.separator();
                 self.breadcrumbs(ui);
@@ -667,6 +786,7 @@ impl Gui {
         let (sort_column, sort_order) = state.tree.sort();
         let row_count = state.tree.rows().len();
         let primary = state.selection.primary();
+        let cleanup = self.app.cleanup_available();
         let scroll_to = primary
             .filter(|id| Some(*id) != self.last_tree_scroll)
             .and_then(|id| state.tree.row_of(id));
@@ -815,7 +935,9 @@ impl Gui {
                     });
 
                     let response = row.response();
-                    reveal_context_menu(&response, Some(id), commands);
+                    let path = snapshot.node_path(id);
+                    let marked = path.as_ref().is_some_and(|path| self.app.is_marked(path));
+                    entry_context_menu(&response, Some(id), path, marked, cleanup, commands);
                     if response.clicked() && !toggled {
                         commands.push(Command::SetFocus(Pane::Tree));
                         commands.push(Command::SelectId(id, select_mode(modifiers)));
@@ -840,6 +962,10 @@ impl Gui {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one treemap frame: layout, fills, overlays and input in order"
+    )]
     fn map_contents(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
         let size = ui.available_size();
         if size.x < 4.0 || size.y < 4.0 {
@@ -873,9 +999,11 @@ impl Gui {
         let hovered = hovered_point.and_then(|p| layout.hit_test_index(p));
 
         let colour = self.app.state().map.colour;
+        let marks = self.app.marks().clone();
         let stale = self.mesh.as_ref().is_none_or(|cache| {
             cache.colour != colour
                 || cache.origin != rect.min
+                || cache.marks != marks
                 || !Arc::ptr_eq(&cache.layout, &layout)
         });
         if stale {
@@ -884,6 +1012,7 @@ impl Gui {
                 layout: Arc::clone(&layout),
                 origin: rect.min,
                 colour,
+                marks,
                 mesh,
                 labels,
             });
@@ -929,7 +1058,24 @@ impl Gui {
         let context_target = hovered
             .and_then(|index| layout.cell(index).and_then(|cell| cell.node))
             .or_else(|| self.app.state().selection.primary());
-        reveal_context_menu(&response, context_target, commands);
+        let context_path = context_target.and_then(|id| {
+            self.app
+                .state()
+                .snapshot
+                .as_deref()
+                .and_then(|snapshot| snapshot.node_path(id))
+        });
+        let context_marked = context_path
+            .as_ref()
+            .is_some_and(|path| self.app.is_marked(path));
+        entry_context_menu(
+            &response,
+            context_target,
+            context_path,
+            context_marked,
+            self.app.cleanup_available(),
+            commands,
+        );
 
         if response.clicked() {
             commands.push(Command::SetFocus(Pane::Map));
@@ -1085,10 +1231,331 @@ fn paint_triangle(painter: &egui::Painter, center: Pos2, up: bool, color: Color3
     painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
 }
 
-/// Adds the reveal action to a context menu (MAC-007).
-fn reveal_context_menu(
+/// The plan body: per-item estimates, filesystems, warnings and unmark.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table row per marked item; splitting it would repeat the grid setup"
+)]
+fn review_contents(
+    ui: &mut egui::Ui,
+    review: &Review,
+    unmark_paths: &[Option<NodePath>],
+    commands: &mut Vec<Command>,
+) {
+    let running = review.progress.is_some();
+    if let Some(progress) = review.progress {
+        ui.add(
+            egui::ProgressBar::new(progress_fraction(progress.completed, progress.total))
+                .show_percentage()
+                .text(format!("{}/{}", progress.completed, progress.total)),
+        );
+    }
+    ui.horizontal(|ui| {
+        ui.label(text::marked(review.permanent.len()));
+        if let Some(trash) = &review.trash
+            && !plan_has_allowed(trash)
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                text::en(text::Msg::NoAllowedItems),
+            );
+        }
+    });
+    ui.separator();
+
+    egui::ScrollArea::vertical()
+        .max_height(380.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("review-plan")
+                .num_columns(if review.trash.is_some() { 7 } else { 6 })
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Measured));
+                    if review.trash.is_some() {
+                        ui.strong(estimate_header(Method::Trash));
+                    }
+                    ui.strong(estimate_header(Method::Permanent));
+                    ui.strong(text::en(text::Msg::Filesystem));
+                    ui.strong(text::en(text::Msg::Warnings));
+                    ui.end_row();
+
+                    for (index, item) in review.permanent.items.iter().enumerate() {
+                        let trash_item = review.trash.as_ref().and_then(|plan| {
+                            plan.items.iter().find(|trash| trash.path == item.path)
+                        });
+                        let path = item.path.display().to_string();
+                        ui.add_sized(
+                            [260.0, ui.spacing().interact_size.y],
+                            egui::Label::new(path.as_str()).truncate(),
+                        )
+                        .on_hover_text(path.as_str());
+                        ui.label(format::bytes(item.estimate.measured));
+                        if review.trash.is_some() {
+                            estimate_cell(ui, trash_item);
+                        }
+                        estimate_cell(ui, Some(item));
+                        let filesystem = review
+                            .filesystems
+                            .get(index)
+                            .and_then(Option::as_ref)
+                            .map_or_else(
+                                || text::en(text::Msg::Unknown).to_owned(),
+                                |info| info.mount_point.display().to_string(),
+                            );
+                        ui.label(filesystem);
+                        ui.label(warnings(item, trash_item));
+                        match unmark_paths.get(index).and_then(Option::as_ref) {
+                            Some(path) => {
+                                if ui
+                                    .add_enabled(
+                                        !running,
+                                        egui::Button::new(text::en(text::Msg::UnmarkItem)),
+                                    )
+                                    .clicked()
+                                {
+                                    commands.push(Command::Unmark(path.clone()));
+                                }
+                            }
+                            None => {
+                                ui.label(text::en(text::Msg::Unknown));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        if let Some(trash) = &review.trash
+            && ui
+                .add_enabled(
+                    !running && plan_has_allowed(trash),
+                    egui::Button::new(text::method(Method::Trash)),
+                )
+                .clicked()
+        {
+            commands.push(Command::ConfirmTrash);
+        }
+        if ui
+            .add_enabled(
+                !running && plan_has_allowed(&review.permanent),
+                egui::Button::new(text::method(Method::Permanent)),
+            )
+            .clicked()
+        {
+            commands.push(Command::ConfirmPermanent);
+        }
+        if ui.button(text::en(text::Msg::CancelReview)).clicked() {
+            commands.push(Command::CancelReview);
+        }
+    });
+}
+
+/// One method's estimate for an item, or the guard that refused it.
+fn estimate_cell(ui: &mut egui::Ui, item: Option<&PlanItem>) {
+    match item {
+        Some(item) => match (&item.refusal, item.estimate.releasable) {
+            (Some(refusal), _) => {
+                ui.colored_label(ui.visuals().error_fg_color, refusal.to_string());
+            }
+            (None, Some(bytes)) => {
+                ui.label(format::bytes(bytes));
+            }
+            (None, None) => {
+                ui.label(text::en(text::Msg::Unknown));
+            }
+        },
+        None => {
+            ui.label(text::en(text::Msg::Unknown));
+        }
+    }
+}
+
+/// The warnings of both method plans, without duplicates.
+fn warnings(permanent: &PlanItem, trash: Option<&PlanItem>) -> String {
+    let mut warnings: Vec<&Warning> = Vec::new();
+    for warning in permanent
+        .warnings
+        .iter()
+        .chain(trash.into_iter().flat_map(|item| item.warnings.iter()))
+    {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    if warnings.is_empty() {
+        return text::en(text::Msg::NoWarnings).to_owned();
+    }
+    warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The separate confirmation that lists every permanent deletion (CLEAN-032).
+fn permanent_confirmation(ui: &mut egui::Ui, review: &Review, commands: &mut Vec<Command>) {
+    ui.heading(text::en(text::Msg::ConfirmPermanent));
+    ui.label(text::en(text::Msg::PermanentPathList));
+    egui::ScrollArea::vertical()
+        .max_height(260.0)
+        .show(ui, |ui| {
+            for path in &review.confirming {
+                ui.monospace(path.display().to_string());
+            }
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui
+            .button(text::en(text::Msg::ConfirmDeletePermanently))
+            .clicked()
+        {
+            commands.push(Command::ConfirmPermanent);
+        }
+        if ui.button(text::en(text::Msg::CancelReview)).clicked() {
+            commands.push(Command::CancelReview);
+        }
+    });
+}
+
+/// The result of the last run, including a cancelled one (CLEAN-050).
+fn report_contents(
+    ui: &mut egui::Ui,
+    report: &Report,
+    observed: Option<&disk_app::ObservedSpace>,
+    refresh_pending: bool,
+    remaining: usize,
+) {
+    let mut succeeded = 0_usize;
+    let mut failed = 0_usize;
+    let mut skipped = 0_usize;
+    for item in &report.items {
+        match &item.outcome {
+            Outcome::Done => succeeded = succeeded.saturating_add(1),
+            Outcome::Failed(_) => failed = failed.saturating_add(1),
+            Outcome::Skipped(_) => skipped = skipped.saturating_add(1),
+        }
+    }
+    ui.label(text::report(succeeded, failed, skipped));
+    ui.label(text::remaining(remaining));
+    if report.cancelled {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            text::en(text::Msg::CleanupCancelled),
+        );
+    }
+    ui.separator();
+
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("cleanup-report")
+                .num_columns(3)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Method));
+                    ui.strong(text::en(text::Msg::Outcome));
+                    ui.end_row();
+                    for item in &report.items {
+                        ui.label(item.path.display().to_string());
+                        ui.label(text::method(item.method));
+                        let (label, detail, error) = match &item.outcome {
+                            Outcome::Done => (text::en(text::Msg::Succeeded), None, false),
+                            Outcome::Skipped(reason) => (
+                                text::en(text::Msg::Skipped),
+                                Some(reason.to_string()),
+                                false,
+                            ),
+                            Outcome::Failed(reason) => {
+                                (text::en(text::Msg::Failed), Some(reason.to_string()), true)
+                            }
+                        };
+                        ui.horizontal(|ui| {
+                            if error {
+                                ui.colored_label(ui.visuals().error_fg_color, label);
+                            } else {
+                                ui.label(label);
+                            }
+                            if let Some(detail) = detail {
+                                ui.label(detail);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+
+    ui.separator();
+    ui.heading(text::en(text::Msg::ObservedSpace));
+    if let Some(observed) = observed {
+        for change in &observed.filesystems {
+            ui.label(change.info.mount_point.display().to_string());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "{} {}",
+                    text::en(text::Msg::Free),
+                    format::signed_bytes(change.observed_free_change)
+                ));
+                ui.label(format!(
+                    "{} {}",
+                    text::en(text::Msg::Available),
+                    format::signed_bytes(change.observed_available_change)
+                ));
+                ui.label(format!(
+                    "{} {}",
+                    text::en(text::Msg::Used),
+                    format::signed_bytes(change.observed_used_change)
+                ));
+            });
+        }
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            text::en(text::Msg::FreeSpaceMayIncludeUnrelatedActivity),
+        );
+    } else if refresh_pending {
+        ui.label(text::en(text::Msg::ObservedSpacePending));
+    } else {
+        ui.label(text::en(text::Msg::NoObservedSpace));
+    }
+}
+
+/// A per-method estimate column header (METR-020).
+fn estimate_header(method: Method) -> String {
+    format!(
+        "{} ({})",
+        text::method(method),
+        text::en(text::Msg::Estimate)
+    )
+}
+
+/// Whether at least one item of `plan` can run (CLEAN-011).
+fn plan_has_allowed(plan: &Plan) -> bool {
+    plan.items
+        .iter()
+        .any(|item| item.refusal.is_none() && item.estimate.releasable.is_some())
+}
+
+fn progress_fraction(completed: usize, total: usize) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    let completed = u16::try_from(completed).unwrap_or(u16::MAX);
+    let total = u16::try_from(total).unwrap_or(u16::MAX);
+    f32::from(completed) / f32::from(total)
+}
+
+/// Adds the reveal and mark actions to a context menu (MAC-007, CLEAN-010).
+fn entry_context_menu(
     response: &egui::Response,
     target: Option<NodeId>,
+    path: Option<NodePath>,
+    marked: bool,
+    cleanup: bool,
     commands: &mut Vec<Command>,
 ) {
     response.context_menu(|ui| {
@@ -1100,6 +1567,26 @@ fn reveal_context_menu(
                 commands.push(Command::RevealInFileManager(id));
             }
             ui.close();
+        }
+        if cleanup && let Some(path) = path {
+            ui.separator();
+            let (label, hint, command) = if marked {
+                (
+                    text::en(text::Msg::Unmark),
+                    text::en(text::Msg::UnmarkHint),
+                    Command::Unmark(path),
+                )
+            } else {
+                (
+                    text::en(text::Msg::Mark),
+                    text::en(text::Msg::MarkHint),
+                    Command::Mark(path),
+                )
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
+                commands.push(command);
+                ui.close();
+            }
         }
     });
 }
@@ -1141,8 +1628,10 @@ fn build_mesh(
     for cell in layout.cells() {
         let style = app.cell_style(cell);
         let mut fill = Color32::from_rgb(style.fill.r, style.fill.g, style.fill.b);
-        if style.overlay == Overlay::Incomplete {
-            fill = blend(fill, Color32::from_rgb(255, 170, 60));
+        match style.overlay {
+            Overlay::Marked => fill = blend(fill, Color32::from_rgb(220, 80, 80)),
+            Overlay::Incomplete => fill = blend(fill, Color32::from_rgb(255, 170, 60)),
+            Overlay::None | Overlay::Selection => {}
         }
         let mut rect = to_rect(origin, cell.rect);
         if cell.kind == CellKind::Leaf && rect.width() > 3.0 && rect.height() > 3.0 {
