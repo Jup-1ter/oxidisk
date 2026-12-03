@@ -65,9 +65,11 @@ Do: crate `crates/disk-cleanup` (deps: `disk-core`, `thiserror`). `Marks` (set o
 Status: doing — branch work/T5.2a, worktree .worktrees/T5.2a
 Needs: T4.10
 Gate: G3
-Crates: disk-core, disk-scan, docs/decisions
+Crates: disk-core, disk-scan, disk-platform-linux, docs/decisions
 
 Read: ADR-0005 item 10, `crates/disk-core/src/ports.rs` (`FileId`), `crates/disk-scan/src/walk.rs` (`note_links`). Do (Linux only, macOS part deferred by ADR-0016): add a test that on Linux `FileId.volume == st_dev` for scanned entries, and record in ADR-0005 item 10 (dated amendment, not a rewrite) that the macOS volume identity (`statfs` fsid) is deferred and that no destructive code path may be reachable on macOS while it is suspended. Do not change the `nlink > 1` condition, the snapshot format or the dedup algorithm. Why it stays a card: CLEAN-041 re-verifies this identity before deletion, so T5.3 must rest on a stated, tested identity. (METR-010, METR-011, CLEAN-041)
+
+Coordinator decision 2026-12-03: the identity is produced by the Linux reader (already covered next to `dir_reader.rs`) and carried by the scanner, so the integration test belongs in `crates/disk-platform-linux/tests/`, Linux-gated, with `disk-scan` as a Linux dev-dependency there; `disk-platform-linux` was missing from this card's Crates and is added.
 
 ### T5.3 `Remover`
 Status: todo
