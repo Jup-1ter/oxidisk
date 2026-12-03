@@ -22,7 +22,7 @@ use disk_app::{
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
-use disk_core::stats::LargestEntry;
+use disk_core::stats::{LargestEntry, Stats};
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
@@ -68,11 +68,16 @@ const COLUMNS: [(TreeColumn, &str, f32); 8] = [
 ];
 
 /// The application window.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the GUI root tracks independent toolbar and window visibility toggles"
+)]
 pub struct Gui {
     app: App,
     search: String,
     show_details: bool,
     show_largest: bool,
+    show_statistics: bool,
     /// Set by the search shortcut and consumed by the toolbar.
     focus_search: bool,
     /// Node whose details were last requested.
@@ -126,6 +131,7 @@ impl Gui {
             search: state.search.text.clone(),
             show_details: !bench_mode,
             show_largest: false,
+            show_statistics: false,
             focus_search: false,
             last_details: None,
             last_tree_scroll: None,
@@ -166,6 +172,7 @@ impl eframe::App for Gui {
         self.fda_banner(ui);
         self.review_window(&ctx);
         self.largest_window(&ctx);
+        self.statistics_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -408,6 +415,63 @@ impl Gui {
         }
     }
 
+    /// Shows extension and category statistics of the snapshot (STAT-002).
+    fn statistics_window(&mut self, ctx: &egui::Context) {
+        if !self.show_statistics {
+            return;
+        }
+        if self.app.state().snapshot.is_none() {
+            self.show_statistics = false;
+            return;
+        }
+        let snapshot = self.app.state().snapshot.clone();
+        let extensions = self.app.extensions().clone();
+        let categories = self.app.category_stats().clone();
+        let extension_rows = extensions
+            .entries
+            .iter()
+            .map(|entry| (text::extension(&entry.extension), entry.stats, entry.file))
+            .collect::<Vec<_>>();
+        let category_rows = categories
+            .entries
+            .iter()
+            .map(|entry| (entry.category.label().to_owned(), entry.stats, entry.file))
+            .collect::<Vec<_>>();
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(text::en(text::Msg::Statistics))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .default_height(560.0)
+            .show(ctx, |ui| {
+                statistics_table(
+                    ui,
+                    text::en(text::Msg::Extensions),
+                    &extension_rows,
+                    extensions.total,
+                    snapshot.as_deref(),
+                    &mut commands,
+                );
+                ui.separator();
+                statistics_table(
+                    ui,
+                    text::en(text::Msg::Categories),
+                    &category_rows,
+                    categories.total,
+                    snapshot.as_deref(),
+                    &mut commands,
+                );
+            });
+        if !open {
+            self.show_statistics = false;
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
     /// Explains a TCC-denied scan (MAC-002).
     fn fda_banner(&self, ui: &mut egui::Ui) {
         let count = self.app.state().privacy_denials;
@@ -618,6 +682,7 @@ impl Gui {
                 }
                 if self.app.state().snapshot.is_some() {
                     ui.checkbox(&mut self.show_largest, text::en(text::Msg::Largest));
+                    ui.checkbox(&mut self.show_statistics, text::en(text::Msg::Statistics));
                 }
             });
             ui.add_space(2.0);
@@ -1446,6 +1511,59 @@ fn largest_list(
                     commands.push(Command::ZoomTo(entry.id));
                 }
             }
+        });
+}
+
+/// One scrollable statistics table; every row navigates to its file
+/// (STAT-002).
+fn statistics_table(
+    ui: &mut egui::Ui,
+    heading: &str,
+    rows: &[(String, Stats, NodeId)],
+    total: Stats,
+    snapshot: Option<&Snapshot>,
+    commands: &mut Vec<Command>,
+) {
+    ui.heading(heading);
+    egui::ScrollArea::vertical()
+        .id_salt(heading)
+        .max_height(220.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new(heading)
+                .num_columns(5)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(heading);
+                    ui.strong(text::en(text::Msg::Count));
+                    ui.strong(text::en(text::Msg::Allocated));
+                    ui.strong(text::en(text::Msg::Apparent));
+                    ui.strong(text::en(text::Msg::ColumnPercentage));
+                    ui.end_row();
+                    for (label, stats, file) in rows {
+                        let hover = snapshot
+                            .and_then(|snapshot| snapshot.path(*file))
+                            .map_or_else(|| label.clone(), |path| path.display().to_string());
+                        let response = ui.add(
+                            egui::Label::new(label)
+                                .selectable(false)
+                                .truncate()
+                                .sense(Sense::click()),
+                        );
+                        if response.on_hover_text(hover).clicked() {
+                            commands.push(Command::SelectId(*file, SelectMode::Replace));
+                            commands.push(Command::ZoomTo(*file));
+                        }
+                        ui.label(stats.count.to_string());
+                        ui.label(format::bytes(stats.allocated));
+                        ui.label(format::bytes(stats.apparent));
+                        ui.label(format::percentage(Stats::percentage(
+                            stats.allocated,
+                            total.allocated,
+                        )));
+                        ui.end_row();
+                    }
+                });
         });
 }
 

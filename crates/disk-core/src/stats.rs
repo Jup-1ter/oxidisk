@@ -1,15 +1,82 @@
-//! Largest files and directories of a snapshot (spec STAT-001).
+//! Largest files and directories and extension statistics of a snapshot
+//! (spec STAT-001, STAT-002).
 //!
 //! [`largest`] makes one pass over the preorder node list and keeps a bounded
 //! heap per list. The heap holds at most `limit` entries, so memory and work
 //! are O(limit) and O(nodes × log(limit)); the snapshot is never sorted as a
 //! whole. The weight is the allocated subtree total ([`NodeRec::alloc_total`]),
 //! and ties are ordered by path bytes ascending, so the result is stable.
+//!
+//! [`extensions`] makes one pass over the regular files and aggregates their
+//! own sizes by lowercased extension. Files without an extension (or with an
+//! extension longer than [`MAX_EXTENSION`]) are counted only in the overall
+//! total, not in an extension entry (STAT-002).
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use crate::snapshot::{NodeId, NodeKind, NodePath, NodeRec, Snapshot};
+
+/// Longest extension accepted by [`extension_bytes`] and the category table,
+/// in bytes (MAP-008).
+pub const MAX_EXTENSION: usize = 16;
+
+/// Aggregate sizes of a group of regular files (STAT-002).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Number of regular files.
+    pub count: u64,
+    /// Sum of the files' allocated bytes.
+    pub allocated: u64,
+    /// Sum of the files' apparent bytes.
+    pub apparent: u64,
+}
+
+impl Stats {
+    /// Adds one regular file's own sizes to the aggregate, saturating on
+    /// overflow (STAT-002).
+    pub const fn add_file(&mut self, allocated: u64, apparent: u64) {
+        self.count = self.count.saturating_add(1);
+        self.allocated = self.allocated.saturating_add(allocated);
+        self.apparent = self.apparent.saturating_add(apparent);
+    }
+
+    /// `part` as a percentage of `whole`, in `0.0..=100.0`; `0.0` when `whole`
+    /// is zero (STAT-002).
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a display-only percentage does not need 64-bit integer precision"
+    )]
+    pub fn percentage(part: u64, whole: u64) -> f64 {
+        if whole == 0 {
+            return 0.0;
+        }
+        part as f64 / whole as f64 * 100.0
+    }
+}
+
+/// One extension's aggregate (STAT-002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionEntry {
+    /// Lowercased extension bytes without the leading dot.
+    pub extension: Box<[u8]>,
+    /// Aggregate of the regular files with this extension.
+    pub stats: Stats,
+    /// Largest file with this extension, used to navigate to a file. Ties are
+    /// broken by path bytes ascending.
+    pub file: NodeId,
+}
+
+/// Extension statistics of one snapshot (STAT-002).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extensions {
+    /// Every regular file, including files without a counted extension.
+    pub total: Stats,
+    /// One entry per extension, allocated bytes descending, ties by extension
+    /// bytes ascending.
+    pub entries: Vec<ExtensionEntry>,
+}
 
 /// One entry of a largest list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +123,97 @@ pub fn largest(snapshot: &Snapshot, limit: usize) -> Largest {
         files: files.finish(),
         dirs: dirs.finish(),
     }
+}
+
+/// Returns the regular files of `snapshot` aggregated by lowercased extension
+/// (STAT-002).
+///
+/// The pass visits every node once. Files without an extension, names that
+/// start with a dot, a trailing dot and extensions longer than
+/// [`MAX_EXTENSION`] are counted only in [`Extensions::total`], not in an
+/// entry. Extensions are ASCII case-folded, which keeps the entry key stable
+/// for names such as `Photo.JPG` and `photo.jpg`.
+///
+/// Entries are ordered by allocated bytes descending and then by extension
+/// bytes ascending. Each entry names the largest file with that extension
+/// (allocated bytes, then path bytes ascending) so the UI can navigate to a
+/// representative file.
+#[must_use]
+pub fn extensions(snapshot: &Snapshot) -> Extensions {
+    let mut total = Stats::default();
+    let mut groups: HashMap<Box<[u8]>, (Stats, NodeId)> = HashMap::new();
+    for (id, node) in snapshot.nodes() {
+        if node.kind() != NodeKind::File {
+            continue;
+        }
+        let allocated = node.alloc_total();
+        let apparent = node.apparent_total();
+        total.add_file(allocated, apparent);
+        let Some(extension) = snapshot.name_bytes(id).and_then(extension_bytes) else {
+            continue;
+        };
+        if extension.len() > MAX_EXTENSION {
+            continue;
+        }
+        let key = extension.to_ascii_lowercase().into_boxed_slice();
+        let entry = groups.entry(key).or_insert_with(|| (Stats::default(), id));
+        entry.0.add_file(allocated, apparent);
+        if prefers(snapshot, id, entry.1) {
+            entry.1 = id;
+        }
+    }
+    let mut entries: Vec<ExtensionEntry> = groups
+        .into_iter()
+        .map(|(extension, (stats, file))| ExtensionEntry {
+            extension,
+            stats,
+            file,
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.stats
+            .allocated
+            .cmp(&a.stats.allocated)
+            .then_with(|| a.extension.cmp(&b.extension))
+    });
+    Extensions { total, entries }
+}
+
+/// Whether `candidate` should represent its group instead of `current`:
+/// larger allocated bytes, then path bytes ascending (STAT-002).
+fn prefers(snapshot: &Snapshot, candidate: NodeId, current: NodeId) -> bool {
+    let Some(candidate_node) = snapshot.node(candidate) else {
+        return false;
+    };
+    let Some(current_node) = snapshot.node(current) else {
+        return true;
+    };
+    match candidate_node
+        .alloc_total()
+        .cmp(&current_node.alloc_total())
+    {
+        Ordering::Greater => true,
+        Ordering::Less => false,
+        Ordering::Equal => match (snapshot.node_path(candidate), snapshot.node_path(current)) {
+            (Some(candidate), Some(current)) => candidate < current,
+            (Some(_), None) => true,
+            (None, Some(_) | None) => false,
+        },
+    }
+}
+
+/// The bytes after the last dot, if the name has an extension.
+///
+/// The name must not start with the dot and must not end with it, so dotfiles
+/// and `name.` have no extension. The result is not yet length-checked or
+/// case-folded; callers apply [`MAX_EXTENSION`] and ASCII case folding.
+#[must_use]
+pub fn extension_bytes(name: &[u8]) -> Option<&[u8]> {
+    let dot = name.iter().rposition(|&byte| byte == b'.')?;
+    if dot == 0 || dot + 1 == name.len() {
+        return None;
+    }
+    name.get(dot + 1..)
 }
 
 /// A candidate ordered so that the worst entry is at the top of the heap.
@@ -203,8 +361,17 @@ mod tests {
         // A small set of sizes makes ties common.
         let sizes = [0_u64, 0, 7, 64, 64, 1000];
         let allocated = sizes[usize::try_from(rng.below(sizes.len() as u64)).unwrap()];
+        // Files use a small set of extensions (some absent, one too long) so
+        // the extension statistics see a realistic mix; directories get a
+        // plain name.
+        let suffixes = ["", ".rs", ".JPG", ".tar.gz", ".verylongextension", ".a"];
+        let suffix = if kind == NodeKind::File {
+            suffixes[usize::try_from(rng.below(suffixes.len() as u64)).unwrap()]
+        } else {
+            ""
+        };
         nodes.push(GenNode {
-            name: OsString::from(format!("n{number}")),
+            name: OsString::from(format!("n{number}{suffix}")),
             kind,
             allocated,
             children: Vec::new(),
@@ -334,6 +501,232 @@ mod tests {
         });
         all.truncate(limit);
         all
+    }
+
+    /// Extension statistics from a plain map, independent of `extensions`.
+    fn brute_extensions(snapshot: &Snapshot) -> Extensions {
+        use std::collections::BTreeMap;
+
+        let mut total = Stats::default();
+        let mut groups: BTreeMap<Vec<u8>, (Stats, NodeId)> = BTreeMap::new();
+        for (id, node) in snapshot.nodes() {
+            if node.kind() != NodeKind::File {
+                continue;
+            }
+            let allocated = node.alloc_total();
+            let apparent = node.apparent_total();
+            total.add_file(allocated, apparent);
+            let Some(name) = snapshot.name_bytes(id) else {
+                continue;
+            };
+            let Some(dot) = name.iter().rposition(|&byte| byte == b'.') else {
+                continue;
+            };
+            if dot == 0 || dot + 1 == name.len() {
+                continue;
+            }
+            let extension = &name[dot + 1..];
+            if extension.len() > MAX_EXTENSION {
+                continue;
+            }
+            let key = extension.to_ascii_lowercase();
+            let entry = groups.entry(key).or_insert_with(|| (Stats::default(), id));
+            entry.0.add_file(allocated, apparent);
+            let current_allocated = snapshot.node(entry.1).unwrap().alloc_total();
+            let replace = allocated > current_allocated
+                || (allocated == current_allocated
+                    && snapshot.node_path(id).unwrap() < snapshot.node_path(entry.1).unwrap());
+            if replace {
+                entry.1 = id;
+            }
+        }
+        let mut entries: Vec<ExtensionEntry> = groups
+            .into_iter()
+            .map(|(extension, (stats, file))| ExtensionEntry {
+                extension: extension.into_boxed_slice(),
+                stats,
+                file,
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.stats
+                .allocated
+                .cmp(&a.stats.allocated)
+                .then_with(|| a.extension.cmp(&b.extension))
+        });
+        Extensions { total, entries }
+    }
+
+    // covers: STAT-002
+    #[test]
+    fn extension_stats_match_brute_force_on_random_trees() {
+        for seed in 0..64_u64 {
+            let snapshot = random_snapshot(seed);
+            assert_eq!(extensions(&snapshot), brute_extensions(&snapshot));
+        }
+    }
+
+    // covers: STAT-002
+    #[test]
+    fn extension_entries_exclude_unusable_names_but_keep_the_total() {
+        let mut builder =
+            SnapshotBuilder::new(PathBuf::from("/ext"), UNIX_EPOCH, Capabilities::default());
+        let root = builder
+            .push_node(
+                OsStr::new("ext"),
+                NodeSpec {
+                    parent: None,
+                    subtree_len: 8,
+                    kind: NodeKind::Dir,
+                    alloc_total: 285,
+                    apparent_total: 436,
+                    files: 7,
+                    dirs: 1,
+                    inodes: 7,
+                    ..NodeSpec::dir()
+                },
+            )
+            .unwrap();
+        let files = [
+            ("noext", 100, 200),
+            (".hidden", 10, 20),
+            ("trailing.", 20, 30),
+            ("long.verylongextension", 30, 40),
+            ("one.rs", 50, 60),
+            ("two.RS", 70, 80),
+            ("a.txt", 5, 6),
+        ];
+        let mut file_ids = vec![(root, FileId::new(1, 1))];
+        for (index, (name, allocated, apparent)) in files.iter().enumerate() {
+            let id = builder
+                .push_node(
+                    OsStr::new(name),
+                    NodeSpec {
+                        parent: Some(root),
+                        alloc_total: *allocated,
+                        apparent_total: *apparent,
+                        ..NodeSpec::file()
+                    },
+                )
+                .unwrap();
+            file_ids.push((id, FileId::new(1, index as u64 + 2)));
+        }
+        builder.set_file_ids(SideTable::from_rows(file_ids));
+        let snapshot = builder.build().unwrap();
+
+        let got = extensions(&snapshot);
+        assert_eq!(
+            got.total,
+            Stats {
+                count: 7,
+                allocated: 285,
+                apparent: 436
+            },
+            "every regular file counts, with or without an extension"
+        );
+        assert_eq!(got.entries.len(), 2);
+        assert_eq!(got.entries[0].extension.as_ref(), b"rs");
+        assert_eq!(
+            got.entries[0].stats,
+            Stats {
+                count: 2,
+                allocated: 120,
+                apparent: 140
+            }
+        );
+        assert_eq!(
+            snapshot.node_path(got.entries[0].file).unwrap(),
+            NodePath::from_components([OsString::from("two.RS")])
+        );
+        assert_eq!(got.entries[1].extension.as_ref(), b"txt");
+        assert_eq!(
+            got.entries[1].stats,
+            Stats {
+                count: 1,
+                allocated: 5,
+                apparent: 6
+            }
+        );
+        assert_eq!(
+            Stats::percentage(got.entries[0].stats.allocated, got.total.allocated),
+            120.0 / 285.0 * 100.0
+        );
+        assert_eq!(
+            Stats::percentage(got.entries[1].stats.allocated, got.total.allocated),
+            5.0 / 285.0 * 100.0
+        );
+    }
+
+    // covers: STAT-002
+    #[test]
+    fn extension_ties_are_sorted_by_bytes_and_use_the_stable_representative() {
+        let mut builder =
+            SnapshotBuilder::new(PathBuf::from("/ties"), UNIX_EPOCH, Capabilities::default());
+        let root = builder
+            .push_node(
+                OsStr::new("ties"),
+                NodeSpec {
+                    parent: None,
+                    subtree_len: 4,
+                    kind: NodeKind::Dir,
+                    alloc_total: 30,
+                    apparent_total: 30,
+                    files: 3,
+                    dirs: 1,
+                    inodes: 3,
+                    ..NodeSpec::dir()
+                },
+            )
+            .unwrap();
+        let mut file_ids = vec![(root, FileId::new(1, 1))];
+        for (index, name) in ["b.zzz", "a.aaa", "c.aaa"].iter().enumerate() {
+            let id = builder
+                .push_node(
+                    OsStr::new(name),
+                    NodeSpec {
+                        parent: Some(root),
+                        alloc_total: 10,
+                        apparent_total: 10,
+                        ..NodeSpec::file()
+                    },
+                )
+                .unwrap();
+            file_ids.push((id, FileId::new(1, index as u64 + 2)));
+        }
+        builder.set_file_ids(SideTable::from_rows(file_ids));
+        let snapshot = builder.build().unwrap();
+
+        let got = extensions(&snapshot);
+        assert_eq!(
+            got.entries
+                .iter()
+                .map(|entry| entry.extension.as_ref())
+                .collect::<Vec<_>>(),
+            [b"aaa".as_slice(), b"zzz".as_slice()]
+        );
+        assert_eq!(
+            snapshot.node_path(got.entries[0].file).unwrap(),
+            NodePath::from_components([OsString::from("a.aaa")]),
+            "the earlier path represents the tied extension"
+        );
+        assert_eq!(Stats::percentage(1, 0), 0.0);
+    }
+
+    // covers: STAT-002, MAP-008
+    #[test]
+    fn extension_bytes_follow_the_category_table_rule() {
+        assert_eq!(extension_bytes(b"main.rs"), Some(b"rs".as_slice()));
+        assert_eq!(
+            extension_bytes(b"archive.tar.gz"),
+            Some(b"gz".as_slice()),
+            "only the last dot counts"
+        );
+        assert_eq!(extension_bytes(b"README"), None);
+        assert_eq!(extension_bytes(b".bashrc"), None);
+        assert_eq!(extension_bytes(b"trailing."), None);
+        assert!(
+            extension_bytes(b"x.verylongextension").is_some_and(|ext| ext.len() > MAX_EXTENSION)
+        );
     }
 
     // covers: STAT-001

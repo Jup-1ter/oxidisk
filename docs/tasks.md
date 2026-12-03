@@ -50,7 +50,7 @@ Crates: disk-core, disk-app, disk-gui
 Largest files/dirs (top N with a bounded heap over the preorder slice).
 
 ### T6.2 Extension and category stats
-Status: doing — branch work/T6.2, worktree .worktrees/T6.2
+Status: done — merged from work/T6.2 (bd43653)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui

@@ -90,6 +90,15 @@ pub enum Msg {
     LargestDirectories,
     /// Largest window: the number of entries to show.
     TopN,
+    /// Toolbar and window title: extension and category statistics
+    /// (STAT-002).
+    Statistics,
+    /// Statistics window: heading of the extension table.
+    Extensions,
+    /// Statistics window: heading of the category table.
+    Categories,
+    /// Statistics window: number of files in a row.
+    Count,
     /// Toolbar: open the cleanup review.
     Review,
     /// Tooltip of the review button.
@@ -321,6 +330,10 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::LargestFiles => "Largest files",
         Msg::LargestDirectories => "Largest directories",
         Msg::TopN => "Top N",
+        Msg::Statistics => "Statistics",
+        Msg::Extensions => "Extensions",
+        Msg::Categories => "Categories",
+        Msg::Count => "Count",
         Msg::Review => "Review…",
         Msg::ReviewHint => "Review the marked items before deleting them",
         Msg::Mark => "Mark for deletion",
@@ -446,6 +459,13 @@ pub const fn entry_kind(kind: EntryKind) -> &'static str {
         EntryKind::Symlink => en(Msg::KindSymlink),
         EntryKind::Special => en(Msg::KindSpecial),
     }
+}
+
+/// An extension with a leading dot; non-ASCII bytes are shown lossily
+/// (STAT-002).
+#[must_use]
+pub fn extension(extension: &[u8]) -> String {
+    format!(".{}", String::from_utf8_lossy(extension))
 }
 
 /// The label of `metric`.
