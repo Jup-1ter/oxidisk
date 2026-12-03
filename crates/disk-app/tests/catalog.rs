@@ -73,9 +73,11 @@ fn app_with(dir: &Path) -> App {
     let fs = fixture();
     let mounts = fs.mounts().to_vec();
     App::new(
-        Platform::new(Box::new(FakeBackend { fs, mounts })).with_config(Box::new(TestConfig {
-            dir: dir.to_path_buf(),
-        })),
+        Platform::new(Box::new(FakeBackend { fs, mounts }))
+            .with_config(Box::new(TestConfig {
+                dir: dir.to_path_buf(),
+            }))
+            .with_cleanup_enabled(true),
         Arc::new(|| {}),
     )
 }
@@ -221,4 +223,43 @@ fn an_invalid_user_catalog_reports_a_notice_and_keeps_the_builtins() {
     let mut ids: Vec<&str> = matches.iter().map(|matched| matched.rule.id()).collect();
     ids.sort_unstable();
     assert_eq!(ids, ["node-modules", "rust-target"]);
+}
+
+// covers: CAT-001, CAT-002, CLEAN-002, CLEAN-010
+#[test]
+fn a_catalog_match_is_marked_through_the_normal_review_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(dir.path());
+    scan(&mut app);
+
+    let (node, absolute) = {
+        let found = app.catalog_matches();
+        let matched = found
+            .iter()
+            .find(|matched| matched.rule.action() == &Action::Mark)
+            .expect("the built-in target rule offers a mark");
+        (matched.node, matched.path.clone())
+    };
+    let snapshot = app.state().snapshot.clone().unwrap();
+    let relative = snapshot.node_path(node).expect("matched node has a path");
+
+    app.handle(Command::Mark(relative.clone()));
+    assert!(app.is_marked(&relative), "the match is marked by NodePath");
+    assert_eq!(app.marks().len(), 1, "no separate deletion path is taken");
+
+    app.handle(Command::OpenReview);
+    let review = app.review().expect("Review opens for the mark");
+    assert!(
+        review
+            .permanent
+            .items
+            .iter()
+            .any(|item| item.path == absolute),
+        "the Review plan resolves the catalog match: {review:?}"
+    );
+    assert_eq!(
+        review.unmark_paths,
+        vec![Some(relative)],
+        "Review keeps the original mark for per-item unmark"
+    );
 }
