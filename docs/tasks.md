@@ -136,7 +136,7 @@ cached galleys on theme and DPI changes so labels survive a theme switch
 (#11). (MAP-002, MAP-005, UX-001)
 
 ### T10.4 Window responsiveness and catalog speed
-Status: todo
+Status: doing — branch work/T10.4, worktree .worktrees/T10.4
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app
