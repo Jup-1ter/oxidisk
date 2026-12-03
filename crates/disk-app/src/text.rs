@@ -47,6 +47,9 @@ pub enum Msg {
     SettingsSaveFailed,
     /// The settings file could not be read or parsed.
     SettingsLoadFailed,
+    /// The user catalog could not be read or parsed; the built-in rules are
+    /// used.
+    CatalogLoadFailed,
     /// The settings file contains keys of a newer version.
     SettingsUnknownKeys,
     /// User-defined managed regions with an empty or relative prefix were
@@ -397,6 +400,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SettingsSaved => "Settings saved.",
         Msg::SettingsSaveFailed => "Could not save the settings.",
         Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
+        Msg::CatalogLoadFailed => "Could not load the catalog; using built-in rules.",
         Msg::SettingsUnknownKeys => "The settings file has keys this version does not know.",
         Msg::ManagedRegionsDropped => "Some managed regions in the settings were ignored.",
         Msg::FullDiskAccessNeeded => {

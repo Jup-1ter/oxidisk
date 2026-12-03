@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+disk-catalog = { path = "../disk-catalog" }
 disk-cleanup.workspace = true
 disk-core.workspace = true
 disk-scan.workspace = true

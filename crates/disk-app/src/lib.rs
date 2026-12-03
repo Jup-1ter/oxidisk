@@ -11,6 +11,10 @@ pub mod text;
 pub mod theme;
 pub mod tree;
 
+pub use disk_catalog::{
+    Action, Catalog, CatalogError, Handoff, Matcher, PATH_PLACEHOLDER, PathGlob, Risk, Rule,
+    RuleKind, RuleMatch,
+};
 pub use disk_cleanup::{
     Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
     Warning,
@@ -892,6 +896,9 @@ pub struct AppState {
     pub theme: Theme,
     /// Persistent settings loaded from disk (CFG-001).
     pub settings: Settings,
+    /// Known-locations catalog: built-in rules plus the user catalog below the
+    /// configuration directory (CAT-001, CAT-002).
+    pub catalog: Catalog,
     /// Pane that receives keyboard movement.
     pub focus: Pane,
     /// Increments when the snapshot or the view root changes; never on a
@@ -1067,11 +1074,22 @@ impl App {
     /// is available; a missing file leaves the defaults (CFG-001).
     #[must_use]
     pub fn new(mut platform: Platform, waker: Waker) -> Self {
-        let settings_path = platform
-            .config
-            .config_dir()
-            .map(|dir| settings::path_in(&dir));
+        let config_dir = platform.config.config_dir();
+        let settings_path = config_dir.as_ref().map(|dir| settings::path_in(dir));
+        let catalog = config_dir
+            .as_ref()
+            .map_or_else(Catalog::builtin, |dir| Catalog::load(dir));
         let mut state = AppState::default();
+        match catalog {
+            Ok(catalog) => state.catalog = catalog,
+            Err(error) => {
+                state.messages.push(Notice {
+                    msg: text::Msg::CatalogLoadFailed,
+                    detail: Some(error.to_string()),
+                });
+                state.catalog = Catalog::builtin().unwrap_or_default();
+            }
+        }
         let mut categories = CategoryTable::new();
         let mut packages = PackageTable::new();
         if let Some(path) = &settings_path {
@@ -1176,6 +1194,31 @@ impl App {
     #[must_use]
     pub const fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// The effective known-locations catalog in matching order (CAT-001,
+    /// CAT-002).
+    ///
+    /// Built-in rules come first; a user rule with the same id replaced its
+    /// built-in in place, and other user rules follow in file order (ADR-0013
+    /// §1).
+    #[must_use]
+    pub const fn catalog(&self) -> &Catalog {
+        &self.state.catalog
+    }
+
+    /// Catalog matches of the current snapshot in preorder (CAT-001, ADR-0013
+    /// §3).
+    ///
+    /// Matching walks the snapshot only and never touches the filesystem
+    /// (CAT-001). A matched directory's subtree is not matched further. The
+    /// result is empty before a snapshot is installed.
+    #[must_use]
+    pub fn catalog_matches(&self) -> Vec<RuleMatch<'_>> {
+        self.state
+            .snapshot
+            .as_deref()
+            .map_or_else(Vec::new, |snapshot| self.state.catalog.matches(snapshot))
     }
 
     /// The largest files and directories of the current snapshot (STAT-001).

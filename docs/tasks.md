@@ -54,7 +54,7 @@ Crates: disk-catalog, disk-app, disk-gui
 crate `disk-catalog`: schema, parsing with errors, matching.
 
 ### T7.2 Built-in rules
-Status: doing — branch work/T7.2, worktree .worktrees/T7.2
+Status: done — merged from work/T7.2 (644c1e3)
 Needs: T7.1
 Gate: -
 Crates: disk-catalog, disk-app, disk-gui
