@@ -33,7 +33,7 @@ impl NameId {
 pub struct ArenaFull;
 
 /// Append-only storage of names. See the [module documentation](self).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct NameArena {
     bytes: Vec<u8>,
     /// `ends[i]` is the end offset of name `i`; its start is `ends[i - 1]` (or 0).

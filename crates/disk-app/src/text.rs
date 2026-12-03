@@ -25,8 +25,16 @@ pub enum Msg {
     ScanCancelled,
     /// The scan completed.
     ScanComplete,
+    /// The partial rescan after a cleanup failed; the old snapshot is kept.
+    RefreshFailed,
+    /// The partial rescan after a cleanup was cancelled; the old snapshot is
+    /// kept.
+    RefreshCancelled,
     /// Some selected paths no longer exist after a snapshot replacement.
     SelectionDropped,
+    /// The observed free-space change may include unrelated activity
+    /// (METR-020).
+    FreeSpaceMayIncludeUnrelatedActivity,
     /// Expanding every directory below one node would add many rows (TREE-002).
     ExpandAllConfirm,
     /// The settings were written.
@@ -175,7 +183,12 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ScanFailed => "Scan failed.",
         Msg::ScanCancelled => "Scan cancelled.",
         Msg::ScanComplete => "Scan complete.",
+        Msg::RefreshFailed => "Refresh after cleanup failed; showing the previous data.",
+        Msg::RefreshCancelled => "Refresh after cleanup cancelled; showing the previous data.",
         Msg::SelectionDropped => "Some selected items no longer exist.",
+        Msg::FreeSpaceMayIncludeUnrelatedActivity => {
+            "The observed free-space change may include unrelated activity."
+        }
         Msg::ExpandAllConfirm => "Expanding this folder adds many rows; confirm to continue.",
         Msg::SettingsSaved => "Settings saved.",
         Msg::SettingsSaveFailed => "Could not save the settings.",

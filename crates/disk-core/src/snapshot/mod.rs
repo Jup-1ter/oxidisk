@@ -16,6 +16,7 @@ mod builder;
 mod memory;
 mod node;
 mod path;
+mod replace;
 mod side;
 mod warnings;
 
@@ -176,7 +177,7 @@ impl std::fmt::Display for NodeId {
 /// `Snapshot` is `Send + Sync` and cheap to share through `Arc`. All ids in
 /// its public API are ids of this snapshot; using an id from another snapshot
 /// yields `None` or an empty iterator, never a panic.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Snapshot {
     pub(crate) nodes: Vec<NodeRec>,
     pub(crate) names: NameArena,
