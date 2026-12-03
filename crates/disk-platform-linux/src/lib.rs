@@ -8,6 +8,8 @@
 //! - [`LinuxMetadata`]: `MetadataReader` from `statx`.
 //! - [`LinuxConfigDirs`]: `ConfigDirs` per the XDG specification.
 //! - [`LinuxOpener`]: `Opener` through `xdg-open`.
+//! - [`UnixRemover`]: guarded descriptor-relative removal from
+//!   `disk-platform-unix` (ADR-0010).
 //! - [`builtin_managed_regions`]: the built-in managed regions (ADR-0011).
 //!
 //! Empty on other targets, so `cargo check --workspace` works everywhere.
@@ -24,6 +26,7 @@ mod stats;
 pub use config::LinuxConfigDirs;
 pub use details::LinuxMetadata;
 pub use dir_reader::{LinuxDir, LinuxDirReader};
+pub use disk_platform_unix::UnixRemover;
 pub use managed::builtin_managed_regions;
 pub use mountinfo::{
     LinuxMountTable, MOUNTINFO_PATH, MountEntry, MountInfoError, classify_fs_type, parse_mountinfo,

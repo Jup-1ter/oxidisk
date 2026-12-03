@@ -72,7 +72,7 @@ Read: ADR-0005 item 10, `crates/disk-core/src/ports.rs` (`FileId`), `crates/disk
 Coordinator decision 2026-12-03: the identity is produced by the Linux reader (already covered next to `dir_reader.rs`) and carried by the scanner, so the integration test belongs in `crates/disk-platform-linux/tests/`, Linux-gated, with `disk-scan` as a Linux dev-dependency there; `disk-platform-linux` was missing from this card's Crates and is added.
 
 ### T5.3 `Remover`
-Status: todo
+Status: done — merged from work/T5.3, review docs/reviews/T5.3.md (approve)
 Needs: T5.2a
 Gate: G3
 Crates: disk-platform-unix, disk-platform-linux, disk-core (approved `RemoveError`)
