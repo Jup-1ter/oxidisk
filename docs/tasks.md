@@ -62,7 +62,7 @@ Crates: disk-catalog, disk-app, disk-gui
 Built-in rules: `target` + `Cargo.toml`, `node_modules` + `package.json`, `.gradle/caches` (in home), `build` + `build.gradle(.kts)`, `__pycache__`, `.venv` + `pyproject.toml` (risk `regenerable`; description says it holds installed packages), `~/.cache` (`cache`), `/nix/store` (hand-off `nix-collect-garbage`) (macOS-only rules such as `~/Library/Caches` are deferred, ADR-0016).
 
 ### T7.3 Catalog panel
-Status: doing — branch work/T7.3, worktree .worktrees/T7.3
+Status: done — merged from work/T7.3 (b431e5c)
 Needs: T7.2
 Gate: -
 Crates: disk-catalog, disk-app, disk-gui

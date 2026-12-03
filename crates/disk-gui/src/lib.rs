@@ -17,10 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter, MAX_OLDER_THAN,
-    Marks, Method, Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, Row,
-    ScanStatus, SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel,
-    Waker, Warning,
+    Action, AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter,
+    MAX_OLDER_THAN, Marks, Method, Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report,
+    Review, Risk, Row, RuleMatch, ScanStatus, SearchTarget, SelectMode, SizeDistributionState,
+    Theme, TreeColumns, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -223,6 +223,8 @@ pub struct Gui {
     show_details: bool,
     show_largest: bool,
     show_statistics: bool,
+    /// Whether the known-locations catalog panel is open (CAT-001).
+    show_catalog: bool,
     /// Set by the search shortcut and consumed by the toolbar.
     focus_search: bool,
     /// Node whose details were last requested.
@@ -277,6 +279,7 @@ impl Gui {
             show_details: !bench_mode,
             show_largest: false,
             show_statistics: false,
+            show_catalog: false,
             focus_search: false,
             last_details: None,
             last_tree_scroll: None,
@@ -318,6 +321,7 @@ impl eframe::App for Gui {
         self.review_window(&ctx);
         self.largest_window(&ctx);
         self.statistics_window(&ctx);
+        self.catalog_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -554,6 +558,51 @@ impl Gui {
             });
         if !open {
             self.show_largest = false;
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
+    /// Shows the known-locations catalog and its current matches (CAT-001,
+    /// CAT-002). Selecting a row navigates to the matched object; a mark goes
+    /// through the normal [`Command::Mark`] path and Review (CLEAN-002), and a
+    /// hand-off is only shown here, never run (PKG-002).
+    fn catalog_window(&mut self, ctx: &egui::Context) {
+        if !self.show_catalog {
+            return;
+        }
+        let snapshot = self.app.state().snapshot.clone();
+        let matches = self.app.catalog_matches();
+        let rows = snapshot
+            .as_deref()
+            .map_or_else(Vec::new, |snapshot| catalog_rows(&matches, snapshot));
+        let cleanup_available = self.app.cleanup_available();
+        let marks = self.app.marks().clone();
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(text::en(text::Msg::Catalog))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(820.0)
+            .default_height(420.0)
+            .show(ctx, |ui| {
+                let Some(snapshot) = snapshot.as_deref() else {
+                    ui.label(text::en(text::Msg::CatalogNoSnapshot));
+                    return;
+                };
+                if rows.is_empty() {
+                    ui.label(text::en(text::Msg::NoCatalogMatches));
+                    return;
+                }
+                let total = snapshot
+                    .node(snapshot.root())
+                    .map_or(0, |node| node.alloc_total());
+                catalog_table(ui, &rows, total, cleanup_available, &marks, &mut commands);
+            });
+        if !open {
+            self.show_catalog = false;
         }
         for command in commands {
             self.app.handle(command);
@@ -879,6 +928,7 @@ impl Gui {
                     ui.checkbox(&mut self.show_largest, text::en(text::Msg::Largest));
                     ui.checkbox(&mut self.show_statistics, text::en(text::Msg::Statistics));
                 }
+                ui.checkbox(&mut self.show_catalog, text::en(text::Msg::Catalog));
             });
             ui.horizontal_wrapped(|ui| {
                 let (filter, reference) = {
@@ -2151,6 +2201,131 @@ fn text_bar(value: u64, max: u64) -> String {
     bar
 }
 
+/// One row of the catalog panel: everything the table shows about one match
+/// (CAT-001, CAT-002).
+#[derive(Debug, Clone, PartialEq)]
+struct CatalogRow {
+    /// Matched node, used for selection and zooming.
+    node: NodeId,
+    /// Rule identity.
+    rule: String,
+    /// Rule description.
+    description: String,
+    /// Full path of the match.
+    path: PathBuf,
+    /// Path below the scan root, the identity [`Command::Mark`] expects.
+    relative: NodePath,
+    /// Allocated bytes of the subtree.
+    allocated: u64,
+    /// Apparent bytes of the subtree.
+    apparent: u64,
+    /// Risk of reclaiming the match.
+    risk: Risk,
+    /// Action the rule offers.
+    action: Action,
+}
+
+/// Builds the catalog panel rows in the match order, which is snapshot
+/// preorder (CAT-001, ADR-0013 §3).
+fn catalog_rows(matches: &[RuleMatch<'_>], snapshot: &Snapshot) -> Vec<CatalogRow> {
+    matches
+        .iter()
+        .filter_map(|matched| {
+            let node = snapshot.node(matched.node)?;
+            let relative = snapshot.node_path(matched.node)?;
+            Some(CatalogRow {
+                node: matched.node,
+                rule: matched.rule.id().to_owned(),
+                description: matched.rule.description().to_owned(),
+                path: matched.path.clone(),
+                relative,
+                allocated: node.alloc_total(),
+                apparent: node.apparent_total(),
+                risk: matched.rule.risk(),
+                action: matched.rule.action().clone(),
+            })
+        })
+        .collect()
+}
+
+/// The scrollable catalog table (CAT-001, CAT-002). Selecting a row
+/// navigates; a mark row emits the normal [`Command::Mark`] and a hand-off row
+/// only shows its owner and argv (PKG-002).
+fn catalog_table(
+    ui: &mut egui::Ui,
+    rows: &[CatalogRow],
+    total: u64,
+    cleanup_available: bool,
+    marks: &Marks,
+    commands: &mut Vec<Command>,
+) {
+    egui::ScrollArea::both()
+        .id_salt("catalog")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("catalog-grid")
+                .num_columns(7)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Rule));
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Allocated));
+                    ui.strong(text::en(text::Msg::Apparent));
+                    ui.strong(text::en(text::Msg::ColumnPercentage));
+                    ui.strong(text::en(text::Msg::Risk));
+                    ui.strong(text::en(text::Msg::Action));
+                    ui.end_row();
+                    for row in rows {
+                        let hover = row.path.display().to_string();
+                        let response = ui.add(
+                            egui::Label::new(text::rule(&row.rule, &row.description))
+                                .selectable(false)
+                                .truncate()
+                                .sense(Sense::click()),
+                        );
+                        if response.on_hover_text(&hover).clicked() {
+                            commands.push(Command::SelectId(row.node, SelectMode::Replace));
+                            commands.push(Command::ZoomTo(row.node));
+                        }
+                        ui.add(egui::Label::new(hover).selectable(false).truncate());
+                        ui.label(format::bytes(row.allocated));
+                        ui.label(format::bytes(row.apparent));
+                        ui.label(format::percentage(Stats::percentage(row.allocated, total)));
+                        ui.label(text::risk(row.risk));
+                        match &row.action {
+                            Action::Mark if cleanup_available => {
+                                let marked = marks.contains(&row.relative);
+                                let (label, hint, command) = if marked {
+                                    (
+                                        text::en(text::Msg::Unmark),
+                                        text::en(text::Msg::UnmarkHint),
+                                        Command::Unmark(row.relative.clone()),
+                                    )
+                                } else {
+                                    (
+                                        text::en(text::Msg::Mark),
+                                        text::en(text::Msg::MarkHint),
+                                        Command::Mark(row.relative.clone()),
+                                    )
+                                };
+                                if ui.button(label).on_hover_text(hint).clicked() {
+                                    commands.push(command);
+                                }
+                            }
+                            Action::Mark => {
+                                ui.label(text::en(text::Msg::Mark));
+                            }
+                            Action::Handoff(handoff) => {
+                                let argv = handoff.argv(&row.path);
+                                ui.label(text::handoff(handoff.owner(), &argv));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
 /// One scrollable statistics table; every row navigates to its file
 /// (STAT-002).
 fn statistics_table(
@@ -2631,7 +2806,208 @@ pub fn run(platform: Platform, bench: Option<bench::BenchOptions>) -> eframe::Re
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::time::UNIX_EPOCH;
+
+    use disk_core::ports::Capabilities;
+    use disk_core::snapshot::{NodeSpec, SnapshotBuilder};
+
     use super::*;
+
+    fn push(
+        builder: &mut SnapshotBuilder,
+        parent: Option<NodeId>,
+        name: &str,
+        mut spec: NodeSpec,
+    ) -> NodeId {
+        spec.parent = parent;
+        builder
+            .push_node(OsString::from(name).as_os_str(), spec)
+            .unwrap()
+    }
+
+    /// Gives every directory an inode identity, as a scan does (SCAN-031).
+    fn set_file_ids(builder: &mut SnapshotBuilder, ids: &[NodeId]) {
+        builder.set_file_ids(disk_core::snapshot::SideTable::from_rows(
+            ids.iter()
+                .copied()
+                .zip(1..)
+                .map(|(id, index)| (id, disk_core::ports::FileId::new(1, index)))
+                .collect(),
+        ));
+    }
+
+    /// `/scan/a/target` (marked by `rust-target`) and
+    /// `/scan/b/node_modules` (marked by `node-modules`), in snapshot preorder.
+    fn catalog_snapshot() -> Snapshot {
+        let mut builder =
+            SnapshotBuilder::new(PathBuf::from("/scan"), UNIX_EPOCH, Capabilities::default());
+        let root = push(
+            &mut builder,
+            None,
+            "scan",
+            NodeSpec {
+                subtree_len: 7,
+                kind: NodeKind::Dir,
+                dirs: 5,
+                files: 2,
+                inodes: 2,
+                alloc_total: 380,
+                apparent_total: 380,
+                ..NodeSpec::dir()
+            },
+        );
+        let a = push(
+            &mut builder,
+            Some(root),
+            "a",
+            NodeSpec {
+                subtree_len: 3,
+                kind: NodeKind::Dir,
+                dirs: 2,
+                files: 1,
+                inodes: 1,
+                alloc_total: 220,
+                apparent_total: 220,
+                ..NodeSpec::dir()
+            },
+        );
+        let _cargo = push(
+            &mut builder,
+            Some(a),
+            "Cargo.toml",
+            NodeSpec {
+                alloc_total: 10,
+                apparent_total: 10,
+                ..NodeSpec::file()
+            },
+        );
+        let target = push(
+            &mut builder,
+            Some(a),
+            "target",
+            NodeSpec {
+                kind: NodeKind::Dir,
+                dirs: 1,
+                files: 0,
+                inodes: 0,
+                alloc_total: 200,
+                apparent_total: 200,
+                ..NodeSpec::dir()
+            },
+        );
+        let b = push(
+            &mut builder,
+            Some(root),
+            "b",
+            NodeSpec {
+                subtree_len: 3,
+                kind: NodeKind::Dir,
+                dirs: 2,
+                files: 1,
+                inodes: 1,
+                alloc_total: 150,
+                apparent_total: 150,
+                ..NodeSpec::dir()
+            },
+        );
+        let _package = push(
+            &mut builder,
+            Some(b),
+            "package.json",
+            NodeSpec {
+                alloc_total: 5,
+                apparent_total: 5,
+                ..NodeSpec::file()
+            },
+        );
+        let node_modules = push(
+            &mut builder,
+            Some(b),
+            "node_modules",
+            NodeSpec {
+                kind: NodeKind::Dir,
+                dirs: 1,
+                files: 0,
+                inodes: 0,
+                alloc_total: 140,
+                apparent_total: 140,
+                ..NodeSpec::dir()
+            },
+        );
+        set_file_ids(&mut builder, &[root, a, target, b, node_modules]);
+        builder.build().unwrap()
+    }
+
+    // covers: CAT-001, CAT-002
+    #[test]
+    fn catalog_rows_follow_match_preorder_and_show_rule_size_risk_and_action() {
+        let snapshot = catalog_snapshot();
+        let catalog = disk_app::Catalog::builtin().unwrap();
+        let matches = catalog.matches(&snapshot);
+        let rows = catalog_rows(&matches, &snapshot);
+
+        assert_eq!(
+            rows.iter().map(|row| row.rule.as_str()).collect::<Vec<_>>(),
+            ["rust-target", "node-modules"],
+            "rows keep the preorder of the matches"
+        );
+        let target = &rows[0];
+        assert_eq!(target.path, PathBuf::from("/scan/a/target"));
+        assert_eq!(
+            target.relative,
+            NodePath::from_components([OsString::from("a"), OsString::from("target")])
+        );
+        assert_eq!(target.allocated, 200);
+        assert_eq!(target.apparent, 200);
+        assert_eq!(target.risk, Risk::Regenerable);
+        assert_eq!(target.action, Action::Mark);
+        assert_eq!(
+            text::rule(&target.rule, &target.description),
+            "rust-target — Cargo build output (regenerated by cargo build)"
+        );
+        assert_eq!(text::risk(target.risk), "Regenerable");
+        assert_eq!(
+            Stats::percentage(target.allocated, 380),
+            Stats::percentage(200, 380)
+        );
+    }
+
+    // covers: CAT-001, PKG-002
+    #[test]
+    fn catalog_rows_show_a_handoff_owner_and_its_argv_without_running_it() {
+        let snapshot = catalog_snapshot();
+        let catalog = disk_app::Catalog::parse(
+            concat!(
+                "[[rule]]\nid = \"node-modules\"\ndescription = \"Node packages\"\n",
+                "risk = \"cache\"\npath_glob = \"b/node_modules\"\n",
+                "action = { handoff = { owner = \"npm\", command = [\"npm\", \"cache\", \"{path}\"] } }\n",
+            ),
+            "catalog.toml",
+        )
+        .unwrap();
+        let matches = catalog.matches(&snapshot);
+        let rows = catalog_rows(&matches, &snapshot);
+
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        let Action::Handoff(handoff) = &row.action else {
+            panic!("the rule is a hand-off: {row:?}");
+        };
+        assert_eq!(handoff.owner(), "npm");
+        assert_eq!(
+            handoff.argv(&row.path),
+            [
+                OsString::from("npm"),
+                OsString::from("cache"),
+                OsString::from("/scan/b/node_modules"),
+            ]
+        );
+        assert_eq!(
+            text::handoff(handoff.owner(), &handoff.argv(&row.path)),
+            "Hand-off to npm: \"npm\" \"cache\" \"/scan/b/node_modules\""
+        );
+    }
 
     // covers: TREE-001, TREE-004
     #[test]

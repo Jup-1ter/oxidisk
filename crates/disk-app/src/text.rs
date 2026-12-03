@@ -5,6 +5,9 @@
 //! is the only language so far; translation means adding a second `fn` next to
 //! [`en`], not touching the GUI.
 
+use std::ffi::OsString;
+use std::fmt::Write as _;
+
 use disk_core::age::BUCKET_LABELS;
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
@@ -13,7 +16,7 @@ use disk_core::stats::Explanation;
 use crate::Method;
 use crate::map::{ColourScheme, Metric};
 use crate::theme::Theme;
-use crate::{HiddenFilter, SearchTarget};
+use crate::{HiddenFilter, Risk, SearchTarget};
 
 /// Product name: the window title and the macOS application menu.
 pub const APP_NAME: &str = "Disk Analyzer";
@@ -50,6 +53,26 @@ pub enum Msg {
     /// The user catalog could not be read or parsed; the built-in rules are
     /// used.
     CatalogLoadFailed,
+    /// Catalog panel heading (CAT-001).
+    Catalog,
+    /// Catalog panel before a scan: there is nothing to match.
+    CatalogNoSnapshot,
+    /// Catalog panel: the snapshot has no known-location matches.
+    NoCatalogMatches,
+    /// Catalog column: rule id and description.
+    Rule,
+    /// Catalog column: risk of reclaiming the match.
+    Risk,
+    /// Catalog column: action offered for the match.
+    Action,
+    /// Catalog action: a confirmed package-manager hand-off (PKG-002).
+    HandOff,
+    /// Risk: the content is regenerated on demand.
+    RiskRegenerable,
+    /// Risk: the content is a cache.
+    RiskCache,
+    /// Risk: the content is user data.
+    RiskUserData,
     /// The settings file contains keys of a newer version.
     SettingsUnknownKeys,
     /// User-defined managed regions with an empty or relative prefix were
@@ -401,6 +424,16 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SettingsSaveFailed => "Could not save the settings.",
         Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
         Msg::CatalogLoadFailed => "Could not load the catalog; using built-in rules.",
+        Msg::Catalog => "Catalog",
+        Msg::CatalogNoSnapshot => "Scan a directory to see known-location matches.",
+        Msg::NoCatalogMatches => "No known-location matches in this snapshot.",
+        Msg::Rule => "Rule",
+        Msg::Risk => "Risk",
+        Msg::Action => "Action",
+        Msg::HandOff => "Hand-off to",
+        Msg::RiskRegenerable => "Regenerable",
+        Msg::RiskCache => "Cache",
+        Msg::RiskUserData => "User data",
         Msg::SettingsUnknownKeys => "The settings file has keys this version does not know.",
         Msg::ManagedRegionsDropped => "Some managed regions in the settings were ignored.",
         Msg::FullDiskAccessNeeded => {
@@ -622,6 +655,35 @@ pub const fn entry_kind(kind: EntryKind) -> &'static str {
         EntryKind::Symlink => en(Msg::KindSymlink),
         EntryKind::Special => en(Msg::KindSpecial),
     }
+}
+
+/// The label of `risk` in the catalog panel (CAT-001).
+#[must_use]
+pub const fn risk(risk: Risk) -> &'static str {
+    match risk {
+        Risk::Regenerable => en(Msg::RiskRegenerable),
+        Risk::Cache => en(Msg::RiskCache),
+        Risk::UserData => en(Msg::RiskUserData),
+    }
+}
+
+/// One catalog rule as `id — description` (CAT-001).
+#[must_use]
+pub fn rule(id: &str, description: &str) -> String {
+    format!("{id} — {description}")
+}
+
+/// The hand-off line of a catalog match: the owner and the exact argv, each
+/// argument quoted so whitespace and empty arguments stay visible
+/// (PKG-002).
+#[must_use]
+pub fn handoff(owner: &str, argv: &[OsString]) -> String {
+    let mut line = format!("{} {owner}:", en(Msg::HandOff));
+    for argument in argv {
+        line.push(' ');
+        let _ = write!(line, "{:?}", argument.to_string_lossy());
+    }
+    line
 }
 
 /// An extension with a leading dot; non-ASCII bytes are shown lossily
@@ -901,6 +963,32 @@ mod tests {
         assert_eq!(
             with_detail("Settings saved.", "EACCES"),
             "Settings saved. EACCES"
+        );
+    }
+
+    // covers: CAT-001
+    #[test]
+    fn risks_have_names_and_rules_show_id_and_description() {
+        assert_eq!(risk(Risk::Regenerable), "Regenerable");
+        assert_eq!(risk(Risk::Cache), "Cache");
+        assert_eq!(risk(Risk::UserData), "User data");
+        assert_eq!(
+            rule("rust-target", "Cargo build output"),
+            "rust-target — Cargo build output"
+        );
+    }
+
+    // covers: PKG-002
+    #[test]
+    fn handoff_line_keeps_the_owner_and_the_exact_argv() {
+        let argv = [
+            OsString::from("nix-collect-garbage"),
+            OsString::from("/nix/store"),
+            OsString::from("two words"),
+        ];
+        assert_eq!(
+            handoff("Nix", &argv),
+            "Hand-off to Nix: \"nix-collect-garbage\" \"/nix/store\" \"two words\""
         );
     }
 }
