@@ -65,12 +65,21 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 /// How long search typing waits before the matches are recomputed (FIND-001).
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// Row height of the tree table in points (TREE-003).
-const ROW_HEIGHT: f32 = 16.0;
+/// Row height of the tree and catalog tables in points (TREE-003).
+///
+/// The height must clear the 13.5 pt body font with room for ascenders and
+/// descenders, and it must fit the 23 pt action buttons of a catalog row:
+/// a shorter row clipped glyphs and painted a sliver of the next row, which
+/// the review saw as fragments while scrolling (T10.6).
+const ROW_HEIGHT: f32 = 24.0;
 /// Indentation of one tree level.
 const INDENT: f32 = 12.0;
-/// Header height of the tree table.
-const HEADER_HEIGHT: f32 = 20.0;
+/// Header height of the tree and catalog tables.
+///
+/// The header holds frame-less sort buttons whose height follows
+/// `spacing.interact_size.y` (26 pt); a 20 pt header clipped them and let the
+/// pane-focus strip cross the column titles (T10.6).
+const HEADER_HEIGHT: f32 = 28.0;
 
 /// Columns of the tree view (TREE-001): key, title, initial width.
 ///
@@ -1929,6 +1938,9 @@ impl Gui {
         let columns = table_columns(&state.settings.tree_columns);
         let available_height = ui.available_height();
         let pane_rect = ui.max_rect();
+        // The focus strip starts below the table header, so it can never draw
+        // over the column titles (T10.6).
+        let header_bottom = ui.cursor().top() + HEADER_HEIGHT;
         let modifiers = ui.input(|input| input.modifiers);
         let mut table = TableBuilder::new(ui)
             .id_salt("tree-table")
@@ -2029,7 +2041,11 @@ impl Gui {
             });
 
         if self.app.state().focus == Pane::Tree {
-            theme::focus_strip(ui, pane_rect, HEADER_HEIGHT);
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(pane_rect.left(), header_bottom),
+                pane_rect.max,
+            );
+            theme::focus_strip(ui, strip, 0.0);
         }
         self.last_tree_scroll = primary;
     }

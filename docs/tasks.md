@@ -158,7 +158,7 @@ and reports a result count; typing is debounced so large snapshots stay
 responsive (#10). (MAP-006/007, TREE-002, FIND-001/003)
 
 ### T10.6 Tree view rendering stability
-Status: todo
+Status: done — 2026-12-03: 24 pt rows and 28 pt headers clear the body font and sort buttons, focus strip starts below the header; `scripts/check.sh --quick` green
 Needs: T10.1
 Gate: -
 Crates: disk-gui

@@ -212,7 +212,7 @@ changing the headless app's behavior. The cards are in `tasks.md`.
 - [x] Treemap legibility (T10.3)
 - [x] Window responsiveness and catalog speed (T10.4)
 - [x] Navigation and search feedback (T10.5)
-- [ ] Tree view rendering stability (T10.6)
+- [x] Tree view rendering stability (T10.6)
 
 **Covers:** UX-001, UX-003, TREE-001/003, MAP-002/005/006/007, FIND-001/003,
 STAT-002, CAT-001/002, SAVE-001/002.
