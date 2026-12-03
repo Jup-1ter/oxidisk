@@ -8,6 +8,7 @@
 use disk_core::age::BUCKET_LABELS;
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
+use disk_core::stats::Explanation;
 
 use crate::Method;
 use crate::map::{ColourScheme, Metric};
@@ -140,6 +141,29 @@ pub enum Msg {
     UnknownAge,
     /// Age statistics: entries whose mtime is after the scan reference time.
     FutureMtime,
+    /// Statistics window: unaccounted-space heading (FS-002).
+    Unaccounted,
+    /// Unaccounted space: allocated bytes of the scanned subtree.
+    Scanned,
+    /// Unaccounted space: filesystem used minus scanned, signed.
+    Difference,
+    /// Unaccounted space: the scan root is not a filesystem mount point.
+    UnaccountedNotMountPoint,
+    /// Unaccounted space: the scan was incomplete, so the scanned total is a
+    /// lower bound (SCAN-031).
+    UnaccountedLowerBound,
+    /// Unaccounted space: the computation failed.
+    UnaccountedFailed,
+    /// Unaccounted space: heading of the explanation list.
+    UnaccountedCauses,
+    /// Unaccounted space explanation: filesystem snapshots (FS-002).
+    UnaccountedSnapshots,
+    /// Unaccounted space explanation: unreadable directories (FS-002).
+    UnaccountedUnreadableDirectories,
+    /// Unaccounted space explanation: other mounted filesystems (FS-002).
+    UnaccountedOtherMounts,
+    /// Unaccounted space explanation: deleted-but-open files (FS-002).
+    UnaccountedDeletedButOpen,
     /// Toolbar: open the cleanup review.
     Review,
     /// Tooltip of the review button.
@@ -395,6 +419,19 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::AgeCaveat => "Modification time is not the last-use time.",
         Msg::UnknownAge => "Unknown age",
         Msg::FutureMtime => "Future mtime",
+        Msg::Unaccounted => "Unaccounted space",
+        Msg::Scanned => "Scanned",
+        Msg::Difference => "Difference",
+        Msg::UnaccountedNotMountPoint => {
+            "Unaccounted space is shown only when the scan root is a filesystem mount point."
+        }
+        Msg::UnaccountedLowerBound => "The scan was incomplete: the scanned size is a lower bound.",
+        Msg::UnaccountedFailed => "Could not compute unaccounted space.",
+        Msg::UnaccountedCauses => "Possible causes",
+        Msg::UnaccountedSnapshots => "filesystem snapshots",
+        Msg::UnaccountedUnreadableDirectories => "unreadable directories",
+        Msg::UnaccountedOtherMounts => "other mounted filesystems",
+        Msg::UnaccountedDeletedButOpen => "deleted files still held open",
         Msg::Review => "Review…",
         Msg::ReviewHint => "Review the marked items before deleting them",
         Msg::Mark => "Mark for deletion",
@@ -598,6 +635,17 @@ pub fn age_bucket(index: usize) -> &'static str {
         .get(index)
         .copied()
         .unwrap_or_else(|| en(Msg::Unknown))
+}
+
+/// The label of one unaccounted-space explanation (FS-002).
+#[must_use]
+pub const fn explanation(explanation: Explanation) -> &'static str {
+    match explanation {
+        Explanation::Snapshots => en(Msg::UnaccountedSnapshots),
+        Explanation::UnreadableDirectories => en(Msg::UnaccountedUnreadableDirectories),
+        Explanation::OtherMounts => en(Msg::UnaccountedOtherMounts),
+        Explanation::DeletedButOpen => en(Msg::UnaccountedDeletedButOpen),
+    }
 }
 
 /// An inclusive histogram bin range, for example `<lower>–<upper>`
