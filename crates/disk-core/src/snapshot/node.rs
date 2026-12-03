@@ -36,13 +36,20 @@ impl NodeId {
         self.0 as usize
     }
 
-    /// Builds an id from a position. Crate-internal: outside callers get ids
-    /// from the builder or from navigation methods, never from raw indices.
-    pub(crate) const fn from_index(index: u32) -> Self {
+    /// Builds an id from a position in a snapshot's preorder node list.
+    ///
+    /// Persistence uses this to rebuild side-table rows (ADR-0012); upper
+    /// layers get ids from the builder or from navigation methods instead.
+    #[must_use]
+    pub const fn from_index(index: u32) -> Self {
         Self(index)
     }
 
-    pub(crate) const fn raw(self) -> u32 {
+    /// Raw position in the preorder node list, for persistence (ADR-0012).
+    ///
+    /// Within a build this equals [`Self::index`] narrowed to `u32`.
+    #[must_use]
+    pub const fn raw(self) -> u32 {
         self.0
     }
 }
@@ -89,6 +96,29 @@ impl NodeFlags {
 
     /// Flags that propagate from a child to its parent.
     pub(crate) const PROPAGATING: Self = Self(Self::INCOMPLETE.0 | Self::ALLOC_UNKNOWN.0);
+
+    /// Every flag bit this version knows.
+    ///
+    /// Persistence rejects stored bits outside this mask (ADR-0012); new flags
+    /// are only appended, so an older reader cannot silently drop them.
+    pub const ALL: Self = Self(
+        Self::INCOMPLETE.0
+            | Self::HARDLINK_SECONDARY.0
+            | Self::EXTERNAL_LINKS.0
+            | Self::MOUNT_BOUNDARY.0
+            | Self::PSEUDO_SKIPPED.0
+            | Self::AUTOMOUNT.0
+            | Self::EXCLUDED.0
+            | Self::DATALESS.0
+            | Self::ALLOC_UNKNOWN.0
+            | Self::BROKEN_SYMLINK.0,
+    );
+
+    /// Builds flags from stored bits (ADR-0012).
+    #[must_use]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
 
     /// Whether all flags of `other` are set.
     #[must_use]

@@ -173,6 +173,22 @@ impl SnapshotBuilder {
         Ok(NodeId::from_index(index))
     }
 
+    /// Appends the next node in preorder from encoded name bytes (ADR-0012).
+    ///
+    /// `name` must be exactly one name as produced by `OsStr::as_encoded_bytes`;
+    /// persistence stores names this way and feeds them back unchanged. The
+    /// conversion reuses the audited name-arena helper (ADR-0004).
+    ///
+    /// # Errors
+    /// The same as [`Self::push_node`].
+    pub fn push_node_encoded(
+        &mut self,
+        name: &[u8],
+        spec: NodeSpec,
+    ) -> Result<NodeId, SnapshotError> {
+        self.push_node(crate::names::os_str_from_encoded(name), spec)
+    }
+
     /// Sets the symlink side table (SCAN-011).
     pub fn set_symlinks(&mut self, table: SideTable<Result<PathBuf, EntryError>>) {
         self.symlinks = table;

@@ -50,7 +50,7 @@ Complete on Linux (T7.1–T7.4 merged); cards in the Done table. CAT-003 stays i
 Read ADR-0012. Tests: corrupted files (truncated, flipped bytes, wrong version) give errors, never panics (also a small `proptest` fuzz on random bytes). (SAVE-001, SAVE-002, DIFF-001) (SAVE-001, SAVE-002, DIFF-001)
 
 ### T8.1 `disk-persist` save and load
-Status: doing — branch work/T8.1, worktree .worktrees/T8.1
+Status: done — merged from work/T8.1 (8b49233)
 Needs: T5.6
 Gate: -
 Crates: disk-persist, disk-core, disk-app, disk-gui

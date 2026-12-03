@@ -12,7 +12,7 @@
 //! fragment. [`NameId`]s are indices, so an id from another arena can only
 //! ever select a whole name of this arena.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::mem::size_of;
 
 /// Index of a name inside a [`NameArena`] (insertion order, starting at 0).
@@ -156,6 +156,18 @@ impl NameArena {
     }
 }
 
+/// Rebuilds one `OsString` from bytes that were produced by
+/// [`OsStr::as_encoded_bytes`].
+///
+/// The caller must only pass whole name or path bytes that originally came
+/// from `as_encoded_bytes`; arbitrary bytes may not be valid for the platform.
+/// `disk-persist` uses this for the names and paths of a validated `.dascan`
+/// file (ADR-0012).
+#[must_use]
+pub fn os_string_from_encoded(bytes: &[u8]) -> OsString {
+    os_str_from_encoded(bytes).to_os_string()
+}
+
 /// Reinterprets bytes that came from `OsStr::as_encoded_bytes` as an `OsStr`.
 ///
 /// Private on purpose: it is only sound for whole names, a property that
@@ -164,7 +176,7 @@ impl NameArena {
     unsafe_code,
     reason = "ADR-0004: single audited conversion for arena-stored names; no safe stable alternative without OS-specific traits"
 )]
-fn os_str_from_encoded(bytes: &[u8]) -> &OsStr {
+pub(crate) fn os_str_from_encoded(bytes: &[u8]) -> &OsStr {
     // SAFETY: `bytes` is a whole name that was produced by
     // `OsStr::as_encoded_bytes` in this process and stored unmodified:
     // `NameArena` only appends whole names (`push`, `push_from`) and selects
@@ -205,7 +217,7 @@ mod tests {
     #[test]
     fn non_utf8_round_trip() {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let raw = std::ffi::OsString::from_vec(vec![b'a', 0xff, 0xfe, b'z']);
+        let raw = OsString::from_vec(vec![b'a', 0xff, 0xfe, b'z']);
         let mut a = NameArena::new();
         let id = a.push(&raw).unwrap();
         assert_eq!(a.get(id).unwrap().as_bytes(), &[b'a', 0xff, 0xfe, b'z']);

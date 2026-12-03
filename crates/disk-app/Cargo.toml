@@ -11,6 +11,7 @@ publish.workspace = true
 disk-catalog = { path = "../disk-catalog" }
 disk-cleanup.workspace = true
 disk-core.workspace = true
+disk-persist.workspace = true
 disk-scan.workspace = true
 disk-treemap.workspace = true
 serde.workspace = true

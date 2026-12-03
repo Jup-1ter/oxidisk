@@ -184,7 +184,9 @@ Status: complete on Linux (T7.1–T7.4 merged); CAT-003 stays in the backlog unt
 
 ## M8 — Persistence, export, comparison
 
-- [ ] Versioned save/load (ADR-0012); CSV/JSON export; snapshot comparison
+- [x] Versioned save/load (ADR-0012) — T8.1
+- [ ] CSV/JSON export (SAVE-002) — T8.2
+- [ ] Snapshot comparison (DIFF-001) — T8.3
 
 **Covers:** SAVE-001/002, DIFF-001.
 

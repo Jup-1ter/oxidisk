@@ -474,6 +474,17 @@ pub enum Command {
     RevealInFileManager(NodeId),
     /// Writes the settings file (CFG-001).
     SaveSettings,
+    /// Writes the current snapshot to `path` as a `.dascan` file (SAVE-001).
+    ///
+    /// The save runs on a background thread; a failed save leaves the state
+    /// untouched and only reports a notice.
+    SaveSnapshot(PathBuf),
+    /// Loads `path` as a `.dascan` file and installs it like a completed scan
+    /// (SAVE-001).
+    ///
+    /// The load runs on a background thread. A failed load leaves the current
+    /// state untouched and only reports a notice.
+    LoadSnapshot(PathBuf),
     /// Rescans only the parents of the paths a cleanup removed and updates the
     /// snapshot (CLEAN-050). Paths that no longer resolve are ignored; a
     /// cancellation or failure keeps the previous snapshot.
@@ -1112,6 +1123,12 @@ pub struct App {
     handoff: Option<HandoffWorker>,
     /// Generation of the last hand-off; older results are dropped.
     handoff_generation: u64,
+    /// Snapshot save or load executing on a background thread; at most one at
+    /// a time (SAVE-001).
+    persist: Option<PersistWorker>,
+    /// Generation of the last snapshot save or load; older results are
+    /// dropped.
+    persist_generation: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity, area metric and the
@@ -1162,6 +1179,20 @@ struct CleanupRun {
 struct HandoffWorker {
     generation: u64,
     handle: JoinHandle<()>,
+}
+
+/// A snapshot save or load executing on a background thread (SAVE-001).
+struct PersistWorker {
+    generation: u64,
+    kind: PersistKind,
+    handle: JoinHandle<()>,
+}
+
+/// What a [`PersistWorker`] is doing (SAVE-001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PersistKind {
+    Save,
+    Load,
 }
 
 /// One parent directory to rescan after cleanup.
@@ -1228,6 +1259,16 @@ enum Internal {
         generation: u64,
         result: Box<HandoffResult>,
     },
+    PersistSaved {
+        generation: u64,
+        path: PathBuf,
+        result: Box<Result<(), disk_persist::PersistError>>,
+    },
+    PersistLoaded {
+        generation: u64,
+        path: PathBuf,
+        result: Box<Result<Snapshot, disk_persist::PersistError>>,
+    },
 }
 
 impl App {
@@ -1236,6 +1277,10 @@ impl App {
     /// Settings are loaded from the platform configuration directory, if one
     /// is available; a missing file leaves the defaults (CFG-001).
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one constructor wires every app field and the optional settings load"
+    )]
     pub fn new(mut platform: Platform, waker: Waker) -> Self {
         let config_dir = platform.config.config_dir();
         let settings_path = config_dir.as_ref().map(|dir| settings::path_in(dir));
@@ -1335,6 +1380,8 @@ impl App {
             cleanup_generation: 0,
             handoff: None,
             handoff_generation: 0,
+            persist: None,
+            persist_generation: 0,
         }
     }
 
@@ -1484,6 +1531,12 @@ impl App {
     #[must_use]
     pub const fn refresh_pending(&self) -> bool {
         self.refresh.is_some()
+    }
+
+    /// Whether a snapshot save or load is still running (SAVE-001).
+    #[must_use]
+    pub const fn persist_pending(&self) -> bool {
+        self.persist.is_some()
     }
 
     /// Paths marked for deletion, in path order (CLEAN-010).
@@ -1755,6 +1808,8 @@ impl App {
             Command::RequestDetails(id) => self.request_details(id),
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
+            Command::SaveSnapshot(path) => self.save_snapshot(&path),
+            Command::LoadSnapshot(path) => self.load_snapshot(&path),
             Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
             Command::Mark(path) => self.mark(path),
             Command::Unmark(path) => self.unmark(&path),
@@ -1828,6 +1883,16 @@ impl App {
                 Ok(Internal::Handoff { generation, result }) => {
                     self.apply_handoff(generation, *result);
                 }
+                Ok(Internal::PersistSaved {
+                    generation,
+                    path,
+                    result,
+                }) => self.apply_persist_saved(generation, &path, *result),
+                Ok(Internal::PersistLoaded {
+                    generation,
+                    path,
+                    result,
+                }) => self.apply_persist_loaded(generation, &path, *result),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
@@ -2388,6 +2453,15 @@ impl App {
             running.restart = true;
             return;
         }
+        // A load that has not finished would otherwise install an older
+        // snapshot after this scan; the scan is the newer user action.
+        if self
+            .persist
+            .as_ref()
+            .is_some_and(|worker| worker.kind == PersistKind::Load)
+        {
+            self.persist_generation = self.persist_generation.wrapping_add(1);
+        }
         if let Some(refresh) = self.refresh.take() {
             // A full scan supersedes a partial rescan; its result would be
             // based on an older snapshot.
@@ -2640,28 +2714,8 @@ impl App {
     fn apply_outcome(&mut self, outcome: ScanOutcome) {
         match outcome {
             ScanOutcome::Completed(snapshot) => {
-                let dropped = self.state.selection.retain_resolved(&snapshot);
-                let root = snapshot.root();
-                self.state.tree.reset();
-                self.state.privacy_denials = privacy_denials(&snapshot);
-                self.state.snapshot = Some(Arc::new(snapshot));
-                self.state.view_root = Some(root);
-                self.recompute_statistics();
-                self.state.layout_generation = self.state.layout_generation.saturating_add(1);
-                self.map_epoch = self.map_epoch.saturating_add(1);
-                self.state.history.reset(NodePath::new());
+                let dropped = self.install_snapshot(snapshot);
                 self.state.scan = ScanStatus::Idle;
-                if let Some(snapshot) = self.state.snapshot.clone() {
-                    self.state.tree.rebuild(&snapshot, root);
-                }
-                self.invalidate_size_distribution();
-                self.invalidate_unaccounted();
-                self.state.details = DetailsState::default();
-                self.details_generation = self.details_generation.wrapping_add(1);
-                self.state.fs = FsState::default();
-                self.fs_generation = self.fs_generation.wrapping_add(1);
-                self.refresh_matches();
-                self.refresh_fs_stats();
                 self.push_notice(text::Msg::ScanComplete, None);
                 if dropped > 0 {
                     self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
@@ -2677,6 +2731,36 @@ impl App {
                 self.push_notice(text::Msg::ScanFailed, Some(detail));
             }
         }
+    }
+
+    /// Installs a completed or loaded snapshot into the view state and returns
+    /// how many selected paths no longer resolve (SCAN-021, SAVE-001).
+    ///
+    /// The snapshot itself is never mutated; the caller owns the final
+    /// [`ScanStatus`] and the notice.
+    fn install_snapshot(&mut self, snapshot: Snapshot) -> usize {
+        let dropped = self.state.selection.retain_resolved(&snapshot);
+        let root = snapshot.root();
+        self.state.tree.reset();
+        self.state.privacy_denials = privacy_denials(&snapshot);
+        self.state.snapshot = Some(Arc::new(snapshot));
+        self.state.view_root = Some(root);
+        self.recompute_statistics();
+        self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+        self.map_epoch = self.map_epoch.saturating_add(1);
+        self.state.history.reset(NodePath::new());
+        if let Some(snapshot) = self.state.snapshot.clone() {
+            self.state.tree.rebuild(&snapshot, root);
+        }
+        self.invalidate_size_distribution();
+        self.invalidate_unaccounted();
+        self.state.details = DetailsState::default();
+        self.details_generation = self.details_generation.wrapping_add(1);
+        self.state.fs = FsState::default();
+        self.fs_generation = self.fs_generation.wrapping_add(1);
+        self.refresh_matches();
+        self.refresh_fs_stats();
+        dropped
     }
 
     fn select_path(&mut self, path: NodePath, mode: SelectMode) {
@@ -3273,6 +3357,154 @@ impl App {
             Some(snapshot) => map::categories(snapshot, &self.categories),
             None => Categories::default(),
         };
+    }
+
+    /// Saves the current snapshot to `path` on a background thread
+    /// (SAVE-001).
+    ///
+    /// Without a snapshot, or while another save or load runs, the command is
+    /// refused with a notice. The snapshot is cloned for the worker, so a
+    /// running scan may still finish while the file is written.
+    fn save_snapshot(&mut self, path: &Path) {
+        if self.persist.is_some() {
+            self.push_notice(text::Msg::SnapshotBusy, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        let generation = self.persist_generation;
+        let path = path.to_path_buf();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-persist-save".into())
+            .spawn(move || {
+                let result = disk_persist::save(&path, &snapshot);
+                let _ = tx.send(Internal::PersistSaved {
+                    generation,
+                    path,
+                    result: Box::new(result),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.persist = Some(PersistWorker {
+                    generation,
+                    kind: PersistKind::Save,
+                    handle,
+                });
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::SnapshotSaveFailed, Some(error.to_string()));
+            }
+        }
+    }
+
+    /// Loads a snapshot from `path` on a background thread (SAVE-001).
+    ///
+    /// The current snapshot is not touched until a valid file has been decoded
+    /// and validated. A running scan, refresh or cleanup is a refusal, so a
+    /// loaded snapshot can never race with a newer one; a scan started after
+    /// the load supersedes it by generation.
+    fn load_snapshot(&mut self, path: &Path) {
+        if self.persist.is_some() {
+            self.push_notice(text::Msg::SnapshotBusy, None);
+            return;
+        }
+        if self.running.is_some() || self.refresh.is_some() || self.cleanup.is_some() {
+            self.push_notice(text::Msg::CannotLoadSnapshot, None);
+            return;
+        }
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        let generation = self.persist_generation;
+        let path = path.to_path_buf();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-persist-load".into())
+            .spawn(move || {
+                let result = disk_persist::load(&path);
+                let _ = tx.send(Internal::PersistLoaded {
+                    generation,
+                    path,
+                    result: Box::new(result),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.persist = Some(PersistWorker {
+                    generation,
+                    kind: PersistKind::Load,
+                    handle,
+                });
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::SnapshotLoadFailed, Some(error.to_string()));
+            }
+        }
+    }
+
+    fn apply_persist_saved(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        result: Result<(), disk_persist::PersistError>,
+    ) {
+        self.finish_persist(generation);
+        if generation != self.persist_generation {
+            return;
+        }
+        match result {
+            Ok(()) => self.push_notice(text::Msg::SnapshotSaved, Some(path.display().to_string())),
+            Err(error) => self.push_notice(text::Msg::SnapshotSaveFailed, Some(error.to_string())),
+        }
+    }
+
+    fn apply_persist_loaded(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        result: Result<Snapshot, disk_persist::PersistError>,
+    ) {
+        self.finish_persist(generation);
+        if generation != self.persist_generation {
+            return;
+        }
+        match result {
+            Ok(snapshot) => {
+                self.state.root = Some(snapshot.root_path().to_path_buf());
+                // A loaded snapshot has no scan configuration; a cleanup
+                // refresh must not rescan the root of an older scan.
+                self.scan_config = None;
+                self.space_before.clear();
+                self.state.review = None;
+                let dropped = self.install_snapshot(snapshot);
+                self.state.scan = ScanStatus::Idle;
+                self.push_notice(text::Msg::SnapshotLoaded, Some(path.display().to_string()));
+                if dropped > 0 {
+                    self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
+                }
+            }
+            Err(error) => self.push_notice(text::Msg::SnapshotLoadFailed, Some(error.to_string())),
+        }
+    }
+
+    /// Joins the worker that produced `generation`, if it is still tracked.
+    ///
+    /// A superseded load may have been detached by starting a scan; its
+    /// result is then already complete, so joining does not block.
+    fn finish_persist(&mut self, generation: u64) {
+        if let Some(worker) = self
+            .persist
+            .take_if(|worker| worker.generation == generation)
+        {
+            let _ = worker.handle.join();
+        }
     }
 
     /// Writes the current settings to the platform configuration directory

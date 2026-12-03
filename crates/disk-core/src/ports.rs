@@ -40,6 +40,18 @@ impl FileId {
     pub const fn new(volume: u64, index: u64) -> Self {
         Self { volume, index }
     }
+
+    /// Volume identifier, for persistence (ADR-0012).
+    #[must_use]
+    pub const fn volume(self) -> u64 {
+        self.volume
+    }
+
+    /// Per-volume file index, for persistence (ADR-0012).
+    #[must_use]
+    pub const fn index(self) -> u64 {
+        self.index
+    }
 }
 
 /// Opaque mount identity. Two entries with equal tokens are on the same mount
@@ -65,6 +77,12 @@ impl FsToken {
     #[must_use]
     pub const fn new(raw: u64) -> Self {
         Self(raw)
+    }
+
+    /// Raw platform-specific identifier, for persistence (ADR-0012).
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
     }
 }
 
