@@ -262,6 +262,10 @@ struct MeshCache {
     colour: ColourScheme,
     /// The mark set the fills were built for; marks change without a layout.
     marks: Marks,
+    /// Label colour the galleys were laid out with (UX-001).
+    label_colour: Color32,
+    /// Scale factor the galleys were rasterised at (UX-001, `HiDPI`).
+    pixels_per_point: f32,
     mesh: Arc<egui::Mesh>,
     labels: Vec<Shape>,
 }
@@ -1984,19 +1988,25 @@ impl Gui {
 
         let colour = self.app.state().map.colour;
         let marks = self.app.marks().clone();
+        let label_colour = ui.visuals().text_color();
+        let pixels_per_point = ui.ctx().pixels_per_point();
         let stale = self.mesh.as_ref().is_none_or(|cache| {
             cache.colour != colour
                 || cache.origin != rect.min
                 || cache.marks != marks
+                || cache.label_colour != label_colour
+                || cache.pixels_per_point.to_bits() != pixels_per_point.to_bits()
                 || !Arc::ptr_eq(&cache.layout, &layout)
         });
         if stale {
-            let (mesh, labels) = build_mesh(&self.app, &layout, rect.min, &painter);
+            let (mesh, labels) = build_mesh(&self.app, &layout, rect.min, &painter, label_colour);
             self.mesh = Some(MeshCache {
                 layout: Arc::clone(&layout),
                 origin: rect.min,
                 colour,
                 marks,
+                label_colour,
+                pixels_per_point,
                 mesh,
                 labels,
             });
@@ -3370,6 +3380,18 @@ fn to_rect(origin: Pos2, rect: LayoutRect) -> egui::Rect {
     )
 }
 
+/// Gap left between neighbouring cell fills, in points (MAP-002, MAP-005).
+const CELL_GUTTER: f32 = 0.5;
+
+/// Shrinks `rect` by up to `gutter` points per side without collapsing it.
+///
+/// Very small cells shrink proportionally, so a layout with sub-point cells
+/// still paints every cell instead of producing empty or inverted rectangles.
+fn inset(rect: egui::Rect, gutter: f32) -> egui::Rect {
+    let limit = rect.width().min(rect.height()) * 0.25;
+    rect.shrink(gutter.min(limit).max(0.0))
+}
+
 /// Builds the cell fills and directory header labels of one layout.
 ///
 /// Selection and hover are drawn per frame; incompleteness is baked into the
@@ -3384,23 +3406,25 @@ fn build_mesh(
     layout: &Layout<NodeId>,
     origin: Pos2,
     painter: &egui::Painter,
+    label_colour: Color32,
 ) -> (Arc<egui::Mesh>, Vec<Shape>) {
     let mut mesh = egui::Mesh::default();
     mesh.reserve_vertices(layout.cells().len() * 4);
     mesh.reserve_triangles(layout.cells().len() * 2);
     for cell in layout.cells() {
         let style = app.cell_style(cell);
-        let mut fill = Color32::from_rgb(style.fill.r, style.fill.g, style.fill.b);
+        let base = cell
+            .node
+            .map_or(style.fill, |id| disk_app::map::tint(style.fill, id));
+        let mut fill = Color32::from_rgb(base.r, base.g, base.b);
         match style.overlay {
             Overlay::Marked => fill = blend(fill, Color32::from_rgb(220, 80, 80)),
             Overlay::Incomplete => fill = blend(fill, Color32::from_rgb(255, 170, 60)),
             Overlay::None | Overlay::Selection => {}
         }
-        let mut rect = to_rect(origin, cell.rect);
-        if cell.kind == CellKind::Leaf && rect.width() > 3.0 && rect.height() > 3.0 {
-            rect = rect.shrink(0.5);
-        }
-        mesh.add_colored_rect(rect, fill);
+        // Every level is inset, so a branch's fill shows between its children
+        // even when parent and child share a scheme colour (MAP-002, MAP-005).
+        mesh.add_colored_rect(inset(to_rect(origin, cell.rect), CELL_GUTTER), fill);
     }
 
     let mut labels = Vec::new();
@@ -3427,11 +3451,7 @@ fn build_mesh(
         let name = name.to_string_lossy();
         let max_chars = ((width - 4.0) / 6.0).max(1.0) as usize;
         let text: String = name.chars().take(max_chars).collect();
-        let galley = painter.layout_no_wrap(
-            text,
-            FontId::proportional(10.0),
-            Color32::from_rgb(230, 235, 245),
-        );
+        let galley = painter.layout_no_wrap(text, FontId::proportional(10.0), label_colour);
         labels.push(Shape::galley(
             origin + egui::vec2(cell.rect.min.x + 2.0, cell.rect.min.y + 1.0),
             galley,
@@ -3491,11 +3511,22 @@ struct HoverText {
     detail: String,
 }
 
+/// Bounds of the treemap tooltip in points (UX-001).
+///
+/// The tooltip inherits the pointer's available width unless it is bounded;
+/// with no bound a long name used to wrap at one glyph per row. epaint breaks
+/// long text at spaces, ASCII punctuation (path separators) and only then at
+/// arbitrary glyphs, so the minimum width keeps names readable (T10.3).
+const HOVER_MIN_WIDTH: f32 = 220.0;
+const HOVER_MAX_WIDTH: f32 = 360.0;
+
 impl HoverText {
     fn show(self, response: &egui::Response) {
         response.clone().on_hover_ui_at_pointer(|ui| {
+            ui.set_min_width(HOVER_MIN_WIDTH);
+            ui.set_max_width(HOVER_MAX_WIDTH);
             if let Some(name) = &self.name {
-                ui.label(name.as_str());
+                ui.add(egui::Label::new(name.as_str()).wrap());
                 ui.label(self.detail.as_str());
             } else {
                 ui.label(text::en(text::Msg::SmallerItems));
