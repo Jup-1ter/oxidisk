@@ -42,6 +42,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
+use disk_core::diff::{self, Diff, DiffError};
 use disk_core::find::{self, MatchSet, Query};
 use disk_core::managed::ManagedRegions;
 use disk_core::ports::{
@@ -485,6 +486,18 @@ pub enum Command {
     /// The load runs on a background thread. A failed load leaves the current
     /// state untouched and only reports a notice.
     LoadSnapshot(PathBuf),
+    /// Compares the current snapshot with the `.dascan` baseline at `path` and
+    /// opens the comparison view (DIFF-001).
+    ///
+    /// The file is the old baseline; the current snapshot is the new side. The
+    /// load and comparison run on the existing persist worker slot. Without a
+    /// snapshot, while another persist runs, or while a scan, refresh or
+    /// cleanup runs, the command is refused with a notice. A failed load or
+    /// comparison leaves the snapshot, the view and any previous comparison
+    /// untouched.
+    CompareSnapshot(PathBuf),
+    /// Closes the comparison view and drops the stored comparison (DIFF-001).
+    ClearComparison,
     /// Writes the current snapshot to `path` as JSON (SAVE-002).
     ///
     /// The export runs on a background thread in the same slot as save and
@@ -752,6 +765,26 @@ pub struct Notice {
     pub msg: text::Msg,
     /// Optional detail, for example an error string.
     pub detail: Option<String>,
+}
+
+/// A stored snapshot comparison (DIFF-001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    /// `.dascan` file the old baseline was loaded from.
+    pub baseline: PathBuf,
+    /// Difference between the baseline (old) and the current snapshot (new).
+    pub diff: Diff,
+}
+
+/// Why a snapshot comparison could not be computed (DIFF-001).
+#[derive(Debug, thiserror::Error)]
+enum CompareError {
+    /// The baseline file could not be read or decoded.
+    #[error(transparent)]
+    Load(#[from] disk_persist::PersistError),
+    /// The two snapshots could not be matched.
+    #[error(transparent)]
+    Diff(#[from] DiffError),
 }
 
 /// Which field the search text is matched against (FIND-001).
@@ -1024,6 +1057,11 @@ pub struct AppState {
     /// Computed only by [`Command::ComputeUnaccounted`]; a new snapshot
     /// invalidates it, and selection or view-root changes leave it untouched.
     pub unaccounted: UnaccountedState,
+    /// Comparison with a saved baseline, if any (DIFF-001).
+    ///
+    /// Stored only by [`Command::CompareSnapshot`]; a new snapshot, a scan
+    /// start or [`Command::ClearComparison`] removes it.
+    pub comparison: Option<Comparison>,
     /// Age statistics of the current view root (STAT-004, METR-032/033).
     ///
     /// Recomputed only when a new snapshot is installed or the view root
@@ -1138,9 +1176,12 @@ pub struct App {
     /// Snapshot save, load or export executing on a background thread; at most
     /// one at a time (SAVE-001, SAVE-002).
     persist: Option<PersistWorker>,
-    /// Generation of the last snapshot save, load or export; older results are
-    /// dropped.
+    /// Generation of the last snapshot save, load, export or compare; older
+    /// results are dropped.
     persist_generation: u64,
+    /// Increments whenever a new snapshot is installed, so a comparison of an
+    /// older snapshot is never stored (DIFF-001).
+    snapshot_epoch: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity, area metric and the
@@ -1208,6 +1249,7 @@ enum PersistKind {
     Load,
     ExportJson,
     ExportCsv,
+    Compare,
 }
 
 /// One parent directory to rescan after cleanup.
@@ -1283,6 +1325,12 @@ enum Internal {
         generation: u64,
         path: PathBuf,
         result: Box<Result<Snapshot, disk_persist::PersistError>>,
+    },
+    PersistCompared {
+        generation: u64,
+        epoch: u64,
+        path: PathBuf,
+        result: Box<Result<Diff, CompareError>>,
     },
     PersistExported {
         generation: u64,
@@ -1402,6 +1450,7 @@ impl App {
             handoff_generation: 0,
             persist: None,
             persist_generation: 0,
+            snapshot_epoch: 0,
         }
     }
 
@@ -1500,6 +1549,16 @@ impl App {
     #[must_use]
     pub const fn unaccounted(&self) -> &UnaccountedState {
         &self.state.unaccounted
+    }
+
+    /// Stored snapshot comparison, if any (DIFF-001).
+    ///
+    /// A successful [`Command::CompareSnapshot`] stores the baseline path and
+    /// the diff. A new snapshot, a scan start, a loaded snapshot or
+    /// [`Command::ClearComparison`] removes it.
+    #[must_use]
+    pub const fn comparison(&self) -> Option<&Comparison> {
+        self.state.comparison.as_ref()
     }
 
     /// Whether the current snapshot's root covers a whole filesystem, so
@@ -1830,6 +1889,8 @@ impl App {
             Command::SaveSettings => self.save_settings(),
             Command::SaveSnapshot(path) => self.save_snapshot(&path),
             Command::LoadSnapshot(path) => self.load_snapshot(&path),
+            Command::CompareSnapshot(path) => self.compare_snapshot(&path),
+            Command::ClearComparison => self.state.comparison = None,
             Command::ExportSnapshotJson(path) => self.export_snapshot_json(&path),
             Command::ExportSnapshotCsv(path) => self.export_snapshot_csv(&path),
             Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
@@ -1915,6 +1976,12 @@ impl App {
                     path,
                     result,
                 }) => self.apply_persist_loaded(generation, &path, *result),
+                Ok(Internal::PersistCompared {
+                    generation,
+                    epoch,
+                    path,
+                    result,
+                }) => self.apply_persist_compared(generation, epoch, &path, *result),
                 Ok(Internal::PersistExported {
                     generation,
                     path,
@@ -2472,20 +2539,22 @@ impl App {
             self.push_notice(text::Msg::CleanupRunning, None);
             return;
         }
-        // A Review screen describes the current snapshot; a new scan would
-        // make its plans stale. Marks survive and can be reviewed again.
+        // A Review screen and a comparison describe the current snapshot; a
+        // new scan would make both stale. Marks survive.
         self.state.review = None;
+        self.state.comparison = None;
         if let Some(running) = &mut self.running {
             running.cancel.cancel();
             running.restart = true;
             return;
         }
-        // A load that has not finished would otherwise install an older
-        // snapshot after this scan; the scan is the newer user action.
+        // A load or comparison that has not finished would otherwise install
+        // data for an older snapshot after this scan; the scan is the newer
+        // user action.
         if self
             .persist
             .as_ref()
-            .is_some_and(|worker| worker.kind == PersistKind::Load)
+            .is_some_and(|worker| matches!(worker.kind, PersistKind::Load | PersistKind::Compare))
         {
             self.persist_generation = self.persist_generation.wrapping_add(1);
         }
@@ -2671,6 +2740,8 @@ impl App {
                 self.recompute_statistics();
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
+                self.snapshot_epoch = self.snapshot_epoch.saturating_add(1);
+                self.state.comparison = None;
                 self.state.tree.rebuild(&snapshot, view_root);
                 self.invalidate_size_distribution();
                 self.invalidate_unaccounted();
@@ -2775,6 +2846,8 @@ impl App {
         self.recompute_statistics();
         self.state.layout_generation = self.state.layout_generation.saturating_add(1);
         self.map_epoch = self.map_epoch.saturating_add(1);
+        self.snapshot_epoch = self.snapshot_epoch.saturating_add(1);
+        self.state.comparison = None;
         self.state.history.reset(NodePath::new());
         if let Some(snapshot) = self.state.snapshot.clone() {
             self.state.tree.rebuild(&snapshot, root);
@@ -3476,6 +3549,63 @@ impl App {
         }
     }
 
+    /// Compares the current snapshot with the `.dascan` baseline at `path` on
+    /// a background thread (DIFF-001).
+    ///
+    /// The baseline is the old side and the current snapshot the new side.
+    /// Without a snapshot, while another persist runs, or while a scan,
+    /// refresh or cleanup runs, the command is refused with a notice. A failed
+    /// load or comparison leaves the snapshot, the view and any previous
+    /// comparison untouched.
+    fn compare_snapshot(&mut self, path: &Path) {
+        if self.persist.is_some() {
+            self.push_notice(text::Msg::SnapshotBusy, None);
+            return;
+        }
+        if self.running.is_some() || self.refresh.is_some() || self.cleanup.is_some() {
+            self.push_notice(text::Msg::CannotCompareSnapshot, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        let generation = self.persist_generation;
+        let epoch = self.snapshot_epoch;
+        let path = path.to_path_buf();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-persist-compare".into())
+            .spawn(move || {
+                let result = disk_persist::load(&path)
+                    .map_err(CompareError::from)
+                    .and_then(|baseline| {
+                        diff::compare(&baseline, &snapshot).map_err(CompareError::from)
+                    });
+                let _ = tx.send(Internal::PersistCompared {
+                    generation,
+                    epoch,
+                    path,
+                    result: Box::new(result),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.persist = Some(PersistWorker {
+                    generation,
+                    kind: PersistKind::Compare,
+                    handle,
+                });
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::ComparisonFailed, Some(error.to_string()));
+            }
+        }
+    }
+
     /// Exports the current snapshot to `path` as JSON on a background thread
     /// (SAVE-002).
     fn export_snapshot_json(&mut self, path: &Path) {
@@ -3580,6 +3710,32 @@ impl App {
                 }
             }
             Err(error) => self.push_notice(text::Msg::SnapshotLoadFailed, Some(error.to_string())),
+        }
+    }
+
+    fn apply_persist_compared(
+        &mut self,
+        generation: u64,
+        epoch: u64,
+        path: &Path,
+        result: Result<Diff, CompareError>,
+    ) {
+        self.finish_persist(generation);
+        // A newer persist or a replaced snapshot supersedes this comparison.
+        if generation != self.persist_generation || epoch != self.snapshot_epoch {
+            return;
+        }
+        match result {
+            Ok(diff) => {
+                self.state.comparison = Some(Comparison {
+                    baseline: path.to_path_buf(),
+                    diff,
+                });
+                self.push_notice(text::Msg::ComparisonReady, Some(path.display().to_string()));
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::ComparisonFailed, Some(error.to_string()));
+            }
         }
     }
 

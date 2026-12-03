@@ -5,6 +5,7 @@
 //! implemented by the `disk-platform-*` crates.
 
 pub mod age;
+pub mod diff;
 pub mod find;
 pub mod managed;
 pub mod names;

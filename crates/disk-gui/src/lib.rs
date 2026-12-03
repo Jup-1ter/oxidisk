@@ -23,6 +23,7 @@ use disk_app::{
     SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
+use disk_core::diff::{DiffEntry, DiffEntryValues, DiffTotals, DirectoryDelta};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{LargestEntry, SizeDistribution, Stats};
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
@@ -321,6 +322,7 @@ impl eframe::App for Gui {
         self.review_window(&ctx);
         self.largest_window(&ctx);
         self.statistics_window(&ctx);
+        self.comparison_window(&ctx);
         self.catalog_window(&ctx);
         self.handoff_window(&ctx);
         self.status_bar(ui);
@@ -440,6 +442,18 @@ impl Gui {
             return;
         };
         self.app.handle(Command::LoadSnapshot(path));
+    }
+
+    /// Asks for a `.dascan` baseline and compares it with the current snapshot
+    /// (DIFF-001).
+    fn compare_snapshot(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.app.handle(Command::CompareSnapshot(path));
     }
 
     /// Asks for a JSON path and starts exporting the current snapshot
@@ -822,6 +836,50 @@ impl Gui {
         }
     }
 
+    /// Shows the stored snapshot comparison (DIFF-001).
+    ///
+    /// The window exists only while a comparison is stored; closing it either
+    /// through the title bar or the Close button drops the comparison.
+    fn comparison_window(&mut self, ctx: &egui::Context) {
+        let Some(comparison) = self.app.comparison().cloned() else {
+            return;
+        };
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(text::en(text::Msg::Comparison))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(900.0)
+            .default_height(620.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(text::en(text::Msg::Baseline));
+                    ui.monospace(comparison.baseline.display().to_string());
+                });
+                ui.separator();
+                comparison_totals(ui, &comparison.diff.totals);
+                ui.separator();
+                comparison_entries(ui, text::en(text::Msg::Added), &comparison.diff.added);
+                ui.separator();
+                comparison_entries(ui, text::en(text::Msg::Removed), &comparison.diff.removed);
+                ui.separator();
+                comparison_changed(ui, &comparison.diff.changed);
+                ui.separator();
+                comparison_directories(ui, &comparison.diff.directories);
+                ui.separator();
+                if ui.button(text::en(text::Msg::Close)).clicked() {
+                    commands.push(Command::ClearComparison);
+                }
+            });
+        if !open {
+            commands.push(Command::ClearComparison);
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
     /// Explains a TCC-denied scan (MAC-002).
     fn fda_banner(&self, ui: &mut egui::Ui) {
         let count = self.app.state().privacy_denials;
@@ -908,6 +966,16 @@ impl Gui {
                     .clicked()
                 {
                     self.load_snapshot();
+                }
+                if ui
+                    .add_enabled(
+                        can_save && !persist_pending && !running,
+                        egui::Button::new(text::en(text::Msg::CompareSnapshot)),
+                    )
+                    .on_hover_text(text::en(text::Msg::CompareSnapshotHint))
+                    .clicked()
+                {
+                    self.compare_snapshot();
                 }
                 if ui
                     .add_enabled(
@@ -2589,6 +2657,202 @@ fn statistics_table(
                     }
                 });
         });
+}
+
+/// Whole-snapshot totals and the summed topmost added and removed entries
+/// (DIFF-001).
+fn comparison_totals(ui: &mut egui::Ui, totals: &DiffTotals) {
+    ui.heading(text::en(text::Msg::Totals));
+    egui::Grid::new("comparison-totals")
+        .num_columns(4)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("");
+            ui.strong(text::en(text::Msg::Old));
+            ui.strong(text::en(text::Msg::New));
+            ui.strong(text::en(text::Msg::Delta));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::Allocated));
+            ui.label(format::bytes(totals.old.alloc_total));
+            ui.label(format::bytes(totals.new.alloc_total));
+            ui.label(format::signed_difference(totals.alloc_delta));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::Apparent));
+            ui.label(format::bytes(totals.old.apparent_total));
+            ui.label(format::bytes(totals.new.apparent_total));
+            ui.label(format::signed_difference(totals.apparent_delta));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::ColumnFiles));
+            ui.label(totals.old.files.to_string());
+            ui.label(totals.new.files.to_string());
+            ui.label(signed_count(totals.files_delta));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::ColumnDirectories));
+            ui.label(totals.old.dirs.to_string());
+            ui.label(totals.new.dirs.to_string());
+            ui.label(signed_count(totals.dirs_delta));
+            ui.end_row();
+        });
+    egui::Grid::new("comparison-totals-added")
+        .num_columns(3)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.strong("");
+            ui.strong(text::en(text::Msg::Allocated));
+            ui.strong(text::en(text::Msg::Apparent));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::Added));
+            ui.label(format::bytes(totals.added_alloc_total));
+            ui.label(format::bytes(totals.added_apparent_total));
+            ui.end_row();
+
+            ui.label(text::en(text::Msg::Removed));
+            ui.label(format::bytes(totals.removed_alloc_total));
+            ui.label(format::bytes(totals.removed_apparent_total));
+            ui.end_row();
+        });
+}
+
+/// Topmost added or removed entries of the comparison (DIFF-001).
+fn comparison_entries(ui: &mut egui::Ui, heading: &str, entries: &[DiffEntry]) {
+    ui.heading(heading);
+    if entries.is_empty() {
+        ui.label(text::en(text::Msg::NoChanges));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(heading)
+        .max_height(180.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new(heading)
+                .num_columns(6)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Kind));
+                    ui.strong(text::en(text::Msg::Allocated));
+                    ui.strong(text::en(text::Msg::Apparent));
+                    ui.strong(text::en(text::Msg::ColumnFiles));
+                    ui.strong(text::en(text::Msg::ColumnDirectories));
+                    ui.end_row();
+                    for entry in entries {
+                        ui.label(comparison_path(&entry.path));
+                        ui.label(text::node_kind(entry.kind));
+                        ui.label(format::bytes(entry.alloc_total));
+                        ui.label(format::bytes(entry.apparent_total));
+                        ui.label(entry.files.to_string());
+                        ui.label(entry.dirs.to_string());
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// Nodes whose subtree values changed in both snapshots (DIFF-001).
+fn comparison_changed(ui: &mut egui::Ui, entries: &[DiffEntryValues]) {
+    ui.heading(text::en(text::Msg::Changed));
+    if entries.is_empty() {
+        ui.label(text::en(text::Msg::NoChanges));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("comparison-changed")
+        .max_height(180.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("comparison-changed-grid")
+                .num_columns(8)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Kind));
+                    ui.strong(text::en(text::Msg::Old));
+                    ui.strong(text::en(text::Msg::New));
+                    ui.strong(text::en(text::Msg::Delta));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::Apparent)));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnFiles)));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnDirectories)));
+                    ui.end_row();
+                    for entry in entries {
+                        ui.label(comparison_path(&entry.path));
+                        ui.label(text::node_kind(entry.kind));
+                        ui.label(format::bytes(entry.old.alloc_total));
+                        ui.label(format::bytes(entry.new.alloc_total));
+                        ui.label(format::signed_difference(entry.alloc_delta));
+                        ui.label(format::signed_difference(entry.apparent_delta));
+                        ui.label(signed_count(entry.files_delta));
+                        ui.label(signed_count(entry.dirs_delta));
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// Directories present in both snapshots with old, new and delta values
+/// (DIFF-001).
+fn comparison_directories(ui: &mut egui::Ui, entries: &[DirectoryDelta]) {
+    ui.heading(text::en(text::Msg::Directories));
+    if entries.is_empty() {
+        ui.label(text::en(text::Msg::NoChanges));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("comparison-directories")
+        .max_height(220.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("comparison-directories-grid")
+                .num_columns(7)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.strong(text::en(text::Msg::Path));
+                    ui.strong(text::en(text::Msg::Old));
+                    ui.strong(text::en(text::Msg::New));
+                    ui.strong(text::en(text::Msg::Delta));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::Apparent)));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnFiles)));
+                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnDirectories)));
+                    ui.end_row();
+                    for entry in entries {
+                        ui.label(comparison_path(&entry.path));
+                        ui.label(format::bytes(entry.old.alloc_total));
+                        ui.label(format::bytes(entry.new.alloc_total));
+                        ui.label(format::signed_difference(entry.alloc_delta));
+                        ui.label(format::signed_difference(entry.apparent_delta));
+                        ui.label(signed_count(entry.files_delta));
+                        ui.label(signed_count(entry.dirs_delta));
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// A relative path as slash-separated display text; the root is `/`
+/// (DIFF-001).
+fn comparison_path(path: &NodePath) -> String {
+    if path.is_empty() {
+        return "/".to_owned();
+    }
+    path.as_os_strings()
+        .iter()
+        .map(|component| component.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A signed count with an explicit `+`/`-`; zero has no sign (DIFF-001).
+fn signed_count(change: i64) -> String {
+    if change == 0 {
+        "0".to_owned()
+    } else {
+        format!("{change:+}")
+    }
 }
 
 /// One method's estimate for an item, or the guard that refused it.

@@ -62,10 +62,16 @@ pub enum Msg {
     SnapshotExported,
     /// The snapshot could not be exported (SAVE-002).
     SnapshotExportFailed,
-    /// Another snapshot save, load or export is still running.
+    /// Another snapshot save, load, export or compare is still running.
     SnapshotBusy,
     /// A snapshot cannot be loaded while a scan, refresh or cleanup runs.
     CannotLoadSnapshot,
+    /// A comparison with a saved baseline was computed (DIFF-001).
+    ComparisonReady,
+    /// A comparison could not be computed.
+    ComparisonFailed,
+    /// A comparison cannot start while a scan, refresh or cleanup runs.
+    CannotCompareSnapshot,
     /// The user catalog could not be read or parsed; the built-in rules are
     /// used.
     CatalogLoadFailed,
@@ -121,6 +127,11 @@ pub enum Msg {
     LoadSnapshot,
     /// Tooltip of the load-snapshot button.
     LoadSnapshotHint,
+    /// Toolbar: compare the current snapshot with a `.dascan` baseline
+    /// (DIFF-001).
+    CompareSnapshot,
+    /// Tooltip of the compare-snapshot button.
+    CompareSnapshotHint,
     /// Toolbar: export the current snapshot as JSON (SAVE-002).
     ExportSnapshotJson,
     /// Tooltip of the export-JSON button.
@@ -184,6 +195,26 @@ pub enum Msg {
     /// Toolbar and window title: extension and category statistics
     /// (STAT-002).
     Statistics,
+    /// Comparison window title (DIFF-001).
+    Comparison,
+    /// Comparison window: baseline file the old side was loaded from.
+    Baseline,
+    /// Comparison window: topmost entries only in the current snapshot.
+    Added,
+    /// Comparison window: topmost entries only in the baseline.
+    Removed,
+    /// Comparison window: directories present in both snapshots.
+    Directories,
+    /// Comparison window: whole-snapshot totals.
+    Totals,
+    /// Comparison section: there is nothing to list.
+    NoChanges,
+    /// Comparison column: value in the baseline.
+    Old,
+    /// Comparison column: value in the current snapshot.
+    New,
+    /// Comparison column: new minus old.
+    Delta,
     /// Statistics window: heading of the extension table.
     Extensions,
     /// Statistics window: heading of the category table.
@@ -499,9 +530,14 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SnapshotLoadFailed => "Could not load the snapshot.",
         Msg::SnapshotExported => "Snapshot exported.",
         Msg::SnapshotExportFailed => "Could not export the snapshot.",
-        Msg::SnapshotBusy => "A snapshot save, load or export is already running.",
+        Msg::SnapshotBusy => "A snapshot save, load, export or compare is already running.",
         Msg::CannotLoadSnapshot => {
             "The snapshot cannot be loaded while a scan, refresh or cleanup is running."
+        }
+        Msg::ComparisonReady => "Comparison ready.",
+        Msg::ComparisonFailed => "Could not compare the snapshots.",
+        Msg::CannotCompareSnapshot => {
+            "A comparison cannot start while a scan, refresh or cleanup is running."
         }
         Msg::CatalogLoadFailed => "Could not load the catalog; using built-in rules.",
         Msg::Catalog => "Catalog",
@@ -533,6 +569,8 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SaveSnapshotHint => "Save the current snapshot to a .dascan file",
         Msg::LoadSnapshot => "Load snapshot…",
         Msg::LoadSnapshotHint => "Open a .dascan snapshot file",
+        Msg::CompareSnapshot => "Compare…",
+        Msg::CompareSnapshotHint => "Compare the current snapshot with a saved .dascan baseline",
         Msg::ExportSnapshotJson => "Export JSON…",
         Msg::ExportSnapshotJsonHint => "Export the current snapshot to a JSON file",
         Msg::ExportSnapshotCsv => "Export CSV…",
@@ -564,6 +602,16 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::LargestDirectories => "Largest directories",
         Msg::TopN => "Top N",
         Msg::Statistics => "Statistics",
+        Msg::Comparison => "Comparison",
+        Msg::Baseline => "Baseline",
+        Msg::Added => "Added",
+        Msg::Removed => "Removed",
+        Msg::Directories => "Directories",
+        Msg::Totals => "Totals",
+        Msg::NoChanges => "No changes.",
+        Msg::Old => "Old",
+        Msg::New => "New",
+        Msg::Delta => "Delta",
         Msg::Extensions => "Extensions",
         Msg::Categories => "Categories",
         Msg::Count => "Count",
