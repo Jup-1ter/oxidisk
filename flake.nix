@@ -148,9 +148,22 @@
             # resolve it, so this must be the Nix git.
             pkgs.git
           ];
+          # The darwin cross clippy type-checks zstd for a target this Linux
+          # shell has no C toolchain for. zstd-sys then asks pkg-config for the
+          # host library metadata instead of compiling its bundled C sources;
+          # clippy never links, so the Rust code is still checked (testing.md §8).
+          crossLint = pkgs.lib.optionals pkgs.stdenv.isLinux [
+            pkgs.pkg-config
+            pkgs.zstd.dev
+          ];
         in
         {
-          default = pkgs.mkShell { packages = common; };
+          default = pkgs.mkShell {
+            packages = common ++ crossLint;
+            shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+              export PKG_CONFIG_PATH="${pkgs.zstd.dev}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            '';
+          };
 
           # GUI checks under Xvfb with Mesa software rendering (T9.1; was `spike`).
           gui = pkgs.mkShell {

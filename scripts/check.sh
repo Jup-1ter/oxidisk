@@ -44,8 +44,14 @@ no_warnings cargo clippy --workspace --all-targets --locked -- -D warnings
 
 if [[ "$(uname -s)" == "Linux" ]]; then
   # Cross-target lint: catches cfg and API mistakes in macOS code without a Mac.
+  # zstd-sys would compile its bundled C library for the target, which needs a
+  # macOS C toolchain and SDK this Linux shell does not have (the SDK is not
+  # redistributable). Clippy does not link, so let zstd-sys use the host zstd
+  # metadata through pkg-config; the Rust code is still type-checked for the
+  # target.
   step "cargo clippy (aarch64-apple-darwin)"
-  no_warnings cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+  no_warnings env ZSTD_SYS_USE_PKG_CONFIG=1 PKG_CONFIG_ALLOW_CROSS=1 \
+    cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
 fi
 
 step "cargo test"
