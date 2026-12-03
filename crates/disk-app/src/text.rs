@@ -500,6 +500,27 @@ pub enum Msg {
     SmallerItems,
     /// Timestamp before the Unix epoch.
     BeforeEpoch,
+
+    /// Shell: the chosen directory and the current view root (T10.1).
+    Location,
+    /// Filter bar: grouping caption for the view controls.
+    View,
+    /// Filter bar: grouping caption for the filters.
+    Filters,
+    /// Filter bar: grouping caption for the panel toggles.
+    Panels,
+    /// App bar: the snapshot file menu.
+    SnapshotMenu,
+    /// App bar: no directory was chosen yet.
+    NoDirectorySelected,
+    /// Pre-scan banner: a directory is chosen but no scan has run (T10.1).
+    ReadyToScan,
+    /// Pre-scan banner: the next step is the Scan button.
+    ReadyToScanHint,
+    /// Pre-scan banner: start the scan.
+    ScanNow,
+    /// Treemap pane heading.
+    Treemap,
 }
 
 /// Returns the English text of `msg`.
@@ -562,7 +583,7 @@ pub const fn en(msg: Msg) -> &'static str {
 
         Msg::ChooseDirectory => "Choose directory…",
         Msg::OpenDirectory => "Open Directory…",
-        Msg::MenuView => "View",
+        Msg::MenuView | Msg::View => "View",
         Msg::Scan => "Scan",
         Msg::Cancel => "Cancel",
         Msg::SaveSnapshot => "Save snapshot…",
@@ -662,6 +683,15 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Idle => "Idle",
         Msg::Starting => "Starting…",
         Msg::Incomplete => "incomplete",
+        Msg::Location => "Location",
+        Msg::Filters => "Filters",
+        Msg::Panels => "Panels",
+        Msg::SnapshotMenu => "Snapshot ▾",
+        Msg::NoDirectorySelected => "No directory selected",
+        Msg::ReadyToScan => "Ready to scan",
+        Msg::ReadyToScanHint => "No data yet. Start a scan to build the tree and the treemap.",
+        Msg::ScanNow => "Scan now",
+        Msg::Treemap => "Treemap",
 
         Msg::NoMarks => "No items are marked for deletion.",
         Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",

@@ -9,6 +9,7 @@ pub mod format;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod platform;
+mod theme;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -266,6 +267,7 @@ impl Gui {
         platform: Platform,
         options: Option<bench::BenchOptions>,
     ) -> Self {
+        theme::install(&cc.egui_ctx);
         let waker: Waker = {
             let ctx = cc.egui_ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -317,7 +319,11 @@ impl eframe::App for Gui {
         self.menu_events(&ctx);
         self.bench_frame(&ctx);
         self.shortcuts(&ctx);
-        self.toolbar(ui);
+        let tokens = theme::Tokens::of(ui.visuals());
+        self.app_bar(ui, tokens);
+        self.navigation_bar(ui, tokens);
+        self.filter_bar(ui, tokens);
+        self.pre_scan_banner(ui);
         self.fda_banner(ui);
         self.review_window(&ctx);
         self.largest_window(&ctx);
@@ -502,6 +508,8 @@ impl Gui {
         };
         ctx.set_theme(preference);
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(system));
+        theme::install(ctx);
+        ctx.request_repaint();
     }
 
     /// Dispatches menu items from the native macOS menu (MAC-007).
@@ -913,19 +921,24 @@ impl Gui {
             self.app.handle(Command::ZoomTo(id));
         }
     }
-
     #[expect(
         clippy::too_many_lines,
-        reason = "the toolbar is one declarative block; splitting it would scatter its ids"
+        reason = "one app bar; splitting it would scatter the primary actions and their ids"
     )]
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(text::en(text::Msg::ChooseDirectory)).clicked() {
-                    self.choose_directory();
-                }
-                let (running, can_scan, back, forward, can_reveal, can_save, persist_pending) = {
+    fn app_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
+        Panel::top("app-bar")
+            .frame(theme::bar_frame(tokens, 6))
+            .show(ui, |ui| {
+                let (
+                    running,
+                    can_scan,
+                    back,
+                    forward,
+                    can_reveal,
+                    can_save,
+                    persist_pending,
+                    root,
+                ) = {
                     let state = self.app.state();
                     (
                         matches!(state.scan, ScanStatus::Running { .. }),
@@ -935,366 +948,466 @@ impl Gui {
                         !state.selection.is_empty(),
                         state.snapshot.is_some(),
                         self.app.persist_pending(),
+                        state.root.clone(),
                     )
                 };
-                if running {
-                    if ui.button(text::en(text::Msg::Cancel)).clicked() {
-                        self.app.handle(Command::CancelScan);
-                    }
-                } else if ui
-                    .add_enabled(can_scan, egui::Button::new(text::en(text::Msg::Scan)))
-                    .clicked()
-                {
-                    self.app.handle(Command::StartScan);
-                }
-                if ui
-                    .add_enabled(
-                        can_save && !persist_pending,
-                        egui::Button::new(text::en(text::Msg::SaveSnapshot)),
-                    )
-                    .on_hover_text(text::en(text::Msg::SaveSnapshotHint))
-                    .clicked()
-                {
-                    self.save_snapshot();
-                }
-                if ui
-                    .add_enabled(
-                        !persist_pending,
-                        egui::Button::new(text::en(text::Msg::LoadSnapshot)),
-                    )
-                    .on_hover_text(text::en(text::Msg::LoadSnapshotHint))
-                    .clicked()
-                {
-                    self.load_snapshot();
-                }
-                if ui
-                    .add_enabled(
-                        can_save && !persist_pending && !running,
-                        egui::Button::new(text::en(text::Msg::CompareSnapshot)),
-                    )
-                    .on_hover_text(text::en(text::Msg::CompareSnapshotHint))
-                    .clicked()
-                {
-                    self.compare_snapshot();
-                }
-                if ui
-                    .add_enabled(
-                        can_save && !persist_pending,
-                        egui::Button::new(text::en(text::Msg::ExportSnapshotJson)),
-                    )
-                    .on_hover_text(text::en(text::Msg::ExportSnapshotJsonHint))
-                    .clicked()
-                {
-                    self.export_snapshot_json();
-                }
-                if ui
-                    .add_enabled(
-                        can_save && !persist_pending,
-                        egui::Button::new(text::en(text::Msg::ExportSnapshotCsv)),
-                    )
-                    .on_hover_text(text::en(text::Msg::ExportSnapshotCsvHint))
-                    .clicked()
-                {
-                    self.export_snapshot_csv();
-                }
-                ui.separator();
-                if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {
-                    self.app.handle(Command::Back);
-                }
-                if nav_button(ui, forward, false, text::en(text::Msg::ForwardHint)) {
-                    self.app.handle(Command::Forward);
-                }
-                if ui
-                    .add_enabled(can_reveal, egui::Button::new(text::reveal()))
-                    .on_hover_text(text::en(text::Msg::RevealHint))
-                    .clicked()
-                {
-                    self.reveal_selection();
-                }
-                // Deletion controls are absent, not disabled, when the
-                // platform suspends the destructive path (PLAT-004, ADR-0016).
-                if self.app.cleanup_available() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(text::APP_NAME)
+                            .strong()
+                            .size(16.0)
+                            .color(tokens.text),
+                    );
+                    ui.label(egui::RichText::new("›").size(12.0).color(tokens.muted));
+                    let location = root.as_ref().map_or_else(
+                        || text::en(text::Msg::NoDirectorySelected).to_owned(),
+                        |path| path.display().to_string(),
+                    );
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(location).color(tokens.muted))
+                            .truncate(),
+                    );
+                    ui.add_space(6.0);
                     ui.separator();
-                    let primary_path = self.app.state().selection.primary().and_then(|id| {
-                        self.app
-                            .state()
-                            .snapshot
-                            .as_deref()
-                            .and_then(|snapshot| snapshot.node_path(id))
-                    });
-                    let marked = primary_path
-                        .as_ref()
-                        .is_some_and(|path| self.app.is_marked(path));
-                    let mark_count = self.app.marks().len();
-                    let review_label = if mark_count == 0 {
-                        text::en(text::Msg::Review).to_owned()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            text::en(text::Msg::Review),
-                            text::marked(mark_count)
-                        )
-                    };
-                    if ui
-                        .button(review_label)
-                        .on_hover_text(text::en(text::Msg::ReviewHint))
+
+                    if ui.button(text::en(text::Msg::ChooseDirectory)).clicked() {
+                        self.choose_directory();
+                    }
+                    if running {
+                        if theme::primary_button(ui, true, text::en(text::Msg::Cancel)).clicked() {
+                            self.app.handle(Command::CancelScan);
+                        }
+                    } else if theme::primary_button(ui, can_scan, text::en(text::Msg::Scan))
                         .clicked()
                     {
-                        self.app.handle(Command::OpenReview);
+                        self.app.handle(Command::StartScan);
                     }
-                    if let Some(path) = &primary_path {
-                        let (label, hint, command) = if marked {
-                            (
-                                text::en(text::Msg::Unmark),
-                                text::en(text::Msg::UnmarkHint),
-                                Command::Unmark(path.clone()),
-                            )
+
+                    if self.app.cleanup_available() {
+                        let mark_count = self.app.marks().len();
+                        let review_label = if mark_count == 0 {
+                            text::en(text::Msg::Review).to_owned()
                         } else {
-                            (
-                                text::en(text::Msg::Mark),
-                                text::en(text::Msg::MarkHint),
-                                Command::Mark(path.clone()),
+                            format!(
+                                "{} ({})",
+                                text::en(text::Msg::Review),
+                                text::marked(mark_count)
                             )
                         };
-                        if ui.button(label).on_hover_text(hint).clicked() {
-                            self.app.handle(command);
+                        if ui
+                            .button(review_label)
+                            .on_hover_text(text::en(text::Msg::ReviewHint))
+                            .clicked()
+                        {
+                            self.app.handle(Command::OpenReview);
+                        }
+                        let primary_path = self.app.state().selection.primary().and_then(|id| {
+                            self.app
+                                .state()
+                                .snapshot
+                                .as_deref()
+                                .and_then(|snapshot| snapshot.node_path(id))
+                        });
+                        if let Some(path) = &primary_path {
+                            let marked = self.app.is_marked(path);
+                            let (label, hint, command) = if marked {
+                                (
+                                    text::en(text::Msg::Unmark),
+                                    text::en(text::Msg::UnmarkHint),
+                                    Command::Unmark(path.clone()),
+                                )
+                            } else {
+                                (
+                                    text::en(text::Msg::Mark),
+                                    text::en(text::Msg::MarkHint),
+                                    Command::Mark(path.clone()),
+                                )
+                            };
+                            if ui.button(label).on_hover_text(hint).clicked() {
+                                self.app.handle(command);
+                            }
                         }
                     }
-                }
-                ui.separator();
-                self.breadcrumbs(ui);
+
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.menu_button(text::en(text::Msg::SnapshotMenu), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        can_save && !persist_pending,
+                                        egui::Button::new(text::en(text::Msg::SaveSnapshot)),
+                                    )
+                                    .on_hover_text(text::en(text::Msg::SaveSnapshotHint))
+                                    .clicked()
+                                {
+                                    self.save_snapshot();
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !persist_pending,
+                                        egui::Button::new(text::en(text::Msg::LoadSnapshot)),
+                                    )
+                                    .on_hover_text(text::en(text::Msg::LoadSnapshotHint))
+                                    .clicked()
+                                {
+                                    self.load_snapshot();
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_save && !persist_pending && !running,
+                                        egui::Button::new(text::en(text::Msg::CompareSnapshot)),
+                                    )
+                                    .on_hover_text(text::en(text::Msg::CompareSnapshotHint))
+                                    .clicked()
+                                {
+                                    self.compare_snapshot();
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        can_save && !persist_pending,
+                                        egui::Button::new(text::en(
+                                            text::Msg::ExportSnapshotJson,
+                                        )),
+                                    )
+                                    .on_hover_text(text::en(text::Msg::ExportSnapshotJsonHint))
+                                    .clicked()
+                                {
+                                    self.export_snapshot_json();
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        can_save && !persist_pending,
+                                        egui::Button::new(text::en(
+                                            text::Msg::ExportSnapshotCsv,
+                                        )),
+                                    )
+                                    .on_hover_text(text::en(text::Msg::ExportSnapshotCsvHint))
+                                    .clicked()
+                                {
+                                    self.export_snapshot_csv();
+                                    ui.close();
+                                }
+                            });
+                            if ui
+                                .add_enabled(can_reveal, egui::Button::new(text::reveal()))
+                                .on_hover_text(text::en(text::Msg::RevealHint))
+                                .clicked()
+                            {
+                                self.reveal_selection();
+                            }
+                            if nav_button(ui, forward, false, text::en(text::Msg::ForwardHint)) {
+                                self.app.handle(Command::Forward);
+                            }
+                            if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {
+                                self.app.handle(Command::Back);
+                            }
+                        },
+                    );
+                });
             });
-            ui.horizontal_wrapped(|ui| {
-                let state = self.app.state();
-                let metric = state.map.metric;
-                let colour = state.map.colour;
-                let older_than = state.map.older_than;
-                let theme = state.theme;
-                let min_size = state.filter.min_size;
-                let target = state.search.target;
-                let mut next_metric = metric;
-                egui::ComboBox::from_id_salt("metric")
-                    .selected_text(text::metric_label(metric, older_than))
-                    .show_ui(ui, |ui| {
-                        for option in METRICS {
-                            ui.selectable_value(
-                                &mut next_metric,
-                                option,
-                                text::metric_label(option, older_than),
-                            );
+    }
+
+    /// Directory, history depth and status of the current view (T10.1).
+    fn navigation_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
+        let counts = self.app.state().snapshot.as_ref().map(|snapshot| {
+            let summary = snapshot.summary();
+            text::counts(summary.files, summary.dirs, summary.errors)
+        });
+        Panel::top("navigation-bar")
+            .frame(theme::bar_frame(tokens, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    theme::caption(ui, text::en(text::Msg::Location));
+                    self.breadcrumbs(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(counts) = &counts {
+                            ui.label(egui::RichText::new(counts).color(tokens.muted));
                         }
                     });
-                if next_metric != metric {
-                    self.app.handle(Command::SetMetric(next_metric));
-                }
-                if metric == Metric::OlderThan {
-                    ui.label(text::en(text::Msg::OlderThan));
-                    let mut next_older_than = older_than;
-                    egui::ComboBox::from_id_salt("older-than")
-                        .selected_text(text::age_bound(older_than))
+                });
+            });
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one filter bar: the controls share a row and a command set"
+    )]
+    fn filter_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
+        Panel::top("filters")
+            .frame(theme::bar_frame(tokens, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let state = self.app.state();
+                    let metric = state.map.metric;
+                    let colour = state.map.colour;
+                    let older_than = state.map.older_than;
+                    let theme = state.theme;
+                    let min_size = state.filter.min_size;
+                    let target = state.search.target;
+                    let reference = state
+                        .snapshot
+                        .as_ref()
+                        .map(|snapshot| snapshot.reference_time());
+
+                    theme::caption(ui, text::en(text::Msg::View));
+                    let mut next_metric = metric;
+                    egui::ComboBox::from_id_salt("metric")
+                        .selected_text(text::metric_label(metric, older_than))
                         .show_ui(ui, |ui| {
-                            for index in 0..=MAX_OLDER_THAN {
+                            for option in METRICS {
                                 ui.selectable_value(
-                                    &mut next_older_than,
-                                    index,
-                                    text::age_bound(index),
+                                    &mut next_metric,
+                                    option,
+                                    text::metric_label(option, older_than),
                                 );
                             }
                         });
-                    if next_older_than != older_than {
-                        self.app.handle(Command::SetOlderThan(next_older_than));
+                    if next_metric != metric {
+                        self.app.handle(Command::SetMetric(next_metric));
                     }
-                }
-                let mut next_colour = colour;
-                egui::ComboBox::from_id_salt("colour")
-                    .selected_text(text::colour(colour))
-                    .show_ui(ui, |ui| {
-                        for option in COLOURS {
-                            ui.selectable_value(&mut next_colour, option, text::colour(option));
+                    if metric == Metric::OlderThan {
+                        let mut next_older_than = older_than;
+                        egui::ComboBox::from_id_salt("older-than")
+                            .selected_text(text::age_bound(older_than))
+                            .show_ui(ui, |ui| {
+                                for index in 0..=MAX_OLDER_THAN {
+                                    ui.selectable_value(
+                                        &mut next_older_than,
+                                        index,
+                                        text::age_bound(index),
+                                    );
+                                }
+                            });
+                        if next_older_than != older_than {
+                            self.app.handle(Command::SetOlderThan(next_older_than));
                         }
-                    });
-                if next_colour != colour {
-                    self.app.handle(Command::SetColourScheme(next_colour));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::Search));
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text(text::en(text::Msg::SearchHint))
-                        .desired_width(160.0),
-                );
-                if response.changed() {
-                    self.app.handle(Command::SetSearch(self.search.clone()));
-                }
-                if std::mem::take(&mut self.focus_search) {
-                    response.request_focus();
-                }
-                let mut next_target = target;
-                egui::ComboBox::from_id_salt("search-target")
-                    .selected_text(text::search_target(target))
-                    .show_ui(ui, |ui| {
-                        for option in SEARCH_TARGETS {
-                            ui.selectable_value(
-                                &mut next_target,
-                                option,
-                                text::search_target(option),
-                            );
+                    }
+                    let mut next_colour = colour;
+                    egui::ComboBox::from_id_salt("colour")
+                        .selected_text(text::colour(colour))
+                        .show_ui(ui, |ui| {
+                            for option in COLOURS {
+                                ui.selectable_value(&mut next_colour, option, text::colour(option));
+                            }
+                        });
+                    if next_colour != colour {
+                        self.app.handle(Command::SetColourScheme(next_colour));
+                    }
+
+                    ui.separator();
+                    theme::caption(ui, text::en(text::Msg::Search));
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text(text::en(text::Msg::SearchHint))
+                            .desired_width(180.0),
+                    );
+                    if response.changed() {
+                        self.app.handle(Command::SetSearch(self.search.clone()));
+                    }
+                    if std::mem::take(&mut self.focus_search) {
+                        response.request_focus();
+                    }
+                    let mut next_target = target;
+                    egui::ComboBox::from_id_salt("search-target")
+                        .selected_text(text::search_target(target))
+                        .show_ui(ui, |ui| {
+                            for option in SEARCH_TARGETS {
+                                ui.selectable_value(
+                                    &mut next_target,
+                                    option,
+                                    text::search_target(option),
+                                );
+                            }
+                        });
+                    if next_target != target {
+                        self.app.handle(Command::SetSearchTarget(next_target));
+                    }
+
+                    ui.separator();
+                    theme::caption(ui, text::en(text::Msg::Filters));
+                    let mut min_size_bytes = min_size.unwrap_or(0);
+                    let response = ui.add(
+                        egui::DragValue::new(&mut min_size_bytes)
+                            .speed(1024.0 * 1024.0)
+                            .range(0..=u64::MAX)
+                            .suffix(" B"),
+                    );
+                    if response.changed() {
+                        self.app.handle(Command::SetMinSize(
+                            (min_size_bytes > 0).then_some(min_size_bytes),
+                        ));
+                    }
+                    let filter = self.app.state().filter.clone();
+                    ui.label(egui::RichText::new("≤").color(tokens.muted));
+                    let mut max_size_bytes = filter.max_size.unwrap_or(0);
+                    let response = ui.add(
+                        egui::DragValue::new(&mut max_size_bytes)
+                            .speed(1024.0 * 1024.0)
+                            .range(0..=u64::MAX)
+                            .suffix(" B"),
+                    );
+                    if response.changed() {
+                        self.app.handle(Command::SetMaxSize(
+                            (max_size_bytes > 0).then_some(max_size_bytes),
+                        ));
+                    }
+                    let mut extension = filter.extension.clone().unwrap_or_default();
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut extension)
+                            .hint_text(text::en(text::Msg::Extension))
+                            .desired_width(80.0),
+                    );
+                    if response.changed() {
+                        let extension = extension.strip_prefix('.').unwrap_or(&extension);
+                        self.app.handle(Command::SetExtensionFilter(
+                            (!extension.is_empty()).then(|| extension.to_owned()),
+                        ));
+                    }
+                    let mut next_kind = filter.kind;
+                    egui::ComboBox::from_id_salt("kind-filter")
+                        .selected_text(
+                            filter
+                                .kind
+                                .map_or(text::en(text::Msg::Any), text::node_kind),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut next_kind, None, text::en(text::Msg::Any));
+                            for option in KINDS {
+                                ui.selectable_value(
+                                    &mut next_kind,
+                                    Some(option),
+                                    text::node_kind(option),
+                                );
+                            }
+                        });
+                    if next_kind != filter.kind {
+                        self.app.handle(Command::SetKind(next_kind));
+                    }
+                    let mut next_hidden = filter.hidden;
+                    egui::ComboBox::from_id_salt("hidden-filter")
+                        .selected_text(text::hidden_filter(filter.hidden))
+                        .show_ui(ui, |ui| {
+                            for option in HIDDEN {
+                                ui.selectable_value(
+                                    &mut next_hidden,
+                                    option,
+                                    text::hidden_filter(option),
+                                );
+                            }
+                        });
+                    if next_hidden != filter.hidden {
+                        self.app.handle(Command::SetHiddenFilter(next_hidden));
+                    }
+                    if let Some(reference) = reference {
+                        let mut after_days = filter
+                            .mtime_after
+                            .map_or(0, |bound| days_ago(reference, bound));
+                        ui.label(egui::RichText::new("≥").color(tokens.muted));
+                        let after = ui.add(
+                            egui::DragValue::new(&mut after_days)
+                                .speed(1.0)
+                                .range(0..=u64::MAX)
+                                .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                        );
+                        let mut before_days = filter
+                            .mtime_before
+                            .map_or(0, |bound| days_ago(reference, bound));
+                        ui.label(egui::RichText::new("≤").color(tokens.muted));
+                        let before = ui.add(
+                            egui::DragValue::new(&mut before_days)
+                                .speed(1.0)
+                                .range(0..=u64::MAX)
+                                .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                        );
+                        if after.changed() || before.changed() {
+                            self.app.handle(Command::SetMtimeRange {
+                                after: (after_days > 0).then(|| days_before(reference, after_days)),
+                                before: (before_days > 0)
+                                    .then(|| days_before(reference, before_days)),
+                            });
                         }
-                    });
-                if next_target != target {
-                    self.app.handle(Command::SetSearchTarget(next_target));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::MinSize));
-                let mut min_size_bytes = min_size.unwrap_or(0);
-                let response = ui.add(
-                    egui::DragValue::new(&mut min_size_bytes)
-                        .speed(1024.0 * 1024.0)
-                        .range(0..=u64::MAX)
-                        .suffix(" B"),
-                );
-                if response.changed() {
-                    self.app.handle(Command::SetMinSize(
-                        (min_size_bytes > 0).then_some(min_size_bytes),
-                    ));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::Theme));
-                let mut next_theme = theme;
-                egui::ComboBox::from_id_salt("theme")
-                    .selected_text(text::theme(theme))
-                    .show_ui(ui, |ui| {
-                        for option in THEMES {
-                            ui.selectable_value(&mut next_theme, option, text::theme(option));
+                    }
+
+                    ui.separator();
+                    theme::caption(ui, text::en(text::Msg::Panels));
+                    if theme::chip(ui, self.show_details, text::en(text::Msg::Details)).clicked() {
+                        self.show_details = !self.show_details;
+                        if self.show_details {
+                            self.last_details = None;
                         }
-                    });
-                if next_theme != theme {
-                    self.app.handle(Command::SetTheme(next_theme));
-                }
-                ui.separator();
-                if ui
-                    .checkbox(&mut self.show_details, text::en(text::Msg::Details))
-                    .changed()
-                    && self.show_details
-                {
-                    self.last_details = None;
-                }
-                if self.app.state().snapshot.is_some() {
-                    ui.checkbox(&mut self.show_largest, text::en(text::Msg::Largest));
-                    ui.checkbox(&mut self.show_statistics, text::en(text::Msg::Statistics));
-                }
-                ui.checkbox(&mut self.show_catalog, text::en(text::Msg::Catalog));
+                    }
+                    let has_snapshot = self.app.state().snapshot.is_some();
+                    if has_snapshot
+                        && theme::chip(ui, self.show_largest, text::en(text::Msg::Largest))
+                            .clicked()
+                    {
+                        self.show_largest = !self.show_largest;
+                    }
+                    if has_snapshot
+                        && theme::chip(ui, self.show_statistics, text::en(text::Msg::Statistics))
+                            .clicked()
+                    {
+                        self.show_statistics = !self.show_statistics;
+                    }
+                    if theme::chip(ui, self.show_catalog, text::en(text::Msg::Catalog)).clicked() {
+                        self.show_catalog = !self.show_catalog;
+                    }
+
+                    ui.separator();
+                    theme::caption(ui, text::en(text::Msg::Theme));
+                    let mut next_theme = theme;
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(text::theme(theme))
+                        .show_ui(ui, |ui| {
+                            for option in THEMES {
+                                ui.selectable_value(&mut next_theme, option, text::theme(option));
+                            }
+                        });
+                    if next_theme != theme {
+                        self.app.handle(Command::SetTheme(next_theme));
+                    }
+                });
             });
-            ui.horizontal_wrapped(|ui| {
-                let (filter, reference) = {
-                    let state = self.app.state();
-                    (
-                        state.filter.clone(),
-                        state
-                            .snapshot
-                            .as_ref()
-                            .map(|snapshot| snapshot.reference_time()),
-                    )
-                };
-                ui.label(text::en(text::Msg::MaxSize));
-                let mut max_size_bytes = filter.max_size.unwrap_or(0);
-                let response = ui.add(
-                    egui::DragValue::new(&mut max_size_bytes)
-                        .speed(1024.0 * 1024.0)
-                        .range(0..=u64::MAX)
-                        .suffix(" B"),
-                );
-                if response.changed() {
-                    self.app.handle(Command::SetMaxSize(
-                        (max_size_bytes > 0).then_some(max_size_bytes),
-                    ));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::Extension));
-                let mut extension = filter.extension.clone().unwrap_or_default();
-                let response = ui.add(
-                    egui::TextEdit::singleline(&mut extension)
-                        .hint_text("txt")
-                        .desired_width(70.0),
-                );
-                if response.changed() {
-                    let extension = extension.strip_prefix('.').unwrap_or(&extension);
-                    self.app.handle(Command::SetExtensionFilter(
-                        (!extension.is_empty()).then(|| extension.to_owned()),
-                    ));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::Kind));
-                let mut next_kind = filter.kind;
-                egui::ComboBox::from_id_salt("kind-filter")
-                    .selected_text(
-                        filter
-                            .kind
-                            .map_or(text::en(text::Msg::Any), text::node_kind),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut next_kind, None, text::en(text::Msg::Any));
-                        for option in KINDS {
-                            ui.selectable_value(
-                                &mut next_kind,
-                                Some(option),
-                                text::node_kind(option),
-                            );
-                        }
-                    });
-                if next_kind != filter.kind {
-                    self.app.handle(Command::SetKind(next_kind));
-                }
-                ui.separator();
-                ui.label(text::en(text::Msg::Hidden));
-                let mut next_hidden = filter.hidden;
-                egui::ComboBox::from_id_salt("hidden-filter")
-                    .selected_text(text::hidden_filter(filter.hidden))
-                    .show_ui(ui, |ui| {
-                        for option in HIDDEN {
-                            ui.selectable_value(
-                                &mut next_hidden,
-                                option,
-                                text::hidden_filter(option),
-                            );
-                        }
-                    });
-                if next_hidden != filter.hidden {
-                    self.app.handle(Command::SetHiddenFilter(next_hidden));
-                }
-                ui.separator();
-                let Some(reference) = reference else {
-                    return;
-                };
-                ui.label(text::en(text::Msg::After));
-                let mut after_days = filter
-                    .mtime_after
-                    .map_or(0, |bound| days_ago(reference, bound));
-                let after = ui.add(
-                    egui::DragValue::new(&mut after_days)
-                        .speed(1.0)
-                        .range(0..=u64::MAX)
-                        .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
-                );
-                ui.label(text::en(text::Msg::Before));
-                let mut before_days = filter
-                    .mtime_before
-                    .map_or(0, |bound| days_ago(reference, bound));
-                let before = ui.add(
-                    egui::DragValue::new(&mut before_days)
-                        .speed(1.0)
-                        .range(0..=u64::MAX)
-                        .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
-                );
-                if after.changed() || before.changed() {
-                    self.app.handle(Command::SetMtimeRange {
-                        after: (after_days > 0).then(|| days_before(reference, after_days)),
-                        before: (before_days > 0).then(|| days_before(reference, before_days)),
-                    });
-                }
+    }
+
+    /// Makes the chosen-but-unscanned state explicit (T10.1).
+    ///
+    /// Before this banner the only feedback was the Scan button becoming
+    /// enabled, which the review could not see.
+    fn pre_scan_banner(&mut self, ui: &mut egui::Ui) {
+        let (root, idle) = {
+            let state = self.app.state();
+            (
+                state.root.clone(),
+                state.snapshot.is_none() && matches!(state.scan, ScanStatus::Idle),
+            )
+        };
+        let Some(root) = root.filter(|_| idle) else {
+            return;
+        };
+        let tokens = theme::Tokens::of(ui.visuals());
+        Panel::top("pre-scan")
+            .frame(theme::notice_frame(tokens))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("●").size(11.0).color(tokens.accent));
+                    ui.strong(text::en(text::Msg::ReadyToScan));
+                    ui.label(egui::RichText::new(root.display().to_string()).color(tokens.muted));
+                    ui.label(
+                        egui::RichText::new(text::en(text::Msg::ReadyToScanHint))
+                            .color(tokens.muted),
+                    );
+                    if theme::primary_button(ui, true, text::en(text::Msg::ScanNow)).clicked() {
+                        self.app.handle(Command::StartScan);
+                    }
+                });
             });
-            ui.add_space(2.0);
-        });
     }
 
     fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
@@ -1317,76 +1430,81 @@ impl Gui {
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
-        Panel::bottom("status").show(ui, |ui| {
-            let state = self.app.state();
-            ui.horizontal(|ui| match &state.scan {
-                ScanStatus::Idle => {
-                    ui.label(text::en(text::Msg::Idle));
-                }
-                ScanStatus::Running { progress } => {
-                    ui.spinner();
-                    if let Some(progress) = progress {
-                        ui.label(text::counts(progress.files, progress.dirs, progress.errors));
-                        ui.label(text::sizes(
-                            &format::bytes(progress.apparent_bytes),
-                            &format::bytes(progress.allocated_bytes),
-                        ));
-                        ui.label(format::duration(progress.elapsed));
-                    } else {
-                        ui.label(text::en(text::Msg::Starting));
+        let tokens = theme::Tokens::of(ui.visuals());
+        Panel::bottom("status")
+            .frame(theme::status_frame(tokens))
+            .show(ui, |ui| {
+                let state = self.app.state();
+                ui.horizontal(|ui| match &state.scan {
+                    ScanStatus::Idle => {
+                        theme::status(ui, tokens.muted, text::en(text::Msg::Idle));
+                    }
+                    ScanStatus::Running { progress } => {
+                        ui.spinner();
+                        if let Some(progress) = progress {
+                            ui.label(text::counts(progress.files, progress.dirs, progress.errors));
+                            ui.label(text::sizes(
+                                &format::bytes(progress.apparent_bytes),
+                                &format::bytes(progress.allocated_bytes),
+                            ));
+                            ui.label(format::duration(progress.elapsed));
+                        } else {
+                            ui.label(text::en(text::Msg::Starting));
+                        }
+                    }
+                    ScanStatus::Failed(message) => {
+                        ui.colored_label(ui.visuals().error_fg_color, text::scan_failed(message));
+                    }
+                });
+                if let Some(snapshot) = &state.snapshot {
+                    let summary = snapshot.summary();
+                    ui.separator();
+                    ui.label(text::counts(summary.files, summary.dirs, summary.errors));
+                    if summary.incomplete {
+                        ui.label(text::en(text::Msg::Incomplete));
                     }
                 }
-                ScanStatus::Failed(message) => {
-                    ui.colored_label(ui.visuals().error_fg_color, text::scan_failed(message));
-                }
-            });
-            if let Some(snapshot) = &state.snapshot {
-                let summary = snapshot.summary();
-                ui.separator();
-                ui.label(text::counts(summary.files, summary.dirs, summary.errors));
-                if summary.incomplete {
-                    ui.label(text::en(text::Msg::Incomplete));
-                }
-            }
-            if let Some(space) = &state.fs.space {
-                ui.separator();
-                if let Some(info) = &state.fs.info {
-                    ui.label(text::mount(
-                        &info.fs_type.to_string_lossy(),
-                        &info.mount_point.display().to_string(),
+                if let Some(space) = &state.fs.space {
+                    ui.separator();
+                    if let Some(info) = &state.fs.info {
+                        ui.label(text::mount(
+                            &info.fs_type.to_string_lossy(),
+                            &info.mount_point.display().to_string(),
+                        ));
+                    }
+                    let distinguishes_available = state.fs.distinguishes_available();
+                    ui.label(text::space(
+                        &format::bytes(space.used),
+                        &format::bytes(space.total),
+                        &format::bytes(if distinguishes_available {
+                            space.available
+                        } else {
+                            space.free
+                        }),
+                        distinguishes_available,
                     ));
                 }
-                let distinguishes_available = state.fs.distinguishes_available();
-                ui.label(text::space(
-                    &format::bytes(space.used),
-                    &format::bytes(space.total),
-                    &format::bytes(if distinguishes_available {
-                        space.available
-                    } else {
-                        space.free
-                    }),
-                    distinguishes_available,
-                ));
-            }
-            if let Some(error) = &state.fs.error {
-                ui.separator();
-                ui.label(text::fs_error(error));
-            }
-            if let Some(notice) = state.messages.last() {
-                ui.separator();
-                let text = text::en(notice.msg);
-                match &notice.detail {
-                    Some(detail) => ui.label(text::with_detail(text, detail)),
-                    None => ui.label(text),
-                };
-            }
-        });
+                if let Some(error) = &state.fs.error {
+                    ui.separator();
+                    ui.label(text::fs_error(error));
+                }
+                if let Some(notice) = state.messages.last() {
+                    ui.separator();
+                    let text = text::en(notice.msg);
+                    match &notice.detail {
+                        Some(detail) => ui.label(text::with_detail(text, detail)),
+                        None => ui.label(text),
+                    };
+                }
+            });
     }
 
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         let mut open = self.show_details;
+        let tokens = theme::Tokens::of(ui.visuals());
         Panel::right("details")
             .resizable(true)
+            .frame(theme::pane_frame(tokens))
             .default_size(320.0)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1485,9 +1603,11 @@ impl Gui {
 
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
         let mut commands = Vec::new();
+        let tokens = theme::Tokens::of(ui.visuals());
         Panel::left("tree")
             .resizable(true)
             .default_size(420.0)
+            .frame(theme::pane_frame(tokens))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(text::en(text::Msg::TreeView));
@@ -1662,14 +1782,36 @@ impl Gui {
             });
 
         if self.app.state().focus == Pane::Tree {
-            focus_ring(ui, pane_rect);
+            theme::focus_strip(ui, pane_rect, HEADER_HEIGHT);
         }
         self.last_tree_scroll = primary;
     }
 
     fn map_panel(&mut self, ui: &mut egui::Ui) {
         let mut commands = Vec::new();
-        egui::CentralPanel::default().show(ui, |ui| self.map_contents(ui, &mut commands));
+        let tokens = theme::Tokens::of(ui.visuals());
+        egui::CentralPanel::default()
+            .frame(theme::pane_frame(tokens))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(text::en(text::Msg::Treemap));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(snapshot) = &self.app.state().snapshot {
+                            let summary = snapshot.summary();
+                            ui.label(
+                                egui::RichText::new(text::counts(
+                                    summary.files,
+                                    summary.dirs,
+                                    summary.errors,
+                                ))
+                                .color(tokens.muted),
+                            );
+                        }
+                    });
+                });
+                ui.separator();
+                self.map_contents(ui, &mut commands);
+            });
         for command in commands {
             self.app.handle(command);
         }
@@ -1803,7 +1945,7 @@ impl Gui {
         }
 
         if self.app.state().focus == Pane::Map {
-            focus_ring(ui, rect);
+            theme::focus_strip(ui, rect, 0.0);
         }
     }
 
@@ -3097,15 +3239,6 @@ fn to_rect(origin: Pos2, rect: LayoutRect) -> egui::Rect {
         origin + egui::vec2(rect.min.x, rect.min.y),
         egui::vec2(rect.width(), rect.height()),
     )
-}
-
-fn focus_ring(ui: &egui::Ui, rect: egui::Rect) {
-    ui.painter().rect_stroke(
-        rect.shrink(1.0),
-        0.0,
-        Stroke::new(2.0, ui.visuals().selection.bg_fill),
-        StrokeKind::Inside,
-    );
 }
 
 /// Builds the cell fills and directory header labels of one layout.

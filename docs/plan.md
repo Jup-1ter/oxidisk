@@ -207,7 +207,7 @@ dated look and thirteen interaction/rendering defects. This milestone replaces
 the ad-hoc styling with one design language and fixes the defects without
 changing the headless app's behavior. The cards are in `tasks.md`.
 
-- [ ] Design foundation and shell (T10.1)
+- [x] Design foundation and shell (T10.1)
 - [ ] Non-blocking persistence dialogs (T10.2)
 - [ ] Treemap legibility (T10.3)
 - [ ] Window responsiveness and catalog speed (T10.4)
