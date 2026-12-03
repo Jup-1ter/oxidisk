@@ -282,7 +282,10 @@ fn histogram(snapshot: &Snapshot, max: u64, bin_width: Option<u64>) -> (Vec<Size
     if let Some(width) = bin_width {
         let cap = u64::try_from(MAX_BINS).unwrap_or(u64::MAX);
         if max / width >= cap {
-            bin_width = Some(max.div_ceil(cap).max(1));
+            // `max / cap + 1` is the smallest width that keeps
+            // `max / width < cap`; `div_ceil` would leave it equal to `cap`
+            // when `max` is an exact multiple of `cap`.
+            bin_width = Some((max / cap).saturating_add(1).max(1));
         }
     }
     let max_index = bin_index(max, bin_width);
@@ -1465,6 +1468,49 @@ mod tests {
             ],
             "width one gives one bin per apparent size"
         );
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn exact_multiple_of_the_cap_still_widens_and_keeps_the_maximum() {
+        let cap = u64::try_from(MAX_BINS).unwrap();
+        // `max == MAX_BINS * width` is the boundary where the previous
+        // `div_ceil` widening left `max / width == MAX_BINS`.
+        for (width, max) in [(1_u64, cap), (3, cap * 3), (4096, cap * 4096)] {
+            let files = [(7_u64, 0_u64), (11, width), (13, max)];
+            let got = size_distribution(&snapshot_with_files(&files), Some(width));
+            assert_eq!(
+                got.bin_width,
+                Some(width + 1),
+                "width {width} with max {max} widens beyond the cap"
+            );
+            assert!(
+                got.bins.len() <= MAX_BINS,
+                "width {width}: {} bins exceed the cap",
+                got.bins.len()
+            );
+            let last = got.bins.last().unwrap();
+            assert!(
+                last.lower <= max && max <= last.upper,
+                "width {width}: the last bin {:?} must contain the maximum {max}",
+                (last.lower, last.upper)
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.count).sum::<u64>(),
+                3,
+                "width {width}: every file is counted exactly once"
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.apparent).sum::<u64>(),
+                max + width,
+                "width {width}: every file's apparent size is counted exactly once"
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.allocated).sum::<u64>(),
+                31,
+                "width {width}: every file's allocated size is counted exactly once"
+            );
+        }
     }
 
     // covers: STAT-003
