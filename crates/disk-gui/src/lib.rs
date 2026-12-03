@@ -238,6 +238,8 @@ pub struct Gui {
     last_tree_scroll: Option<NodeId>,
     /// Cached treemap mesh and header labels for one layout.
     mesh: Option<MeshCache>,
+    /// Catalog rows of the installed snapshot, reused across frames (T10.4).
+    catalog_cache: Option<CatalogCache>,
     /// Bounds of the last treemap layout, for the benchmark report.
     last_map_bounds: Option<LayoutRect>,
     /// Synthetic hover position in 0..1 pane coordinates (benchmark only).
@@ -268,6 +270,24 @@ struct MeshCache {
     pixels_per_point: f32,
     mesh: Arc<egui::Mesh>,
     labels: Vec<Shape>,
+}
+
+/// Catalog rows of one snapshot, reused across frames (T10.4, CAT-001).
+///
+/// Matching walks every node against every rule, so the catalog panel used to
+/// repeat that work whenever it was drawn or scrolled. The rows and the
+/// snapshot total depend only on the installed snapshot: the catalog rules are
+/// loaded once at startup (CAT-002) and never change while the application
+/// runs. The cache is therefore invalidated by pointer identity of the snapshot
+/// ([`Arc::ptr_eq`]) and by nothing else; marks only affect the action button
+/// label and are read separately.
+struct CatalogCache {
+    /// Snapshot the rows were built from.
+    snapshot: Arc<Snapshot>,
+    /// Rows in match order, which is snapshot preorder (ADR-0013 §3).
+    rows: Vec<CatalogRow>,
+    /// Allocated bytes of the snapshot root, the share column's denominator.
+    total: u64,
 }
 
 /// How long a finished dialog stays closed against a queued click.
@@ -341,6 +361,7 @@ impl Gui {
             last_details: None,
             last_tree_scroll: None,
             mesh: None,
+            catalog_cache: None,
             last_map_bounds: None,
             scripted_hover: None,
             bench: options.map(bench::BenchRun::new),
@@ -759,19 +780,19 @@ impl Gui {
     /// CAT-002). Selecting a row navigates to the matched object; a mark goes
     /// through the normal [`Command::Mark`] path and Review (CLEAN-002), and a
     /// hand-off is only shown here, never run (PKG-002).
+    ///
+    /// The matches are computed once per snapshot by [`Self::refresh_catalog_cache`];
+    /// redrawing or scrolling the window reuses them (T10.4).
     fn catalog_window(&mut self, ctx: &egui::Context) {
         if !self.show_catalog {
             return;
         }
-        let snapshot = self.app.state().snapshot.clone();
-        let matches = self.app.catalog_matches();
-        let rows = snapshot
-            .as_deref()
-            .map_or_else(Vec::new, |snapshot| catalog_rows(&matches, snapshot));
+        self.refresh_catalog_cache();
         let cleanup_available = self.app.cleanup_available();
         let marks = self.app.marks().clone();
         let mut commands = Vec::new();
         let mut open = true;
+        let cache = self.catalog_cache.as_ref();
         egui::Window::new(text::en(text::Msg::Catalog))
             .open(&mut open)
             .collapsible(false)
@@ -779,18 +800,22 @@ impl Gui {
             .default_width(820.0)
             .default_height(420.0)
             .show(ctx, |ui| {
-                let Some(snapshot) = snapshot.as_deref() else {
+                let Some(cache) = cache else {
                     ui.label(text::en(text::Msg::CatalogNoSnapshot));
                     return;
                 };
-                if rows.is_empty() {
+                if cache.rows.is_empty() {
                     ui.label(text::en(text::Msg::NoCatalogMatches));
                     return;
                 }
-                let total = snapshot
-                    .node(snapshot.root())
-                    .map_or(0, |node| node.alloc_total());
-                catalog_table(ui, &rows, total, cleanup_available, &marks, &mut commands);
+                catalog_table(
+                    ui,
+                    &cache.rows,
+                    cache.total,
+                    cleanup_available,
+                    &marks,
+                    &mut commands,
+                );
             });
         if !open {
             self.show_catalog = false;
@@ -798,6 +823,32 @@ impl Gui {
         for command in commands {
             self.app.handle(command);
         }
+    }
+
+    /// Rebuilds [`Self::catalog_cache`] only when the installed snapshot is not
+    /// the one the rows were built from (T10.4, CAT-001).
+    fn refresh_catalog_cache(&mut self) {
+        let Some(snapshot) = self.app.state().snapshot.clone() else {
+            self.catalog_cache = None;
+            return;
+        };
+        if self
+            .catalog_cache
+            .as_ref()
+            .is_some_and(|cache| Arc::ptr_eq(&cache.snapshot, &snapshot))
+        {
+            return;
+        }
+        let matches = self.app.catalog_matches();
+        let rows = catalog_rows(&matches, &snapshot);
+        let total = snapshot
+            .node(snapshot.root())
+            .map_or(0, |node| node.alloc_total());
+        self.catalog_cache = Some(CatalogCache {
+            snapshot,
+            rows,
+            total,
+        });
     }
 
     /// Shows the pending hand-off confirmation and its result (PKG-002).
@@ -931,29 +982,39 @@ impl Gui {
             .default_width(620.0)
             .default_height(560.0)
             .show(ctx, |ui| {
-                statistics_table(
-                    ui,
-                    text::en(text::Msg::Extensions),
-                    &extension_rows,
-                    extensions.total,
-                    snapshot.as_deref(),
-                    &mut commands,
-                );
-                ui.separator();
-                statistics_table(
-                    ui,
-                    text::en(text::Msg::Categories),
-                    &category_rows,
-                    categories.total,
-                    snapshot.as_deref(),
-                    &mut commands,
-                );
-                ui.separator();
-                size_distribution_section(ui, &size_distribution, size_bin_width, &mut commands);
-                ui.separator();
-                age_section(ui, &age_stats);
-                ui.separator();
-                unaccounted_section(ui, &unaccounted, unaccounted_available, &mut commands);
+                egui::ScrollArea::vertical()
+                    .id_salt("statistics")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        statistics_table(
+                            ui,
+                            text::en(text::Msg::Extensions),
+                            &extension_rows,
+                            extensions.total,
+                            snapshot.as_deref(),
+                            &mut commands,
+                        );
+                        ui.separator();
+                        statistics_table(
+                            ui,
+                            text::en(text::Msg::Categories),
+                            &category_rows,
+                            categories.total,
+                            snapshot.as_deref(),
+                            &mut commands,
+                        );
+                        ui.separator();
+                        size_distribution_section(
+                            ui,
+                            &size_distribution,
+                            size_bin_width,
+                            &mut commands,
+                        );
+                        ui.separator();
+                        age_section(ui, &age_stats);
+                        ui.separator();
+                        unaccounted_section(ui, &unaccounted, unaccounted_available, &mut commands);
+                    });
             });
         if !open {
             self.show_statistics = false;
@@ -2486,29 +2547,22 @@ fn size_distribution_summary(ui: &mut egui::Ui, distribution: &SizeDistribution)
     let p90 = optional_bytes(distribution.percentiles.p90);
     let p95 = optional_bytes(distribution.percentiles.p95);
     let p99 = optional_bytes(distribution.percentiles.p99);
-    egui::Grid::new("size-distribution-summary")
-        .num_columns(4)
-        .striped(true)
-        .show(ui, |ui| {
-            summary_pair(ui, text::en(text::Msg::Count), &count);
-            summary_pair(ui, text::en(text::Msg::Apparent), &apparent);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Allocated), &allocated);
-            summary_pair(ui, text::en(text::Msg::Minimum), &minimum);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Maximum), &maximum);
-            summary_pair(ui, text::en(text::Msg::Mean), &mean);
-            ui.end_row();
-            summary_pair(ui, &text::percentile(50), &p50);
-            summary_pair(ui, &text::percentile(90), &p90);
-            ui.end_row();
-            summary_pair(ui, &text::percentile(95), &p95);
-            summary_pair(ui, &text::percentile(99), &p99);
-            ui.end_row();
-        });
+    ui.horizontal_wrapped(|ui| {
+        summary_pair(ui, text::en(text::Msg::Count), &count);
+        summary_pair(ui, text::en(text::Msg::Apparent), &apparent);
+        summary_pair(ui, text::en(text::Msg::Allocated), &allocated);
+        summary_pair(ui, text::en(text::Msg::Minimum), &minimum);
+        summary_pair(ui, text::en(text::Msg::Maximum), &maximum);
+        summary_pair(ui, text::en(text::Msg::Mean), &mean);
+        summary_pair(ui, &text::percentile(50), &p50);
+        summary_pair(ui, &text::percentile(90), &p90);
+        summary_pair(ui, &text::percentile(95), &p95);
+        summary_pair(ui, &text::percentile(99), &p99);
+    });
 }
 
-/// Scrollable histogram rows with a text bar per bin (STAT-003).
+/// Histogram rows with a text bar per bin (STAT-003). The statistics window's
+/// scroll area handles overflow (T10.4).
 fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistribution) {
     if distribution.bins.is_empty() {
         ui.label(text::en(text::Msg::Unknown));
@@ -2520,44 +2574,35 @@ fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistributio
         .map(|bin| bin.apparent)
         .max()
         .unwrap_or(0);
-    egui::ScrollArea::vertical()
-        .id_salt("size-distribution-histogram")
-        .max_height(220.0)
-        .auto_shrink([false, false])
+    egui::Grid::new("size-distribution-bins")
+        .num_columns(5)
+        .striped(true)
         .show(ui, |ui| {
-            egui::Grid::new("size-distribution-bins")
-                .num_columns(5)
-                .striped(true)
-                .show(ui, |ui| {
-                    for heading in [
-                        text::Msg::Size,
-                        text::Msg::Count,
-                        text::Msg::Apparent,
-                        text::Msg::Allocated,
-                        text::Msg::Share,
-                    ] {
-                        ui.strong(text::en(heading));
-                    }
-                    ui.end_row();
-                    for bin in &distribution.bins {
-                        ui.label(text::size_range(
-                            &format::bytes(bin.lower),
-                            &format::bytes(bin.upper),
-                        ));
-                        ui.label(bin.count.to_string());
-                        ui.label(format::bytes(bin.apparent));
-                        ui.label(format::bytes(bin.allocated));
-                        let share = Stats::percentage(bin.apparent, distribution.apparent);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(text_bar(bin.apparent, max_apparent))
-                                    .monospace(),
-                            );
-                            ui.label(format::percentage(share));
-                        });
-                        ui.end_row();
-                    }
+            for heading in [
+                text::Msg::Size,
+                text::Msg::Count,
+                text::Msg::Apparent,
+                text::Msg::Allocated,
+                text::Msg::Share,
+            ] {
+                ui.strong(text::en(heading));
+            }
+            ui.end_row();
+            for bin in &distribution.bins {
+                ui.label(text::size_range(
+                    &format::bytes(bin.lower),
+                    &format::bytes(bin.upper),
+                ));
+                ui.label(bin.count.to_string());
+                ui.label(format::bytes(bin.apparent));
+                ui.label(format::bytes(bin.allocated));
+                let share = Stats::percentage(bin.apparent, distribution.apparent);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(text_bar(bin.apparent, max_apparent)).monospace());
+                    ui.label(format::percentage(share));
                 });
+                ui.end_row();
+            }
         });
 }
 
@@ -2575,42 +2620,36 @@ fn age_section(ui: &mut egui::Ui, stats: &AgeStats) {
     };
     let known = histogram.known_alloc();
     let total = known.saturating_add(histogram.unknown_alloc);
-    egui::ScrollArea::vertical()
-        .id_salt("age-buckets")
-        .max_height(220.0)
-        .auto_shrink([false, false])
+    egui::Grid::new("age-bucket-table")
+        .num_columns(4)
+        .striped(true)
         .show(ui, |ui| {
-            egui::Grid::new("age-bucket-table")
-                .num_columns(4)
-                .striped(true)
-                .show(ui, |ui| {
-                    for heading in [
-                        text::Msg::Age,
-                        text::Msg::Count,
-                        text::Msg::Allocated,
-                        text::Msg::Share,
-                    ] {
-                        ui.strong(text::en(heading));
-                    }
-                    ui.end_row();
-                    for index in 0..BUCKET_COUNT {
-                        let allocated = histogram.alloc.get(index).copied().unwrap_or(0);
-                        let files = histogram.files.get(index).copied().unwrap_or(0);
-                        ui.label(text::age_bucket(index));
-                        ui.label(files.to_string());
-                        ui.label(format::bytes(allocated));
-                        ui.label(format::percentage(Stats::percentage(allocated, total)));
-                        ui.end_row();
-                    }
-                    ui.label(text::en(text::Msg::UnknownAge));
-                    ui.label(histogram.unknown_files.to_string());
-                    ui.label(format::bytes(histogram.unknown_alloc));
-                    ui.label(format::percentage(Stats::percentage(
-                        histogram.unknown_alloc,
-                        total,
-                    )));
-                    ui.end_row();
-                });
+            for heading in [
+                text::Msg::Age,
+                text::Msg::Count,
+                text::Msg::Allocated,
+                text::Msg::Share,
+            ] {
+                ui.strong(text::en(heading));
+            }
+            ui.end_row();
+            for index in 0..BUCKET_COUNT {
+                let allocated = histogram.alloc.get(index).copied().unwrap_or(0);
+                let files = histogram.files.get(index).copied().unwrap_or(0);
+                ui.label(text::age_bucket(index));
+                ui.label(files.to_string());
+                ui.label(format::bytes(allocated));
+                ui.label(format::percentage(Stats::percentage(allocated, total)));
+                ui.end_row();
+            }
+            ui.label(text::en(text::Msg::UnknownAge));
+            ui.label(histogram.unknown_files.to_string());
+            ui.label(format::bytes(histogram.unknown_alloc));
+            ui.label(format::percentage(Stats::percentage(
+                histogram.unknown_alloc,
+                total,
+            )));
+            ui.end_row();
         });
     ui.add_space(4.0);
     let mean = stats
@@ -2620,21 +2659,15 @@ fn age_section(ui: &mut egui::Ui, stats: &AgeStats) {
         || text::en(text::Msg::Unknown).to_owned(),
         format::age_estimate,
     );
-    egui::Grid::new("age-summary")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            summary_pair(ui, text::en(text::Msg::Mean), &mean);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Median), &median);
-            ui.end_row();
-            summary_pair(
-                ui,
-                text::en(text::Msg::FutureMtime),
-                &histogram.future_files.to_string(),
-            );
-            ui.end_row();
-        });
+    ui.horizontal_wrapped(|ui| {
+        summary_pair(ui, text::en(text::Msg::Mean), &mean);
+        summary_pair(ui, text::en(text::Msg::Median), &median);
+        summary_pair(
+            ui,
+            text::en(text::Msg::FutureMtime),
+            &histogram.future_files.to_string(),
+        );
+    });
 }
 
 /// Unaccounted space of a scan root that covers a whole filesystem (FS-002).
@@ -2683,19 +2716,12 @@ fn unaccounted_section(
     let scanned = format::bytes(value.scanned);
     let difference = format::signed_difference(value.difference);
     let share = format::percentage(value.percentage());
-    egui::Grid::new("unaccounted-summary")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            summary_pair(ui, text::en(text::Msg::Used), &used);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Scanned), &scanned);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Difference), &difference);
-            ui.end_row();
-            summary_pair(ui, text::en(text::Msg::Share), &share);
-            ui.end_row();
-        });
+    ui.horizontal_wrapped(|ui| {
+        summary_pair(ui, text::en(text::Msg::Used), &used);
+        summary_pair(ui, text::en(text::Msg::Scanned), &scanned);
+        summary_pair(ui, text::en(text::Msg::Difference), &difference);
+        summary_pair(ui, text::en(text::Msg::Share), &share);
+    });
     if value.incomplete {
         ui.colored_label(
             ui.visuals().warn_fg_color,
@@ -2708,10 +2734,15 @@ fn unaccounted_section(
     }
 }
 
-/// One label/value pair in a statistics summary grid (STAT-003, STAT-004).
+/// One label/value pair of a statistics summary (STAT-003, STAT-004).
+///
+/// It is meant to be called inside [`egui::Ui::horizontal_wrapped`]: the pairs
+/// flow with the window width and a value wraps below its label instead of
+/// being clipped when the window is narrow (T10.4).
 fn summary_pair(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(label);
     ui.strong(value);
+    ui.add_space(16.0);
 }
 
 /// A byte value or the unknown marker (STAT-003).
@@ -2799,9 +2830,12 @@ fn handoff_command(ui: &mut egui::Ui, confirmation: &HandoffConfirmation) {
         });
 }
 
-/// The scrollable catalog table (CAT-001, CAT-002). Selecting a row
-/// navigates; a mark row emits the normal [`Command::Mark`] and a hand-off row
-/// only shows its owner and argv (PKG-002).
+/// The virtualized catalog table (CAT-001, CAT-002). Selecting a row navigates;
+/// a mark row emits the normal [`Command::Mark`] and a hand-off row only shows
+/// its owner and argv (PKG-002).
+///
+/// [`egui_extras::TableBuilder`] lays out only the visible rows, so scrolling a
+/// large match set does not rebuild the whole grid every frame (T10.4).
 fn catalog_table(
     ui: &mut egui::Ui,
     rows: &[CatalogRow],
@@ -2810,85 +2844,129 @@ fn catalog_table(
     marks: &Marks,
     commands: &mut Vec<Command>,
 ) {
-    egui::ScrollArea::both()
-        .id_salt("catalog")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("catalog-grid")
-                .num_columns(7)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(text::en(text::Msg::Rule));
-                    ui.strong(text::en(text::Msg::Path));
-                    ui.strong(text::en(text::Msg::Allocated));
-                    ui.strong(text::en(text::Msg::Apparent));
-                    ui.strong(text::en(text::Msg::ColumnPercentage));
-                    ui.strong(text::en(text::Msg::Risk));
-                    ui.strong(text::en(text::Msg::Action));
-                    ui.end_row();
-                    for row in rows {
-                        let hover = row.path.display().to_string();
-                        let response = ui.add(
-                            egui::Label::new(text::rule(&row.rule, &row.description))
-                                .selectable(false)
-                                .truncate()
-                                .sense(Sense::click()),
-                        );
-                        if response.on_hover_text(&hover).clicked() {
-                            commands.push(Command::SelectId(row.node, SelectMode::Replace));
-                            commands.push(Command::ZoomTo(row.node));
-                        }
-                        ui.add(egui::Label::new(hover).selectable(false).truncate());
-                        ui.label(format::bytes(row.allocated));
-                        ui.label(format::bytes(row.apparent));
-                        ui.label(format::percentage(Stats::percentage(row.allocated, total)));
-                        ui.label(text::risk(row.risk));
-                        match &row.action {
-                            Action::Mark if cleanup_available => {
-                                let marked = marks.contains(&row.relative);
-                                let (label, hint, command) = if marked {
-                                    (
-                                        text::en(text::Msg::Unmark),
-                                        text::en(text::Msg::UnmarkHint),
-                                        Command::Unmark(row.relative.clone()),
-                                    )
-                                } else {
-                                    (
-                                        text::en(text::Msg::Mark),
-                                        text::en(text::Msg::MarkHint),
-                                        Command::Mark(row.relative.clone()),
-                                    )
-                                };
-                                if ui.button(label).on_hover_text(hint).clicked() {
-                                    commands.push(command);
-                                }
-                            }
-                            Action::Mark => {
-                                ui.label(text::en(text::Msg::Mark));
-                            }
-                            Action::Handoff(handoff) => {
-                                let label =
-                                    format!("{} {}", text::en(text::Msg::HandOff), handoff.owner());
-                                let hint = text::handoff(handoff.owner(), &handoff.argv(&row.path));
-                                if ui.button(label).on_hover_text(hint).clicked() {
-                                    // The app looks the rule up and derives the
-                                    // argv; the UI never passes a command
-                                    // (PKG-002).
-                                    commands.push(Command::RequestHandoff {
-                                        rule: row.rule.clone(),
-                                        path: row.relative.clone(),
-                                    });
-                                }
-                            }
-                        }
-                        ui.end_row();
+    let available_height = ui.available_height();
+    let table = TableBuilder::new(ui)
+        .id_salt("catalog-table")
+        .resizable(true)
+        .striped(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(ExtraColumn::initial(150.0).at_least(60.0).clip(true))
+        .column(ExtraColumn::remainder().clip(true))
+        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
+        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
+        .column(ExtraColumn::initial(80.0).at_least(50.0).clip(true))
+        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
+        .column(ExtraColumn::initial(150.0).at_least(80.0).clip(true))
+        .max_scroll_height(available_height);
+    table
+        .header(HEADER_HEIGHT, |mut header| {
+            for title in [
+                text::Msg::Rule,
+                text::Msg::Path,
+                text::Msg::Allocated,
+                text::Msg::Apparent,
+                text::Msg::ColumnPercentage,
+                text::Msg::Risk,
+                text::Msg::Action,
+            ] {
+                header.col(|ui| {
+                    ui.strong(text::en(title));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, rows.len(), |mut row| {
+                let data = &rows[row.index()];
+                let full_path = data.path.display().to_string();
+                let rule = text::rule(&data.rule, &data.description);
+                row.col(|ui| {
+                    let response = ui.add(
+                        egui::Label::new(rule.as_str())
+                            .selectable(false)
+                            .truncate()
+                            .sense(Sense::click()),
+                    );
+                    if response.on_hover_text(rule.as_str()).clicked() {
+                        commands.push(Command::SelectId(data.node, SelectMode::Replace));
+                        commands.push(Command::ZoomTo(data.node));
                     }
                 });
+                row.col(|ui| {
+                    ui.add(
+                        egui::Label::new(full_path.as_str())
+                            .selectable(false)
+                            .truncate(),
+                    )
+                    .on_hover_text(full_path.as_str());
+                });
+                row.col(|ui| {
+                    ui.label(format::bytes(data.allocated));
+                });
+                row.col(|ui| {
+                    ui.label(format::bytes(data.apparent));
+                });
+                row.col(|ui| {
+                    ui.label(format::percentage(Stats::percentage(data.allocated, total)));
+                });
+                row.col(|ui| {
+                    ui.label(text::risk(data.risk));
+                });
+                row.col(|ui| {
+                    catalog_action_cell(ui, data, cleanup_available, marks, commands);
+                });
+            });
         });
 }
 
-/// One scrollable statistics table; every row navigates to its file
-/// (STAT-002).
+/// The action cell of a catalog row: a mark toggle, a plain Mark label when
+/// cleanup is unavailable, or a hand-off that only shows its owner and argv
+/// (CLEAN-002, PKG-002).
+fn catalog_action_cell(
+    ui: &mut egui::Ui,
+    row: &CatalogRow,
+    cleanup_available: bool,
+    marks: &Marks,
+    commands: &mut Vec<Command>,
+) {
+    match &row.action {
+        Action::Mark if cleanup_available => {
+            let marked = marks.contains(&row.relative);
+            let (label, hint, command) = if marked {
+                (
+                    text::en(text::Msg::Unmark),
+                    text::en(text::Msg::UnmarkHint),
+                    Command::Unmark(row.relative.clone()),
+                )
+            } else {
+                (
+                    text::en(text::Msg::Mark),
+                    text::en(text::Msg::MarkHint),
+                    Command::Mark(row.relative.clone()),
+                )
+            };
+            if ui.button(label).on_hover_text(hint).clicked() {
+                commands.push(command);
+            }
+        }
+        Action::Mark => {
+            ui.label(text::en(text::Msg::Mark));
+        }
+        Action::Handoff(handoff) => {
+            let label = format!("{} {}", text::en(text::Msg::HandOff), handoff.owner());
+            let hint = text::handoff(handoff.owner(), &handoff.argv(&row.path));
+            if ui.button(label).on_hover_text(hint).clicked() {
+                // The app looks the rule up and derives the argv; the UI never
+                // passes a command (PKG-002).
+                commands.push(Command::RequestHandoff {
+                    rule: row.rule.clone(),
+                    path: row.relative.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// One statistics table; every row navigates to its file (STAT-002).
 fn statistics_table(
     ui: &mut egui::Ui,
     heading: &str,
@@ -2898,45 +2976,39 @@ fn statistics_table(
     commands: &mut Vec<Command>,
 ) {
     ui.heading(heading);
-    egui::ScrollArea::vertical()
-        .id_salt(heading)
-        .max_height(220.0)
-        .auto_shrink([false, false])
+    egui::Grid::new(heading)
+        .num_columns(5)
+        .striped(true)
         .show(ui, |ui| {
-            egui::Grid::new(heading)
-                .num_columns(5)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(heading);
-                    ui.strong(text::en(text::Msg::Count));
-                    ui.strong(text::en(text::Msg::Allocated));
-                    ui.strong(text::en(text::Msg::Apparent));
-                    ui.strong(text::en(text::Msg::ColumnPercentage));
-                    ui.end_row();
-                    for (label, stats, file) in rows {
-                        let hover = snapshot
-                            .and_then(|snapshot| snapshot.path(*file))
-                            .map_or_else(|| label.clone(), |path| path.display().to_string());
-                        let response = ui.add(
-                            egui::Label::new(label)
-                                .selectable(false)
-                                .truncate()
-                                .sense(Sense::click()),
-                        );
-                        if response.on_hover_text(hover).clicked() {
-                            commands.push(Command::SelectId(*file, SelectMode::Replace));
-                            commands.push(Command::ZoomTo(*file));
-                        }
-                        ui.label(stats.count.to_string());
-                        ui.label(format::bytes(stats.allocated));
-                        ui.label(format::bytes(stats.apparent));
-                        ui.label(format::percentage(Stats::percentage(
-                            stats.allocated,
-                            total.allocated,
-                        )));
-                        ui.end_row();
-                    }
-                });
+            ui.strong(heading);
+            ui.strong(text::en(text::Msg::Count));
+            ui.strong(text::en(text::Msg::Allocated));
+            ui.strong(text::en(text::Msg::Apparent));
+            ui.strong(text::en(text::Msg::ColumnPercentage));
+            ui.end_row();
+            for (label, stats, file) in rows {
+                let hover = snapshot
+                    .and_then(|snapshot| snapshot.path(*file))
+                    .map_or_else(|| label.clone(), |path| path.display().to_string());
+                let response = ui.add(
+                    egui::Label::new(label)
+                        .selectable(false)
+                        .truncate()
+                        .sense(Sense::click()),
+                );
+                if response.on_hover_text(hover).clicked() {
+                    commands.push(Command::SelectId(*file, SelectMode::Replace));
+                    commands.push(Command::ZoomTo(*file));
+                }
+                ui.label(stats.count.to_string());
+                ui.label(format::bytes(stats.allocated));
+                ui.label(format::bytes(stats.apparent));
+                ui.label(format::percentage(Stats::percentage(
+                    stats.allocated,
+                    total.allocated,
+                )));
+                ui.end_row();
+            }
         });
 }
 

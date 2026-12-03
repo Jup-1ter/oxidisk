@@ -210,7 +210,7 @@ changing the headless app's behavior. The cards are in `tasks.md`.
 - [x] Design foundation and shell (T10.1)
 - [x] Non-blocking persistence dialogs (T10.2)
 - [x] Treemap legibility (T10.3)
-- [ ] Window responsiveness and catalog speed (T10.4)
+- [x] Window responsiveness and catalog speed (T10.4)
 - [ ] Navigation and search feedback (T10.5)
 - [ ] Tree view rendering stability (T10.6)
 
