@@ -58,7 +58,7 @@ Crates: disk-persist, disk-core, disk-app, disk-gui
 crate `disk-persist` save/load with validation and the round-trip proptest (deps `serde`, `postcard`, `zstd` approved).
 
 ### T8.2 JSON and CSV export
-Status: todo
+Status: doing — branch work/T8.2, worktree .worktrees/T8.2
 Needs: T5.6
 Gate: -
 Crates: disk-persist, disk-core, disk-app, disk-gui
