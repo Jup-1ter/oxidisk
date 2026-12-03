@@ -38,6 +38,7 @@ use disk_core::ports::{
     MetadataReader, Opener, RemoveError, RemoveErrorKind, Remover, TrashBackend,
 };
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
+use disk_core::stats::{self, Largest};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
@@ -270,6 +271,10 @@ pub enum Command {
     SetSearch(String),
     /// Sets or clears the minimum-size filter (FIND-002).
     SetMinSize(Option<u64>),
+    /// Sets the number of entries of the largest files and directories lists
+    /// (STAT-001); the value is clamped to
+    /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
+    SetTopN(usize),
     /// Reads fresh metadata for the Details panel (INFO-002).
     RequestDetails(NodeId),
     /// Shows the node in the platform file manager (MAC-007).
@@ -673,6 +678,11 @@ pub struct FsSpaceChange {
 pub struct AppState {
     /// Current snapshot, if a scan has completed.
     pub snapshot: Option<Arc<Snapshot>>,
+    /// Largest files and directories of the current snapshot (STAT-001).
+    ///
+    /// Recomputed only when a new snapshot is installed or N changes; a
+    /// selection or view-root change leaves it untouched.
+    pub largest: Largest,
     /// Status of the current or last scan.
     pub scan: ScanStatus,
     /// Entries the scan skipped because a platform privacy mechanism denied
@@ -858,7 +868,8 @@ impl App {
         let mut packages = PackageTable::new();
         if let Some(path) = &settings_path {
             match Settings::load(path) {
-                Ok(loaded) => {
+                Ok(mut loaded) => {
+                    loaded.top_n = settings::clamp_top_n(loaded.top_n);
                     let unknown = loaded.unknown_keys();
                     state.map.metric = loaded.metric;
                     state.map.colour = loaded.colour;
@@ -952,6 +963,16 @@ impl App {
     #[must_use]
     pub const fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// The largest files and directories of the current snapshot (STAT-001).
+    ///
+    /// The lists are cached: they change only when a new snapshot is installed
+    /// or [`Command::SetTopN`] changes N. They are empty before the first
+    /// snapshot.
+    #[must_use]
+    pub const fn largest(&self) -> &Largest {
+        &self.state.largest
     }
 
     /// Whether [`Command::Back`] can move the view root.
@@ -1192,6 +1213,7 @@ impl App {
                 self.state.filter.min_size = min_size;
                 self.refresh_matches();
             }
+            Command::SetTopN(top_n) => self.set_top_n(top_n),
             Command::RequestDetails(id) => self.request_details(id),
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
@@ -1859,6 +1881,7 @@ impl App {
                 self.state.observed_space = observed;
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(snapshot.clone());
+                self.recompute_largest();
                 self.state.history.rebase(&snapshot);
                 self.state.view_root = Some(view_root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
@@ -1936,6 +1959,7 @@ impl App {
                 self.state.tree.reset();
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(Arc::new(snapshot));
+                self.recompute_largest();
                 self.state.view_root = Some(root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
@@ -2306,6 +2330,28 @@ impl App {
                 self.state.fs.error = Some(error.to_string());
             }
         }
+    }
+
+    /// Sets the number of entries of the largest lists (STAT-001).
+    ///
+    /// The value is clamped to `settings::MIN_TOP_N..=settings::MAX_TOP_N`;
+    /// the lists are recomputed only when the effective value changes.
+    fn set_top_n(&mut self, top_n: usize) {
+        let top_n = settings::clamp_top_n(top_n);
+        if self.state.settings.top_n == top_n {
+            return;
+        }
+        self.state.settings.top_n = top_n;
+        self.recompute_largest();
+    }
+
+    /// Recomputes the largest files and directories of the current snapshot
+    /// (STAT-001).
+    fn recompute_largest(&mut self) {
+        self.state.largest = match self.state.snapshot.as_deref() {
+            Some(snapshot) => stats::largest(snapshot, self.state.settings.top_n),
+            None => Largest::default(),
+        };
     }
 
     /// Writes the current settings to the platform configuration directory

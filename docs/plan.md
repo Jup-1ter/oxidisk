@@ -160,7 +160,7 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 
 ## M6 — Analytics and filesystem insight
 
-- [ ] Largest files/directories; extension and category stats; size distribution; age stats
+- [ ] Largest files/directories; extension and category stats; size distribution; age stats (largest done in T6.1; the rest is T6.2–T6.4)
 - [ ] Unaccounted space (FS-002)
 - [ ] Full filters and path/extension search; column reordering
 - [ ] Optional "bytes older than T" area metric

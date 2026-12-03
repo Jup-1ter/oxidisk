@@ -22,8 +22,30 @@ pub const APP_DIR: &str = "disk-analyzer";
 /// File name of the settings file.
 pub const FILE_NAME: &str = "settings.toml";
 
+/// Default number of entries of the largest files and directories lists
+/// (STAT-001).
+pub const DEFAULT_TOP_N: usize = 20;
+
+/// Smallest supported number of entries of the largest lists (STAT-001).
+pub const MIN_TOP_N: usize = 1;
+
+/// Largest supported number of entries of the largest lists (STAT-001).
+pub const MAX_TOP_N: usize = 1000;
+
+/// Clamps `top_n` to the supported `MIN_TOP_N..=MAX_TOP_N` range (STAT-001).
+#[must_use]
+pub const fn clamp_top_n(top_n: usize) -> usize {
+    if top_n < MIN_TOP_N {
+        MIN_TOP_N
+    } else if top_n > MAX_TOP_N {
+        MAX_TOP_N
+    } else {
+        top_n
+    }
+}
+
 /// Persistent application settings.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Treemap area metric.
@@ -32,6 +54,9 @@ pub struct Settings {
     pub colour: ColourScheme,
     /// Light or dark theme (UX-001).
     pub theme: Theme,
+    /// Number of entries of the largest files and directories lists
+    /// (STAT-001); clamped to `MIN_TOP_N..=MAX_TOP_N` when loaded and set.
+    pub top_n: usize,
     /// Extension to category overrides for the Type scheme (MAP-008).
     pub categories: BTreeMap<String, Category>,
     /// Package extension overrides (MAC-004): `true` adds an extension,
@@ -47,14 +72,37 @@ pub struct Settings {
     pub unknown: BTreeMap<String, toml::Value>,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            metric: Metric::default(),
+            colour: ColourScheme::default(),
+            theme: Theme::default(),
+            top_n: DEFAULT_TOP_N,
+            categories: BTreeMap::new(),
+            package_extensions: BTreeMap::new(),
+            managed_regions: Vec::new(),
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
 impl Settings {
     /// Loads settings from `path`; a missing file yields the defaults.
+    ///
+    /// `top_n` is clamped to `MIN_TOP_N..=MAX_TOP_N` on load, so an old or
+    /// hand-edited file cannot produce a list the UI cannot handle (STAT-001).
     ///
     /// # Errors
     /// Returns an error if the file exists but cannot be read or parsed.
     pub fn load(path: &Path) -> Result<Self, SettingsError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(SettingsError::Parse),
+            Ok(text) => toml::from_str::<Self>(&text)
+                .map(|mut settings| {
+                    settings.top_n = clamp_top_n(settings.top_n);
+                    settings
+                })
+                .map_err(SettingsError::Parse),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(SettingsError::Read(error)),
         }
@@ -188,6 +236,7 @@ mod tests {
             metric: Metric::Files,
             colour: ColourScheme::Age,
             theme: Theme::Dark,
+            top_n: 7,
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
             package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
             managed_regions: Vec::new(),
@@ -198,6 +247,29 @@ mod tests {
         let loaded = Settings::load(&path).unwrap();
         assert_eq!(loaded, settings);
         assert_eq!(loaded.unknown_keys(), Vec::<String>::new());
+    }
+
+    // covers: STAT-001, CFG-001
+    #[test]
+    fn top_n_defaults_and_is_clamped_on_load() {
+        assert_eq!(Settings::default().top_n, DEFAULT_TOP_N);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // A partial file without `top_n` keeps the default.
+        std::fs::write(&path, "metric = \"apparent\"\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().top_n, DEFAULT_TOP_N);
+
+        std::fs::write(&path, "top_n = 0\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().top_n, MIN_TOP_N);
+
+        std::fs::write(&path, "top_n = 5000\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().top_n, MAX_TOP_N);
+
+        std::fs::write(&path, "top_n = 7\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().top_n, 7);
     }
 
     // covers: CFG-001

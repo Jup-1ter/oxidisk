@@ -21,7 +21,8 @@ use disk_app::{
     PlanItem, Platform, Report, Review, ScanStatus, SelectMode, Theme, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
-use disk_core::snapshot::{NodeId, NodeKind, NodePath};
+use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
+use disk_core::stats::LargestEntry;
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
@@ -71,6 +72,7 @@ pub struct Gui {
     app: App,
     search: String,
     show_details: bool,
+    show_largest: bool,
     /// Set by the search shortcut and consumed by the toolbar.
     focus_search: bool,
     /// Node whose details were last requested.
@@ -123,6 +125,7 @@ impl Gui {
         let mut gui = Self {
             search: state.search.text.clone(),
             show_details: !bench_mode,
+            show_largest: false,
             focus_search: false,
             last_details: None,
             last_tree_scroll: None,
@@ -162,6 +165,7 @@ impl eframe::App for Gui {
         self.toolbar(ui);
         self.fda_banner(ui);
         self.review_window(&ctx);
+        self.largest_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -343,6 +347,61 @@ impl Gui {
             });
         if !open {
             commands.push(Command::CancelReview);
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
+    /// Shows the largest files and directories of the snapshot (STAT-001).
+    fn largest_window(&mut self, ctx: &egui::Context) {
+        if !self.show_largest {
+            return;
+        }
+        let Some(snapshot) = self.app.state().snapshot.clone() else {
+            self.show_largest = false;
+            return;
+        };
+        let largest = self.app.largest().clone();
+        let mut top_n = self.app.state().settings.top_n;
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(text::en(text::Msg::Largest))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .default_height(520.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(text::en(text::Msg::TopN));
+                    let response = ui.add(
+                        egui::DragValue::new(&mut top_n)
+                            .range(disk_app::settings::MIN_TOP_N..=disk_app::settings::MAX_TOP_N),
+                    );
+                    if response.changed() {
+                        commands.push(Command::SetTopN(top_n));
+                    }
+                });
+                ui.separator();
+                largest_list(
+                    ui,
+                    text::en(text::Msg::LargestFiles),
+                    &largest.files,
+                    snapshot.as_ref(),
+                    &mut commands,
+                );
+                ui.separator();
+                largest_list(
+                    ui,
+                    text::en(text::Msg::LargestDirectories),
+                    &largest.dirs,
+                    snapshot.as_ref(),
+                    &mut commands,
+                );
+            });
+        if !open {
+            self.show_largest = false;
         }
         for command in commands {
             self.app.handle(command);
@@ -556,6 +615,9 @@ impl Gui {
                     && self.show_details
                 {
                     self.last_details = None;
+                }
+                if self.app.state().snapshot.is_some() {
+                    ui.checkbox(&mut self.show_largest, text::en(text::Msg::Largest));
                 }
             });
             ui.add_space(2.0);
@@ -1352,6 +1414,39 @@ fn review_contents(
             commands.push(Command::CancelReview);
         }
     });
+}
+
+/// One scrollable largest list; every row navigates to its object.
+fn largest_list(
+    ui: &mut egui::Ui,
+    title: &str,
+    entries: &[LargestEntry],
+    snapshot: &Snapshot,
+    commands: &mut Vec<Command>,
+) {
+    ui.heading(title);
+    egui::ScrollArea::vertical()
+        .id_salt(title)
+        .max_height(180.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for entry in entries {
+                let full = snapshot
+                    .path(entry.id)
+                    .map_or_else(String::new, |path| path.display().to_string());
+                let label = format!("{}  {full}", format::bytes(entry.allocated));
+                let response = ui.add(
+                    egui::Label::new(label)
+                        .selectable(false)
+                        .truncate()
+                        .sense(Sense::click()),
+                );
+                if response.on_hover_text(full.as_str()).clicked() {
+                    commands.push(Command::SelectId(entry.id, SelectMode::Replace));
+                    commands.push(Command::ZoomTo(entry.id));
+                }
+            }
+        });
 }
 
 /// One method's estimate for an item, or the guard that refused it.

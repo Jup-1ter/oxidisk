@@ -82,6 +82,14 @@ pub enum Msg {
     MinSize,
     /// Toolbar: toggle the details panel.
     Details,
+    /// Toolbar and window title: largest files and directories (STAT-001).
+    Largest,
+    /// Largest window: heading of the largest files list.
+    LargestFiles,
+    /// Largest window: heading of the largest directories list.
+    LargestDirectories,
+    /// Largest window: the number of entries to show.
+    TopN,
     /// Toolbar: open the cleanup review.
     Review,
     /// Tooltip of the review button.
@@ -309,6 +317,10 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SearchHint => "name substring",
         Msg::MinSize => "Min size",
         Msg::Details => "Details",
+        Msg::Largest => "Largest",
+        Msg::LargestFiles => "Largest files",
+        Msg::LargestDirectories => "Largest directories",
+        Msg::TopN => "Top N",
         Msg::Review => "Review…",
         Msg::ReviewHint => "Review the marked items before deleting them",
         Msg::Mark => "Mark for deletion",

@@ -42,7 +42,7 @@ Every M5 card ends with: work on a branch `work/<card>` in a worktree (coordinat
 Each view navigates to the object via `SelectId` + `ZoomTo`. Tests: each statistic against a brute-force computation on random fake trees. (STAT-001…004, FS-002, FIND-001/002, TREE-004, MAP-003)
 
 ### T6.1 Largest files and directories
-Status: doing — branch work/T6.1, worktree .worktrees/T6.1
+Status: done — merged from work/T6.1 (beb3073)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui
