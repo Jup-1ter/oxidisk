@@ -686,6 +686,7 @@ version = "0.0.0"
 dependencies = [
  "disk-core",
  "disk-platform-unix",
+ "disk-scan",
  "rustix 1.1.6",
  "tempfile",
  "thiserror 2.0.21",

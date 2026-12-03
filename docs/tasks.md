@@ -62,7 +62,7 @@ Crates: disk-cleanup (new)
 Do: crate `crates/disk-cleanup` (deps: `disk-core`, `thiserror`). `Marks` (set of `NodePath`) → `Plan { items: Vec<PlanItem { node, path, method, estimate, warnings, refusal: Option<Refusal> }> }` via `selection::normalize`. Guards, each returning a `Refusal` with reason: scan root; filesystem root (node is a root of a `filesystems` entry or has `MOUNT_BOUNDARY`); mount point; outside tree (path does not resolve in the snapshot); managed region; inside a package (warning, not refusal, MAC-004). Estimates: measured `alloc_total`; warnings list per METR-021 (external links flag; dataless; same-filesystem trash; filesystem types with reflink/clone/snapshot/compression capability: btrfs, xfs, zfs, apfs → generic "shared blocks possible" warning). Tests: one positive and one negative test per guard and per warning. (CLEAN-010, CLEAN-011, CLEAN-040, CLEAN-043, METR-020, METR-021)
 
 ### T5.2a `FileId` volume identity on Linux (prerequisite for T5.3)
-Status: doing — branch work/T5.2a, worktree .worktrees/T5.2a
+Status: done — merged from work/T5.2a, review docs/reviews/T5.2a.md (approve)
 Needs: T4.10
 Gate: G3
 Crates: disk-core, disk-scan, disk-platform-linux, docs/decisions
