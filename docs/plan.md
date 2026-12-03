@@ -4,11 +4,11 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-03)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics) and M7 (catalog and hand-off) are complete on Linux; release 0.2 awaits the developer's release decision. M8 (persistence, export, comparison) is in progress. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off) and M8 (persistence, export, comparison) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. All remaining cards are blocked (T9.2 needs the macOS track), so there is no ready card. The order of cards is the order in `tasks.md`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions. The coordinator keeps this line current.
+**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), and the decision to resume macOS for T9.2. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -184,9 +184,11 @@ Status: complete on Linux (T7.1–T7.4 merged); CAT-003 stays in the backlog unt
 
 ## M8 — Persistence, export, comparison
 
+Status: complete on Linux (T8.1–T8.3 merged); the later release at M8 awaits the developer's release decision.
+
 - [x] Versioned save/load (ADR-0012) — T8.1
 - [x] CSV/JSON export (SAVE-002) — T8.2
-- [ ] Snapshot comparison (DIFF-001) — T8.3
+- [x] Snapshot comparison (DIFF-001) — T8.3
 
 **Covers:** SAVE-001/002, DIFF-001.
 
