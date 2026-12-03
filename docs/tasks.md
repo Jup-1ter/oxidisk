@@ -96,7 +96,7 @@ Crates: disk-cleanup
 Do: `disk_cleanup::execute(plan, method, platform, cancel, on_progress) -> Report` with per-item outcome `Done | Skipped(reason) | Failed(reason)` (REL-002): re-run guards, re-verify identity through `Remover` (CLEAN-041), trash or remove, never fall back from trash to permanent; cancel between items. `allowed_root` = canonicalized scan root. Tests: mixed plan in a temp dir (done, refused, identity changed, failed due to read-only dir); cancel mid-plan. (CLEAN-002, CLEAN-030, CLEAN-041, REL-002, UX-002)
 
 ### T5.6 Partial rescan and snapshot replacement
-Status: doing — on branch `work/T5.6`, worktree `.worktrees/T5.6`; core replacement and app rescan/free-space delta, then G3 review
+Status: done — merged from work/T5.6 (d534bb9), review docs/reviews/T5.6.md (approve)
 Needs: T5.5
 Gate: G3
 Crates: disk-core, disk-app

@@ -108,6 +108,12 @@ impl NodeFlags {
         Self(self.0 & mask.0)
     }
 
+    /// The flags of `self` without the flags of `other`.
+    #[must_use]
+    pub(crate) const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     /// Sets the flags of `other`.
     pub const fn insert(&mut self, other: Self) {
         self.0 |= other.0;

@@ -216,6 +216,10 @@ pub enum Command {
     RevealInFileManager(NodeId),
     /// Writes the settings file (CFG-001).
     SaveSettings,
+    /// Rescans only the parents of the paths a cleanup removed and updates the
+    /// snapshot (CLEAN-050). Paths that no longer resolve are ignored; a
+    /// cancellation or failure keeps the previous snapshot.
+    RefreshAfterCleanup(Vec<NodePath>),
 }
 
 /// How a selection command combines with the current selection.
@@ -375,6 +379,31 @@ impl History {
         self.entries.get(self.cursor + 1)
     }
 
+    /// Re-resolves every entry against a replaced snapshot.
+    ///
+    /// An entry whose path vanished moves to its nearest surviving ancestor;
+    /// consecutive duplicates collapse so back and forward still step through
+    /// distinct view roots (ADR-0015).
+    fn rebase(&mut self, snapshot: &Snapshot) {
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for path in self.entries.drain(..) {
+            let Some(id) = nearest_resolved(snapshot, &path) else {
+                continue;
+            };
+            let Some(path) = snapshot.node_path(id) else {
+                continue;
+            };
+            if entries.last() != Some(&path) {
+                entries.push(path);
+            }
+        }
+        if entries.is_empty() {
+            entries.push(NodePath::new());
+        }
+        self.cursor = self.cursor.min(entries.len().saturating_sub(1));
+        self.entries = entries;
+    }
+
     const fn back(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
     }
@@ -494,6 +523,35 @@ impl FsState {
     }
 }
 
+/// Observed change of free space on the filesystems a cleanup touched
+/// (CLEAN-050, METR-020).
+///
+/// This is an observation, not an estimate: unrelated activity can change the
+/// free space while the cleanup runs. The UI must show the caveat of
+/// [`text::Msg::FreeSpaceMayIncludeUnrelatedActivity`] next to these values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObservedSpace {
+    /// One entry per affected filesystem, in first-use order.
+    pub filesystems: Vec<FsSpaceChange>,
+}
+
+/// Before and after statistics of one filesystem (METR-020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsSpaceChange {
+    /// Filesystem as the scan recorded it.
+    pub info: FsInfo,
+    /// Statistics read before the operation.
+    pub before: FsSpace,
+    /// Statistics read after the partial rescan.
+    pub after: FsSpace,
+    /// `after.free - before.free`; negative means free space decreased.
+    pub observed_free_change: i64,
+    /// `after.available - before.available`.
+    pub observed_available_change: i64,
+    /// `after.used - before.used`.
+    pub observed_used_change: i64,
+}
+
 /// Observable application state (ADR-0015).
 #[derive(Debug, Default)]
 pub struct AppState {
@@ -524,6 +582,9 @@ pub struct AppState {
     pub details: DetailsState,
     /// Filesystem statistics of the selected object (FS-001).
     pub fs: FsState,
+    /// Observed free-space change of the last cleanup refresh (CLEAN-050,
+    /// METR-020); `None` until a cleanup was followed by a successful refresh.
+    pub observed_space: Option<ObservedSpace>,
     /// Light or dark theme (UX-001).
     pub theme: Theme,
     /// Persistent settings loaded from disk (CFG-001).
@@ -563,6 +624,15 @@ pub struct App {
     details_generation: u64,
     /// Generation of the last filesystem-statistics request.
     fs_generation: u64,
+    /// Configuration of the last full scan; partial rescans reuse every field
+    /// except `root` (CLEAN-050).
+    scan_config: Option<ScanConfig>,
+    /// Free space captured before the last cleanup, consumed by the refresh.
+    space_before: Vec<SpaceBefore>,
+    /// Partial rescan after a cleanup; at most one at a time (CLEAN-050).
+    refresh: Option<Refresh>,
+    /// Generation of the last partial rescan; older results are dropped.
+    refresh_generation: u64,
 }
 
 /// Cache tag of the treemap layout: snapshot identity and area metric.
@@ -570,6 +640,42 @@ pub struct App {
 struct MapKey {
     snapshot: u64,
     metric: Metric,
+}
+
+/// One filesystem whose free space was read before a cleanup (CLEAN-050).
+struct SpaceBefore {
+    info: FsInfo,
+    /// Existing path on the filesystem, used for both reads.
+    path: PathBuf,
+    space: FsSpace,
+}
+
+/// A partial rescan running on a background thread (CLEAN-050).
+struct Refresh {
+    generation: u64,
+    cancel: CancelToken,
+    handle: JoinHandle<()>,
+}
+
+/// One parent directory to rescan after cleanup.
+struct RefreshJob {
+    /// Path of the parent relative to the scan root; the replacement target.
+    path: NodePath,
+    /// Full scan configuration with `root` set to the parent.
+    config: ScanConfig,
+}
+
+/// Result of a partial rescan after cleanup (CLEAN-050).
+enum RefreshOutcome {
+    /// Every affected parent was rescanned; the replacement trees are rooted
+    /// at their parent paths. `observed` is `None` if no filesystem could be
+    /// re-read.
+    Completed {
+        replacements: Vec<(NodePath, Snapshot)>,
+        observed: Option<ObservedSpace>,
+    },
+    Cancelled,
+    Failed(String),
 }
 
 struct Running {
@@ -589,6 +695,10 @@ enum Internal {
     FsStats {
         generation: u64,
         result: io::Result<FsSpace>,
+    },
+    Refresh {
+        generation: u64,
+        outcome: Box<RefreshOutcome>,
     },
 }
 
@@ -672,6 +782,10 @@ impl App {
             settings_path,
             details_generation: 0,
             fs_generation: 0,
+            scan_config: None,
+            space_before: Vec::new(),
+            refresh: None,
+            refresh_generation: 0,
         }
     }
 
@@ -842,6 +956,9 @@ impl App {
                     running.cancel.cancel();
                     running.restart = false;
                 }
+                if let Some(refresh) = &self.refresh {
+                    refresh.cancel.cancel();
+                }
             }
             Command::Select(path, mode) => self.select_path(path, mode),
             Command::SelectId(id, mode) => self.select_id(id, mode),
@@ -884,6 +1001,7 @@ impl App {
             Command::RequestDetails(id) => self.request_details(id),
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
+            Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
         }
     }
 
@@ -910,6 +1028,25 @@ impl App {
                 Ok(Internal::FsStats { generation, result }) => {
                     self.apply_fs_stats(generation, result);
                 }
+                Ok(Internal::Refresh {
+                    generation,
+                    outcome,
+                }) => {
+                    // A superseded rescan can still deliver its (stale) result
+                    // after its cancellation was awaited; never join the live
+                    // handle of a newer rescan on its behalf.
+                    if generation != self.refresh_generation {
+                        continue;
+                    }
+                    if let Some(refresh) = self.refresh.take() {
+                        if refresh.generation == generation {
+                            let _ = refresh.handle.join();
+                        } else {
+                            self.refresh = Some(refresh);
+                        }
+                    }
+                    self.apply_refresh(generation, *outcome);
+                }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
@@ -921,11 +1058,21 @@ impl App {
             running.restart = true;
             return;
         }
+        if let Some(refresh) = self.refresh.take() {
+            // A full scan supersedes a partial rescan; its result would be
+            // based on an older snapshot.
+            refresh.cancel.cancel();
+            let _ = refresh.handle.join();
+            self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        }
         let Some(root) = self.state.root.clone() else {
             self.push_notice(text::Msg::NoRootChosen, None);
             return;
         };
         let config = ScanConfig::new(root);
+        self.scan_config = Some(config.clone());
+        self.state.observed_space = None;
+        self.space_before.clear();
         tracing::debug!(root = ?config.root, "starting scan");
         let cancel = CancelToken::new();
         let thread_cancel = cancel.clone();
@@ -962,6 +1109,183 @@ impl App {
                 let detail = error.to_string();
                 self.state.scan = ScanStatus::Failed(detail.clone());
                 self.push_notice(text::Msg::ScanFailed, Some(detail));
+            }
+        }
+    }
+
+    fn start_refresh(&mut self, paths: &[NodePath]) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        if let Some(refresh) = self.refresh.take() {
+            // A newer refresh supersedes the running one.
+            refresh.cancel.cancel();
+            let _ = refresh.handle.join();
+        }
+        let jobs = self.refresh_jobs(&snapshot, paths);
+        let before = std::mem::take(&mut self.space_before);
+        self.refresh_generation = self.refresh_generation.wrapping_add(1);
+        let generation = self.refresh_generation;
+        let cancel = CancelToken::new();
+        let thread_cancel = cancel.clone();
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        tracing::debug!(parents = jobs.len(), "starting partial rescan");
+        let spawned = std::thread::Builder::new()
+            .name("disk-refresh".into())
+            .spawn(move || {
+                let outcome = run_refresh(&platform, &jobs, before, &thread_cancel);
+                let label = match &outcome {
+                    RefreshOutcome::Completed { .. } => "completed",
+                    RefreshOutcome::Cancelled => "cancelled",
+                    RefreshOutcome::Failed(_) => "failed",
+                };
+                tracing::debug!(result = label, "partial rescan finished");
+                let _ = tx.send(Internal::Refresh {
+                    generation,
+                    outcome: Box::new(outcome),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.refresh = Some(Refresh {
+                    generation,
+                    cancel,
+                    handle,
+                });
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::RefreshFailed, Some(error.to_string()));
+            }
+        }
+    }
+
+    /// Distinct immediate parents of `paths` to rescan, with the full scan
+    /// configuration restricted to each parent (CLEAN-050).
+    fn refresh_jobs(&self, snapshot: &Snapshot, paths: &[NodePath]) -> Vec<RefreshJob> {
+        let Some(base) = &self.scan_config else {
+            return Vec::new();
+        };
+        let mut jobs: Vec<(NodeId, RefreshJob)> = Vec::new();
+        for path in paths {
+            let Some(id) = snapshot.resolve(path) else {
+                continue;
+            };
+            // Removing the root leaves nothing to re-scan below it, so a root
+            // path rescans the root itself.
+            let target = snapshot.parent(id).unwrap_or(id);
+            if jobs
+                .iter()
+                .any(|(ancestor, _)| snapshot.is_ancestor(*ancestor, target))
+            {
+                continue;
+            }
+            jobs.retain(|(candidate, _)| !snapshot.is_ancestor(target, *candidate));
+            let Some(target_path) = snapshot.node_path(target) else {
+                continue;
+            };
+            let Some(target_root) = snapshot.path(target) else {
+                continue;
+            };
+            if jobs.iter().any(|(_, job)| job.path == target_path) {
+                continue;
+            }
+            let mut config = base.clone();
+            config.root = target_root;
+            jobs.push((
+                target,
+                RefreshJob {
+                    path: target_path,
+                    config,
+                },
+            ));
+        }
+        jobs.into_iter().map(|(_, job)| job).collect()
+    }
+
+    fn apply_refresh(&mut self, generation: u64, outcome: RefreshOutcome) {
+        if generation != self.refresh_generation {
+            return;
+        }
+        match outcome {
+            RefreshOutcome::Completed {
+                replacements,
+                observed,
+            } => {
+                let Some(old) = self.state.snapshot.clone() else {
+                    return;
+                };
+                let replacements = replacements
+                    .into_iter()
+                    .map(|(path, snapshot)| (path, Some(snapshot)))
+                    .collect();
+                let snapshot = Arc::new(old.with_subtrees_replaced(replacements));
+                let dropped = self.state.selection.retain_resolved(&snapshot);
+                let view_root = self
+                    .state
+                    .view_root
+                    .and_then(|id| old.node_path(id))
+                    .and_then(|path| nearest_resolved(&snapshot, &path))
+                    .unwrap_or_else(|| snapshot.root());
+                self.state.observed_space = observed;
+                self.state.privacy_denials = privacy_denials(&snapshot);
+                self.state.snapshot = Some(snapshot.clone());
+                self.state.history.rebase(&snapshot);
+                self.state.view_root = Some(view_root);
+                self.state.layout_generation = self.state.layout_generation.saturating_add(1);
+                self.map_epoch = self.map_epoch.saturating_add(1);
+                self.state.tree.rebuild(&snapshot, view_root);
+                self.state.details = DetailsState::default();
+                self.details_generation = self.details_generation.wrapping_add(1);
+                self.refresh_matches();
+                self.refresh_fs_stats();
+                if dropped > 0 {
+                    self.push_notice(text::Msg::SelectionDropped, Some(dropped.to_string()));
+                }
+            }
+            RefreshOutcome::Cancelled => {
+                self.push_notice(text::Msg::RefreshCancelled, None);
+            }
+            RefreshOutcome::Failed(error) => {
+                self.push_notice(text::Msg::RefreshFailed, Some(error));
+            }
+        }
+    }
+
+    /// Reads the free space of every filesystem holding one of `paths`
+    /// (CLEAN-050). Call before running a cleanup so the refresh can report
+    /// the observed change (METR-020).
+    pub fn capture_space_before(&mut self, paths: &[NodePath]) {
+        self.space_before.clear();
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            return;
+        };
+        for path in paths {
+            let Some(id) = snapshot.resolve(path) else {
+                continue;
+            };
+            let Some(info) = snapshot.filesystem(id).cloned() else {
+                continue;
+            };
+            if self
+                .space_before
+                .iter()
+                .any(|before| before.info.token == info.token)
+            {
+                continue;
+            }
+            // The mount point stays valid after the cleanup removes `path`.
+            let path = info.mount_point.clone();
+            match self.platform.fs_stats.space(&path) {
+                Ok(space) => self.space_before.push(SpaceBefore { info, path, space }),
+                Err(error) => {
+                    tracing::debug!(?error, ?path, "could not read free space before cleanup");
+                }
             }
         }
     }
@@ -1459,6 +1783,81 @@ impl App {
         }
         self.state.messages.push(Notice { msg, detail });
     }
+}
+
+/// Rescans the affected parents and reads the after-space of every filesystem
+/// captured before the cleanup (CLEAN-050).
+fn run_refresh(
+    platform: &Platform,
+    jobs: &[RefreshJob],
+    before: Vec<SpaceBefore>,
+    cancel: &CancelToken,
+) -> RefreshOutcome {
+    let mut replacements = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        if cancel.is_cancelled() {
+            return RefreshOutcome::Cancelled;
+        }
+        match platform.scan.scan(&job.config, cancel, &|_| {}) {
+            ScanOutcome::Completed(snapshot) => {
+                replacements.push((job.path.clone(), snapshot));
+            }
+            ScanOutcome::Cancelled => return RefreshOutcome::Cancelled,
+            ScanOutcome::Failed(error) => return RefreshOutcome::Failed(error.to_string()),
+        }
+    }
+    if cancel.is_cancelled() {
+        return RefreshOutcome::Cancelled;
+    }
+    RefreshOutcome::Completed {
+        replacements,
+        observed: observed_space(platform, before),
+    }
+}
+
+/// Reads the after-space of each filesystem captured before the cleanup and
+/// computes the deltas (CLEAN-050, METR-020).
+fn observed_space(platform: &Platform, before: Vec<SpaceBefore>) -> Option<ObservedSpace> {
+    let mut filesystems = Vec::with_capacity(before.len());
+    for entry in before {
+        match platform.fs_stats.space(&entry.path) {
+            Ok(after) => {
+                let free = signed_delta(after.free, entry.space.free);
+                let available = signed_delta(after.available, entry.space.available);
+                let used = signed_delta(after.used, entry.space.used);
+                filesystems.push(FsSpaceChange {
+                    info: entry.info,
+                    before: entry.space,
+                    after,
+                    observed_free_change: free,
+                    observed_available_change: available,
+                    observed_used_change: used,
+                });
+            }
+            Err(error) => {
+                tracing::debug!(?error, path = ?entry.path, "could not read free space after cleanup");
+            }
+        }
+    }
+    (!filesystems.is_empty()).then_some(ObservedSpace { filesystems })
+}
+
+/// `after - before` with saturation at the `i64` bounds.
+fn signed_delta(after: u64, before: u64) -> i64 {
+    let delta = i128::from(after) - i128::from(before);
+    i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX })
+}
+
+/// Nearest ancestor-or-self of `path` that exists in `snapshot`.
+fn nearest_resolved(snapshot: &Snapshot, path: &NodePath) -> Option<NodeId> {
+    let components = path.as_os_strings();
+    for len in (0..=components.len()).rev() {
+        let candidate = NodePath::from_components(components[..len].to_vec());
+        if let Some(id) = snapshot.resolve(&candidate) {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Number of entries the scan skipped because a privacy mechanism denied

@@ -150,7 +150,7 @@ Record the outcome in this section.
 - Deferred (ADR-0016): macOS managed regions (MAC-005), synced-location and inside-package warnings
 - [x] `FileId` volume identity on Linux (`st_dev`, tested and documented; macOS fsid deferred) — prerequisite for the `Remover` identity re-check (T5.2a, gate G3)
 - [~] Identity revalidation, confirmations, progress, per-item report — revalidation, progress and the per-item report in `disk-cleanup` (T5.5, done); confirmations open (T5.7)
-- [ ] Partial rescan and snapshot replacement; free-space delta display
+- [~] Partial rescan and snapshot replacement; free-space delta — replacement, rescan and observed-delta state with the METR-020 caveat (T5.6, done); report display open (T5.7)
 
 **ADRs due:** 0009 (trash), 0010 (safe removal), 0011 (managed regions).
 **Covers:** CLEAN-002, 010, 011, 030–033, 040–043, 050; METR-020/021; REL-002; UX-002 (MAC-003…006 deferred, ADR-0016).
