@@ -3,10 +3,11 @@
 //! reading, `fstatat`, `readlinkat`, `statvfs`, errno classification and
 //! guarded descriptor-relative removal (ADR-0010).
 //!
-//! This crate implements no port by itself. Everything here uses only POSIX
-//! calls that exist on Linux and macOS (through `rustix`), contains no
-//! `unsafe`, and compiles for `aarch64-apple-darwin`. Linux-only calls such as
-//! `statx` belong in `disk-platform-linux`. Empty on non-Unix targets.
+//! This crate implements the `Remover` port ([`UnixRemover`]) and no other
+//! port by itself. Everything here uses only POSIX calls that exist on Linux
+//! and macOS (through `rustix`), contains no `unsafe`, and compiles for
+//! `aarch64-apple-darwin`. Linux-only calls such as `statx` belong in
+//! `disk-platform-linux`. Empty on non-Unix targets.
 #![cfg(unix)]
 
 mod dir;
