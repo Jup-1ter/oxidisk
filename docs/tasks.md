@@ -66,7 +66,7 @@ Crates: disk-persist, disk-core, disk-app, disk-gui
 JSON/CSV export (`serde_json`, `csv` approved).
 
 ### T8.3 Snapshot diff and comparison view
-Status: todo
+Status: doing — branch work/T8.3, worktree .worktrees/T8.3
 Needs: T8.1
 Gate: -
 Crates: disk-persist, disk-core, disk-app, disk-gui
