@@ -18,8 +18,8 @@ use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
     AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter, Marks, Method,
-    Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, ScanStatus,
-    SearchTarget, SelectMode, SizeDistributionState, Theme, Waker, Warning,
+    Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report, Review, Row, ScanStatus,
+    SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -85,6 +85,126 @@ const COLUMNS: [(TreeColumn, &str, f32); 8] = [
         140.0,
     ),
 ];
+
+/// The columns the tree table draws, in the configured order (TREE-004).
+///
+/// The table reads its order and visibility from the settings; the default
+/// metadata above only supplies the title and initial width of each column.
+fn table_columns(settings: &TreeColumns) -> Vec<(TreeColumn, &'static str, f32)> {
+    settings
+        .visible()
+        .into_iter()
+        .map(|column| {
+            let (title, width) = column_meta(column);
+            (column, title, width)
+        })
+        .collect()
+}
+
+/// Title and initial width of a tree column (TREE-001).
+fn column_meta(column: TreeColumn) -> (&'static str, f32) {
+    COLUMNS
+        .iter()
+        .find(|(known, _, _)| *known == column)
+        .map_or(("", 50.0), |&(_, title, width)| (title, width))
+}
+
+/// Draws one tree-table cell (TREE-001, TREE-004).
+///
+/// Returns whether the expand triangle was clicked; the row then skips its own
+/// selection handling.
+fn tree_cell(
+    ui: &mut egui::Ui,
+    tree: &TreeModel,
+    snapshot: &Snapshot,
+    row: Row,
+    is_package: bool,
+    column: TreeColumn,
+    commands: &mut Vec<Command>,
+) -> bool {
+    let id = row.id;
+    let Some(node) = snapshot.node(id) else {
+        return false;
+    };
+    match column {
+        TreeColumn::Name => {
+            let depth = u16::try_from(row.depth).unwrap_or(u16::MAX);
+            ui.add_space(f32::from(depth) * INDENT);
+            let mut toggled = false;
+            if node.kind() == NodeKind::Dir {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(INDENT, ROW_HEIGHT), Sense::click());
+                let center = rect.center();
+                let color = ui.visuals().text_color();
+                let points = if tree.is_expanded(id) {
+                    vec![
+                        egui::pos2(center.x - 4.0, center.y - 2.5),
+                        egui::pos2(center.x + 4.0, center.y - 2.5),
+                        egui::pos2(center.x, center.y + 3.5),
+                    ]
+                } else {
+                    vec![
+                        egui::pos2(center.x - 2.5, center.y - 4.0),
+                        egui::pos2(center.x - 2.5, center.y + 4.0),
+                        egui::pos2(center.x + 3.5, center.y),
+                    ]
+                };
+                ui.painter()
+                    .add(Shape::convex_polygon(points, color, Stroke::NONE));
+                if response.clicked() {
+                    toggled = true;
+                    commands.push(if tree.is_expanded(id) {
+                        Command::Collapse(id)
+                    } else {
+                        Command::Expand(id)
+                    });
+                }
+            }
+            let name = snapshot
+                .name(id)
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            ui.add(egui::Label::new(name).selectable(false).truncate());
+            toggled
+        }
+        TreeColumn::Type => {
+            ui.label(if is_package {
+                text::en(text::Msg::Package)
+            } else {
+                text::node_kind(node.kind())
+            });
+            false
+        }
+        TreeColumn::Allocated => {
+            ui.label(format::bytes(node.alloc_total()));
+            false
+        }
+        TreeColumn::Apparent => {
+            ui.label(format::bytes(node.apparent_total()));
+            false
+        }
+        TreeColumn::Percentage => {
+            let percent = percent_of_parent(snapshot, id)
+                .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%"));
+            ui.label(percent);
+            false
+        }
+        TreeColumn::Files => {
+            ui.label(node.files().to_string());
+            false
+        }
+        TreeColumn::Directories => {
+            ui.label(node.dirs().to_string());
+            false
+        }
+        TreeColumn::Modified => {
+            let modified = node
+                .mtime()
+                .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
+            ui.label(modified);
+            false
+        }
+    }
+}
 
 /// The application window.
 #[expect(
@@ -1045,6 +1165,39 @@ impl Gui {
                     {
                         commands.push(Command::ExpandAll(root));
                     }
+                    let columns = self.app.state().settings.tree_columns.clone();
+                    let order = columns.order();
+                    ui.menu_button(text::en(text::Msg::Columns), |ui| {
+                        for (index, &column) in order.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let mut visible = columns.is_visible(column);
+                                if ui.checkbox(&mut visible, column_meta(column).0).changed() {
+                                    commands.push(Command::SetColumnVisible { column, visible });
+                                }
+                                if ui
+                                    .add_enabled(
+                                        index > 0,
+                                        egui::Button::new(text::en(text::Msg::MoveColumnLeft)),
+                                    )
+                                    .clicked()
+                                {
+                                    commands.push(Command::MoveColumn { column, left: true });
+                                }
+                                if ui
+                                    .add_enabled(
+                                        index + 1 < order.len(),
+                                        egui::Button::new(text::en(text::Msg::MoveColumnRight)),
+                                    )
+                                    .clicked()
+                                {
+                                    commands.push(Command::MoveColumn {
+                                        column,
+                                        left: false,
+                                    });
+                                }
+                            });
+                        }
+                    });
                     ui.label(text::rows(self.app.state().tree.rows().len()));
                 });
                 if self.app.state().snapshot.is_none() {
@@ -1072,6 +1225,7 @@ impl Gui {
             .filter(|id| Some(*id) != self.last_tree_scroll)
             .and_then(|id| state.tree.row_of(id));
 
+        let columns = table_columns(&state.settings.tree_columns);
         let available_height = ui.available_height();
         let pane_rect = ui.max_rect();
         let modifiers = ui.input(|input| input.modifiers);
@@ -1081,7 +1235,7 @@ impl Gui {
             .sense(Sense::click())
             .animate_scrolling(false)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for (_, _, width) in COLUMNS {
+        for &(_, _, width) in &columns {
             table = table.column(ExtraColumn::initial(width).at_least(40.0).clip(true));
         }
         let mut table = table.max_scroll_height(available_height);
@@ -1091,7 +1245,7 @@ impl Gui {
 
         table
             .header(HEADER_HEIGHT, |mut header| {
-                for (column, title, _) in COLUMNS {
+                for &(column, title, _) in &columns {
                     header.col(|ui| {
                         let active = column == sort_column;
                         let response = ui.add(egui::Button::new(title).frame(false));
@@ -1145,75 +1299,19 @@ impl Gui {
                     let is_package = is_dir && self.app.is_package(id);
                     row.set_selected(state.selection.contains(id));
                     let mut toggled = false;
-                    row.col(|ui| {
-                        let depth = u16::try_from(row_data.depth).unwrap_or(u16::MAX);
-                        ui.add_space(f32::from(depth) * INDENT);
-                        if is_dir {
-                            let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(INDENT, ROW_HEIGHT),
-                                Sense::click(),
+                    for &(column, _, _) in &columns {
+                        row.col(|ui| {
+                            toggled |= tree_cell(
+                                ui,
+                                &state.tree,
+                                snapshot,
+                                row_data,
+                                is_package,
+                                column,
+                                commands,
                             );
-                            let center = rect.center();
-                            let color = ui.visuals().text_color();
-                            let points = if state.tree.is_expanded(id) {
-                                vec![
-                                    egui::pos2(center.x - 4.0, center.y - 2.5),
-                                    egui::pos2(center.x + 4.0, center.y - 2.5),
-                                    egui::pos2(center.x, center.y + 3.5),
-                                ]
-                            } else {
-                                vec![
-                                    egui::pos2(center.x - 2.5, center.y - 4.0),
-                                    egui::pos2(center.x - 2.5, center.y + 4.0),
-                                    egui::pos2(center.x + 3.5, center.y),
-                                ]
-                            };
-                            ui.painter()
-                                .add(Shape::convex_polygon(points, color, Stroke::NONE));
-                            if response.clicked() {
-                                toggled = true;
-                                commands.push(if state.tree.is_expanded(id) {
-                                    Command::Collapse(id)
-                                } else {
-                                    Command::Expand(id)
-                                });
-                            }
-                        }
-                        let name = snapshot
-                            .name(id)
-                            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                        ui.add(egui::Label::new(name).selectable(false).truncate());
-                    });
-                    row.col(|ui| {
-                        ui.label(if is_package {
-                            text::en(text::Msg::Package)
-                        } else {
-                            text::node_kind(node.kind())
                         });
-                    });
-                    row.col(|ui| {
-                        ui.label(format::bytes(node.alloc_total()));
-                    });
-                    row.col(|ui| {
-                        ui.label(format::bytes(node.apparent_total()));
-                    });
-                    row.col(|ui| {
-                        let percent = percent_of_parent(snapshot, id)
-                            .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%"));
-                        ui.label(percent);
-                    });
-                    row.col(|ui| {
-                        ui.label(node.files().to_string());
-                    });
-                    row.col(|ui| {
-                        ui.label(node.dirs().to_string());
-                    });
-                    row.col(|ui| {
-                        let modified = node
-                            .mtime()
-                            .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
-                        ui.label(modified);
-                    });
+                    }
 
                     let response = row.response();
                     let path = snapshot.node_path(id);
@@ -2500,4 +2598,54 @@ pub fn run(platform: Platform, bench: Option<bench::BenchOptions>) -> eframe::Re
         options,
         Box::new(move |cc| Ok(Box::new(Gui::new(cc, platform, bench)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // covers: TREE-001, TREE-004
+    #[test]
+    fn table_columns_follow_the_configured_order_and_visibility() {
+        let mut columns = TreeColumns::default();
+        let shown = |columns: &TreeColumns| {
+            table_columns(columns)
+                .into_iter()
+                .map(|(column, _, _)| column)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&columns), TreeColumn::ALL.to_vec());
+        for (_, title, width) in table_columns(&columns) {
+            assert_ne!(title, "");
+            assert!(width > 0.0);
+        }
+
+        assert!(columns.set_visible(TreeColumn::Type, false));
+        assert!(columns.move_column(TreeColumn::Modified, true));
+        let visible = shown(&columns);
+        assert!(!visible.contains(&TreeColumn::Type));
+        assert_eq!(visible.len(), TreeColumn::ALL.len() - 1);
+        let modified = visible
+            .iter()
+            .position(|column| *column == TreeColumn::Modified);
+        let directories = visible
+            .iter()
+            .position(|column| *column == TreeColumn::Directories);
+        assert!(modified < directories, "{visible:?}");
+    }
+
+    // covers: TREE-004
+    #[test]
+    fn a_table_with_every_column_hidden_still_renders_the_name() {
+        let mut columns = TreeColumns::default();
+        for column in TreeColumn::ALL {
+            if column != TreeColumn::Name {
+                assert!(columns.set_visible(column, false));
+            }
+        }
+        assert!(!columns.set_visible(TreeColumn::Name, false));
+        let shown = table_columns(&columns);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].0, TreeColumn::Name);
+    }
 }

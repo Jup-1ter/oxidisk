@@ -26,7 +26,7 @@ pub use map::{
     Metric, Overlay, Rgb, SnapshotTree,
 };
 pub use package::PackageTable;
-pub use settings::{Settings, SettingsError};
+pub use settings::{Settings, SettingsError, TreeColumns};
 pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
@@ -268,6 +268,22 @@ pub enum Command {
     ExpandAll(NodeId),
     /// Sorts the tree view by `column` in `order` (TREE-001).
     SortBy(Column, Order),
+    /// Shows or hides a tree column (TREE-004). Hiding the last visible column
+    /// is refused so the table always has one.
+    SetColumnVisible {
+        /// Column to show or hide.
+        column: Column,
+        /// Whether the column becomes visible.
+        visible: bool,
+    },
+    /// Moves a tree column one place left or right (TREE-004). Hidden columns
+    /// keep their slot so showing one restores its place.
+    MoveColumn {
+        /// Column to move.
+        column: Column,
+        /// Whether the column moves one place towards the first column.
+        left: bool,
+    },
     /// Sets the area metric of the treemap (MAP-001).
     SetMetric(Metric),
     /// Sets the colour scheme of the treemap; the layout stays cached (MAP-002).
@@ -1444,6 +1460,15 @@ impl App {
             }
             Command::ExpandAll(id) => self.expand_all(id),
             Command::SortBy(column, order) => self.sort_by(column, order),
+            Command::SetColumnVisible { column, visible } => {
+                self.state
+                    .settings
+                    .tree_columns
+                    .set_visible(column, visible);
+            }
+            Command::MoveColumn { column, left } => {
+                self.state.settings.tree_columns.move_column(column, left);
+            }
             Command::SetMetric(metric) => {
                 self.state.map.metric = metric;
                 self.state.settings.metric = metric;

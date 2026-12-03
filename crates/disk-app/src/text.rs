@@ -343,6 +343,12 @@ pub enum Msg {
     ColumnDirectories,
     /// Tree column: modification time.
     ColumnModified,
+    /// Tree view: menu that reorders and hides columns (TREE-004).
+    Columns,
+    /// Tree view: move a column one place towards the first column.
+    MoveColumnLeft,
+    /// Tree view: move a column one place towards the last column.
+    MoveColumnRight,
 
     /// Kind of a regular file.
     KindFile,
@@ -540,6 +546,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ColumnPercentage => "%",
         Msg::ColumnFiles => "Files",
         Msg::ColumnDirectories => "Dirs",
+        Msg::Columns => "Columns",
+        Msg::MoveColumnLeft => "Move left",
+        Msg::MoveColumnRight => "Move right",
 
         Msg::MenuFile | Msg::KindFile => "File",
         Msg::KindDirectory => "Dir",

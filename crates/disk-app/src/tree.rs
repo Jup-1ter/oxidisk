@@ -13,12 +13,14 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use disk_core::snapshot::{NodeId, NodeKind, Snapshot};
+use serde::{Deserialize, Serialize};
 
 /// Rows above which [`TreeModel::expand_all`] needs confirmation (TREE-002).
 pub const EXPAND_ALL_LIMIT: usize = 100_000;
 
 /// Sortable column of the tree view (TREE-001).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Column {
     /// Name bytes, ascending.
     Name,
@@ -37,6 +39,41 @@ pub enum Column {
     Directories,
     /// Modification time; unknown times sort last in both orders.
     Modified,
+}
+
+impl Column {
+    /// Every tree column in the default order (TREE-001).
+    pub const ALL: [Self; 8] = [
+        Self::Name,
+        Self::Type,
+        Self::Allocated,
+        Self::Apparent,
+        Self::Percentage,
+        Self::Files,
+        Self::Directories,
+        Self::Modified,
+    ];
+
+    /// Stable key of the column in the settings file (TREE-004).
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Type => "type",
+            Self::Allocated => "allocated",
+            Self::Apparent => "apparent",
+            Self::Percentage => "percentage",
+            Self::Files => "files",
+            Self::Directories => "directories",
+            Self::Modified => "modified",
+        }
+    }
+
+    /// Column for a settings key; `None` for a key of a newer version.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|column| column.key() == key)
+    }
 }
 
 /// Sort direction.

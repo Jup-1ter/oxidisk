@@ -90,7 +90,7 @@ Crates: disk-core, disk-app, disk-gui
 Full filters (FIND-001/002 M6 parts) extending `Query`.
 
 ### T6.7 Column reordering and visibility
-Status: doing — branch work/T6.7, worktree .worktrees/T6.7
+Status: done — merged from work/T6.7 (89005ee)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui

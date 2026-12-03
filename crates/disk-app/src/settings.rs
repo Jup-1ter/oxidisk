@@ -15,6 +15,7 @@ use disk_core::managed::ManagedRegion;
 
 use crate::map::{Category, ColourScheme, Metric};
 use crate::theme::Theme;
+use crate::tree::Column;
 
 /// Directory below the platform config directory.
 pub const APP_DIR: &str = "disk-analyzer";
@@ -63,6 +64,159 @@ pub const fn clamp_top_n(top_n: usize) -> usize {
     }
 }
 
+/// Tree table column order and visibility (TREE-004).
+///
+/// Both lists are keyed by the stable [`Column`] identity. Keys of a newer
+/// version are dropped on load; columns missing from an older file are
+/// appended in the default order by [`Self::order`], so a partial or hand-edited
+/// file can never make the table lose a TREE-001 column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeColumns {
+    /// Display order, including hidden columns so showing one restores its
+    /// place.
+    #[serde(deserialize_with = "deserialize_column_list")]
+    pub order: Vec<Column>,
+    /// Columns the user hid; hidden columns keep their data and position.
+    #[serde(deserialize_with = "deserialize_column_list")]
+    pub hidden: Vec<Column>,
+}
+
+impl Default for TreeColumns {
+    fn default() -> Self {
+        Self {
+            order: Column::ALL.to_vec(),
+            hidden: Vec::new(),
+        }
+    }
+}
+
+impl TreeColumns {
+    /// Every TREE-001 column exactly once, in display order.
+    ///
+    /// Duplicates are collapsed and columns missing from the persisted order
+    /// are appended in the default order.
+    #[must_use]
+    pub fn order(&self) -> Vec<Column> {
+        let mut order = Vec::with_capacity(Column::ALL.len());
+        for &column in &self.order {
+            if !order.contains(&column) {
+                order.push(column);
+            }
+        }
+        for column in Column::ALL {
+            if !order.contains(&column) {
+                order.push(column);
+            }
+        }
+        order
+    }
+
+    /// Columns the tree table shows, in display order (TREE-004).
+    ///
+    /// Never empty: when a hand-edited file hides every column, the name column
+    /// remains so rows keep their identity and the table still renders.
+    #[must_use]
+    pub fn visible(&self) -> Vec<Column> {
+        let mut visible: Vec<Column> = self
+            .order()
+            .into_iter()
+            .filter(|column| !self.hidden.contains(column))
+            .collect();
+        if visible.is_empty() {
+            visible.push(Column::Name);
+        }
+        visible
+    }
+
+    /// Whether `column` is shown by the tree table.
+    #[must_use]
+    pub fn is_visible(&self, column: Column) -> bool {
+        self.visible().contains(&column)
+    }
+
+    /// Shows or hides `column`; returns whether the layout changed.
+    ///
+    /// Hiding the last visible column is refused, so the table always has a
+    /// header and every row keeps an identity.
+    pub fn set_visible(&mut self, column: Column, visible: bool) -> bool {
+        let hidden = self.hidden.contains(&column);
+        if visible {
+            if !hidden {
+                return false;
+            }
+            self.hidden.retain(|&entry| entry != column);
+        } else {
+            if hidden {
+                return false;
+            }
+            if self.visible().len() <= 1 {
+                return false;
+            }
+            self.hidden.push(column);
+        }
+        true
+    }
+
+    /// Moves `column` one place left (`left`) or right; returns whether the
+    /// layout changed.
+    pub fn move_column(&mut self, column: Column, left: bool) -> bool {
+        let mut order = self.order();
+        let Some(index) = order.iter().position(|&entry| entry == column) else {
+            return false;
+        };
+        let target = if left {
+            index.checked_sub(1)
+        } else {
+            index.checked_add(1).filter(|&index| index < order.len())
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        order.swap(index, target);
+        self.order = order;
+        true
+    }
+
+    /// Drops duplicate and unknown entries and guarantees one visible column.
+    ///
+    /// Called on load so a corrupt or hand-edited file cannot leave the table
+    /// in a state the UI cannot render (TREE-004).
+    fn normalize(&mut self) {
+        let order = self.order();
+        let mut seen = Vec::new();
+        self.hidden.retain(|column| {
+            if order.contains(column) && !seen.contains(column) {
+                seen.push(*column);
+                true
+            } else {
+                false
+            }
+        });
+        if order.iter().all(|column| self.hidden.contains(column)) {
+            self.hidden.clear();
+        }
+        self.order = order;
+    }
+}
+
+/// Deserializes a tree-column list tolerantly (TREE-004).
+///
+/// Unknown column names are dropped instead of failing the whole settings
+/// file, so a file written by a newer version keeps loading with the columns
+/// this version knows.
+fn deserialize_column_list<'de, D>(deserializer: D) -> Result<Vec<Column>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let values = Vec::<toml::Value>::deserialize(deserializer)?;
+    Ok(values
+        .iter()
+        .filter_map(|value| value.as_str())
+        .filter_map(Column::from_key)
+        .collect())
+}
+
 /// Persistent application settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,6 +230,8 @@ pub struct Settings {
     /// Number of entries of the largest files and directories lists
     /// (STAT-001); clamped to `MIN_TOP_N..=MAX_TOP_N` when loaded and set.
     pub top_n: usize,
+    /// Tree table column order and visibility (TREE-004).
+    pub tree_columns: TreeColumns,
     /// Size distribution histogram bin width in apparent bytes (STAT-003).
     ///
     /// `None` (the default) uses log2 bins; `Some(width)` uses fixed-width
@@ -104,6 +260,7 @@ impl Default for Settings {
             colour: ColourScheme::default(),
             theme: Theme::default(),
             top_n: DEFAULT_TOP_N,
+            tree_columns: TreeColumns::default(),
             size_bin_width: None,
             categories: BTreeMap::new(),
             package_extensions: BTreeMap::new(),
@@ -127,6 +284,7 @@ impl Settings {
                 .map(|mut settings| {
                     settings.top_n = clamp_top_n(settings.top_n);
                     settings.size_bin_width = settings.size_bin_width.map(clamp_size_bin_width);
+                    settings.tree_columns.normalize();
                     settings
                 })
                 .map_err(SettingsError::Parse),
@@ -264,6 +422,7 @@ mod tests {
             colour: ColourScheme::Age,
             theme: Theme::Dark,
             top_n: 7,
+            tree_columns: TreeColumns::default(),
             size_bin_width: Some(4096),
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
             package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
@@ -467,5 +626,106 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[[managed_region]]"), "{text}");
         assert_eq!(Settings::load(&path).unwrap(), settings);
+    }
+
+    // covers: TREE-004
+    #[test]
+    fn tree_columns_default_to_all_visible_in_default_order() {
+        let columns = TreeColumns::default();
+        assert_eq!(columns.order(), Column::ALL.to_vec());
+        assert_eq!(columns.visible(), Column::ALL.to_vec());
+        for column in Column::ALL {
+            assert!(columns.is_visible(column), "{column:?}");
+        }
+    }
+
+    // covers: TREE-004, CFG-001
+    #[test]
+    fn old_and_invalid_tree_column_settings_keep_a_complete_table() {
+        // A settings file from before TREE-004 has no table and keeps the
+        // default: all eight columns in the default order.
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "metric = \"apparent\"\n").unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.tree_columns.order(), Column::ALL.to_vec());
+        assert_eq!(loaded.tree_columns.visible(), Column::ALL.to_vec());
+
+        // Unknown names and duplicates are dropped and missing columns are
+        // appended, so the table still covers every TREE-001 identity.
+        std::fs::write(
+            &path,
+            concat!(
+                "[tree_columns]\n",
+                "order = [\"modified\", \"future\", \"name\", \"modified\"]\n",
+                "hidden = [\"type\", \"future\", \"type\"]\n",
+            ),
+        )
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        let order = loaded.tree_columns.order();
+        assert_eq!(order.len(), Column::ALL.len());
+        assert_eq!(order[0], Column::Modified);
+        assert_eq!(order[1], Column::Name);
+        for column in Column::ALL {
+            assert!(order.contains(&column), "{column:?}");
+        }
+        assert!(!loaded.tree_columns.is_visible(Column::Type));
+        assert_eq!(
+            loaded.tree_columns.visible().len(),
+            Column::ALL.len().saturating_sub(1)
+        );
+
+        // A file that hides every column still leaves a renderable table.
+        std::fs::write(
+            &path,
+            concat!(
+                "[tree_columns]\n",
+                "order = [\"name\", \"type\", \"allocated\", \"apparent\", ",
+                "\"percentage\", \"files\", \"directories\", \"modified\"]\n",
+                "hidden = [\"name\", \"type\", \"allocated\", \"apparent\", ",
+                "\"percentage\", \"files\", \"directories\", \"modified\"]\n",
+            ),
+        )
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.tree_columns.visible(), Column::ALL.to_vec());
+    }
+
+    // covers: TREE-004
+    #[test]
+    fn the_last_visible_tree_column_cannot_be_hidden() {
+        let mut columns = TreeColumns::default();
+        for column in Column::ALL {
+            if column != Column::Name {
+                assert!(columns.set_visible(column, false), "{column:?}");
+            }
+        }
+        assert!(!columns.set_visible(Column::Name, false));
+        assert_eq!(columns.visible(), vec![Column::Name]);
+        assert!(columns.set_visible(Column::Type, true));
+        assert_eq!(columns.visible(), vec![Column::Name, Column::Type]);
+    }
+
+    // covers: TREE-004
+    #[test]
+    fn tree_column_layout_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let mut columns = TreeColumns::default();
+        assert!(columns.move_column(Column::Modified, true));
+        assert!(columns.set_visible(Column::Type, false));
+        let settings = Settings {
+            tree_columns: columns,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[tree_columns]"), "{text}");
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.tree_columns.order(), settings.tree_columns.order());
+        assert!(!loaded.tree_columns.is_visible(Column::Type));
     }
 }

@@ -14,7 +14,8 @@ use std::sync::Arc;
 use disk_app::settings::{self, Settings};
 use disk_app::text::Msg;
 use disk_app::{
-    App, Category, ColourScheme, Command, Metric, Platform, ScanBackend, SettingsError, Theme,
+    App, Category, ColourScheme, Column, Command, Metric, Platform, ScanBackend, SettingsError,
+    Theme,
 };
 use disk_core::ports::{ConfigDirs, MountInfo};
 #[cfg(target_os = "linux")]
@@ -264,4 +265,43 @@ fn invalid_user_prefixes_are_dropped_with_a_notice() {
     let detail = notice.detail.as_deref().expect("the notice names them");
     assert!(detail.contains("empty prefix"), "{detail}");
     assert!(detail.contains("not absolute: opt/rel"), "{detail}");
+}
+
+// covers: TREE-004
+#[test]
+fn tree_column_layout_is_saved_and_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with(dir.path());
+    app.handle(Command::SetColumnVisible {
+        column: Column::Type,
+        visible: false,
+    });
+    app.handle(Command::MoveColumn {
+        column: Column::Modified,
+        left: true,
+    });
+    app.handle(Command::SaveSettings);
+    assert!(has_notice(&app, Msg::SettingsSaved));
+
+    let path = settings::path_in(dir.path());
+    let loaded = Settings::load(&path).unwrap();
+    let order = loaded.tree_columns.order();
+    assert!(!loaded.tree_columns.is_visible(Column::Type));
+    assert_eq!(order.len(), Column::ALL.len());
+    let modified = order
+        .iter()
+        .position(|column| *column == Column::Modified)
+        .unwrap();
+    let directories = order
+        .iter()
+        .position(|column| *column == Column::Directories)
+        .unwrap();
+    assert!(modified < directories, "{order:?}");
+
+    let restored = app_with(dir.path());
+    assert_eq!(restored.state().settings.tree_columns, loaded.tree_columns);
+    assert_eq!(
+        restored.state().settings.tree_columns.visible(),
+        loaded.tree_columns.visible()
+    );
 }
