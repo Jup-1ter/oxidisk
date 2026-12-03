@@ -639,6 +639,33 @@ pub fn fill(
     }
 }
 
+/// Tone shifts applied on top of a scheme fill (MAP-002).
+///
+/// Every entry is distinct and the table length is coprime with the index
+/// multiplier in [`tint`], so neighbouring node ids always get different
+/// tones.
+const TINT_TONES: [i8; 16] = [0, 6, -6, 12, -12, 3, -3, 9, -9, 15, -15, 2, -2, 5, -5, 8];
+
+/// Largest absolute channel shift [`tint`] can apply.
+pub const TINT_MAX_STEP: u8 = 15;
+
+/// Deterministic per-node tone variation of `base` (MAP-002).
+///
+/// The shift is a small lightness offset, so the cell keeps the hue of its
+/// scheme colour. It depends on the node id alone: the same snapshot always
+/// produces the same tint, the area metric never influences it (MAP-002), and
+/// adjacent ids never share a tone. This keeps neighbouring cells of the same
+/// category, age bucket or depth visually distinct.
+#[must_use]
+pub const fn tint(base: Rgb, id: NodeId) -> Rgb {
+    let tone = TINT_TONES[(id.index() * 5) % TINT_TONES.len()];
+    Rgb::new(
+        base.r.saturating_add_signed(tone),
+        base.g.saturating_add_signed(tone),
+        base.b.saturating_add_signed(tone),
+    )
+}
+
 /// Overlay of a cell: selection wins over marked, marked over incomplete
 /// (MAP-002, CLEAN-010).
 #[must_use]
@@ -1126,6 +1153,41 @@ mod tests {
                 assert!(
                     (percentage_sum - 100.0).abs() < 1e-9,
                     "percentages sum to {percentage_sum} for seed {seed}"
+                );
+            }
+        }
+    }
+
+    // covers: MAP-002
+    #[test]
+    fn tint_is_deterministic_and_varies_per_node() {
+        let base = category_colour(Category::Images);
+        let id = NodeId::from_index(7);
+
+        assert_eq!(tint(base, id), tint(base, id), "same id, same colour");
+        assert_eq!(
+            tint(base, id),
+            Rgb::new(0x4e, 0xb1, 0xff),
+            "tone 12 for id 7"
+        );
+
+        for index in 0..64 {
+            let left = tint(base, NodeId::from_index(index));
+            let right = tint(base, NodeId::from_index(index + 1));
+            assert_ne!(
+                left,
+                right,
+                "adjacent ids {index} and {} collide",
+                index + 1
+            );
+        }
+
+        for index in 0..256 {
+            let got = tint(base, NodeId::from_index(index));
+            for (got, base) in [(got.r, base.r), (got.g, base.g), (got.b, base.b)] {
+                assert!(
+                    got.abs_diff(base) <= TINT_MAX_STEP,
+                    "channel {got} strays from {base} for id {index}"
                 );
             }
         }
