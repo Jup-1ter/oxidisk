@@ -17,8 +17,8 @@ use disk_app::map::{
     AGE_UNKNOWN_COLOUR, DEPTH_COLOURS, OTHER_CELL_COLOUR, age_colour, depth_colour,
 };
 use disk_app::{
-    App, AppState, Category, CategoryTable, ColourScheme, Command, Metric, Overlay, Platform,
-    ScanBackend, ScanStatus, SelectMode,
+    App, AppState, Category, CategoryTable, ColourScheme, Command, MAX_OLDER_THAN, Metric, Overlay,
+    Platform, ScanBackend, ScanStatus, SelectMode,
 };
 use disk_core::ports::{EntryErrorKind, MountInfo};
 use disk_core::snapshot::{NodeId, NodePath};
@@ -293,4 +293,93 @@ fn selection_and_incompleteness_are_overlays() {
         app.cell_style(&cell_of(&layout, locked)).overlay,
         Overlay::Selection
     );
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A tree with a recent, an old, an ancient, a future, an unknown-age and an
+/// empty file, plus one nested directory (MAP-003).
+fn aged_fs() -> FakeFs {
+    let now = now_secs();
+    let mut builder = FakeFsBuilder::new();
+    builder.dir("/d");
+    builder.file("/d/recent", 100, Some(100));
+    builder.mtime("/d/recent", Some(now - 100));
+    builder.file("/d/old", 200, Some(200));
+    builder.mtime("/d/old", Some(now - 2 * 86_400));
+    builder.file("/d/ancient", 300, Some(300));
+    builder.mtime("/d/ancient", Some(now - 200_000_000));
+    builder.file("/d/future", 400, Some(400));
+    builder.mtime("/d/future", Some(now + 3_600));
+    builder.file("/d/unknown", 500, Some(500));
+    builder.mtime("/d/unknown", None);
+    builder.file("/d/empty", 0, Some(0));
+    builder.mtime("/d/empty", Some(now - 200_000_000));
+    builder.dir("/d/sub");
+    builder.file("/d/sub/old", 700, Some(700));
+    builder.mtime("/d/sub/old", Some(now - 40_000_000));
+    builder.build().unwrap()
+}
+
+// covers: MAP-003, METR-032, METR-033
+#[test]
+fn older_than_metric_omits_recent_unknown_future_and_empty_files() {
+    let mut app = app_with(aged_fs());
+    scan(&mut app);
+    let snapshot = app.state().snapshot.clone().unwrap();
+    let weight = |parts: &[&str], bound: usize| {
+        Metric::OlderThan.weight_with(&snapshot, id(&app, parts), bound)
+    };
+
+    assert_eq!(weight(&["d", "recent"], 0), 0, "recent files are too young");
+    assert_eq!(
+        weight(&["d", "future"], 0),
+        0,
+        "future mtimes are too young"
+    );
+    assert_eq!(
+        weight(&["d", "unknown"], 0),
+        0,
+        "unknown age is not counted"
+    );
+    assert_eq!(weight(&["d", "empty"], 0), 0, "zero bytes stay zero");
+    assert_eq!(weight(&["d", "old"], 0), 200);
+    assert_eq!(weight(&["d", "old"], 1), 0, "two days is below one week");
+    assert_eq!(weight(&["d"], 0), 1200);
+    assert_eq!(weight(&["d"], 5), 1000, "default threshold is one year");
+    assert_eq!(weight(&["d"], 7), 300, "five years and older");
+}
+
+// covers: MAP-003, METR-032
+#[test]
+fn older_than_threshold_relayouts_the_treemap_and_is_clamped() {
+    let mut app = app_with(aged_fs());
+    scan(&mut app);
+    let root = app.state().snapshot.as_ref().unwrap().root();
+
+    app.handle(Command::SetMetric(Metric::OlderThan));
+    let default = app.map_layout(bounds()).unwrap();
+    assert_eq!(cell_of(&default, root).weight, 1000);
+    assert!(Arc::ptr_eq(&default, &app.map_layout(bounds()).unwrap()));
+
+    app.handle(Command::SetOlderThan(0));
+    let all = app.map_layout(bounds()).unwrap();
+    assert!(
+        !Arc::ptr_eq(&default, &all),
+        "the threshold is a layout input"
+    );
+    assert_eq!(cell_of(&all, root).weight, 1200);
+    assert!(Arc::ptr_eq(&all, &app.map_layout(bounds()).unwrap()));
+
+    app.handle(Command::SetOlderThan(usize::MAX));
+    assert_eq!(app.state().map.older_than, MAX_OLDER_THAN);
+    assert_eq!(app.state().settings.older_than, MAX_OLDER_THAN);
+    let oldest = app.map_layout(bounds()).unwrap();
+    assert!(!Arc::ptr_eq(&all, &oldest));
+    assert_eq!(cell_of(&oldest, root).weight, 300);
 }

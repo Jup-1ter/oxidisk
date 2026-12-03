@@ -22,8 +22,8 @@ pub use disk_core::stats::{
     UNACCOUNTED_EXPLANATIONS, Unaccounted,
 };
 pub use map::{
-    Categories, Category, CategoryEntry, CategoryTable, CellStyle, ColourScheme, MapSettings,
-    Metric, Overlay, Rgb, SnapshotTree,
+    Categories, Category, CategoryEntry, CategoryTable, CellStyle, ColourScheme,
+    DEFAULT_OLDER_THAN, MAX_OLDER_THAN, MapSettings, Metric, Overlay, Rgb, SnapshotTree,
 };
 pub use package::PackageTable;
 pub use settings::{Settings, SettingsError, TreeColumns};
@@ -286,6 +286,9 @@ pub enum Command {
     },
     /// Sets the area metric of the treemap (MAP-001).
     SetMetric(Metric),
+    /// Sets the [`Metric::OlderThan`] threshold (MAP-003): an index into the
+    /// fixed age bucket bounds, clamped to the supported range.
+    SetOlderThan(usize),
     /// Sets the colour scheme of the treemap; the layout stays cached (MAP-002).
     SetColourScheme(ColourScheme),
     /// Sets the light or dark theme (UX-001).
@@ -951,11 +954,13 @@ pub struct App {
     cleanup_generation: u64,
 }
 
-/// Cache tag of the treemap layout: snapshot identity and area metric.
+/// Cache tag of the treemap layout: snapshot identity, area metric and the
+/// "older than" threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MapKey {
     snapshot: u64,
     metric: Metric,
+    older_than: usize,
 }
 
 /// One filesystem whose free space was read before a cleanup (CLEAN-050).
@@ -1076,6 +1081,7 @@ impl App {
                     let unknown = loaded.unknown_keys();
                     state.map.metric = loaded.metric;
                     state.map.colour = loaded.colour;
+                    state.map.older_than = settings::clamp_older_than(loaded.older_than);
                     state.theme = loaded.theme;
                     for (extension, category) in &loaded.categories {
                         let _ = categories.set_extension(extension, *category);
@@ -1340,10 +1346,11 @@ impl App {
         let snapshot = self.state.snapshot.clone()?;
         let root = self.state.view_root.unwrap_or_else(|| snapshot.root());
         let settings = self.state.map;
-        let tree = SnapshotTree::new(&snapshot, settings.metric);
+        let tree = SnapshotTree::with_older_than(&snapshot, settings.metric, settings.older_than);
         let key = MapKey {
             snapshot: self.map_epoch,
             metric: settings.metric,
+            older_than: settings.older_than,
         };
         Some(
             self.map_cache
@@ -1428,6 +1435,14 @@ impl App {
         true
     }
 
+    /// Clamps and stores the [`Metric::OlderThan`] threshold in the state and
+    /// the persistent settings (MAP-003).
+    const fn set_older_than(&mut self, older_than: usize) {
+        let older_than = settings::clamp_older_than(older_than);
+        self.state.map.older_than = older_than;
+        self.state.settings.older_than = older_than;
+    }
+
     /// Applies one command.
     pub fn handle(&mut self, command: Command) {
         match command {
@@ -1473,6 +1488,7 @@ impl App {
                 self.state.map.metric = metric;
                 self.state.settings.metric = metric;
             }
+            Command::SetOlderThan(older_than) => self.set_older_than(older_than),
             Command::SetColourScheme(colour) => {
                 self.state.map.colour = colour;
                 self.state.settings.colour = colour;

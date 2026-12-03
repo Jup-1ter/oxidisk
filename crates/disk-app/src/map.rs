@@ -28,16 +28,62 @@ pub enum Metric {
     Apparent,
     /// Number of non-directory entries in the subtree.
     Files,
+    /// Allocated bytes in entries at least as old as a fixed age bound
+    /// (MAP-003): exact and additive through the age histogram (METR-032).
+    OlderThan,
 }
+
+/// Default index into [`disk_core::age::BUCKET_BOUNDS`] of the
+/// [`Metric::OlderThan`] threshold: one year.
+pub const DEFAULT_OLDER_THAN: usize = 5;
+
+/// Largest index into [`disk_core::age::BUCKET_BOUNDS`] accepted as the
+/// [`Metric::OlderThan`] threshold (five years).
+pub const MAX_OLDER_THAN: usize = BUCKET_COUNT - 2;
 
 impl Metric {
     /// Weight of `id` under this metric; zero when the node is unknown.
+    ///
+    /// [`Metric::OlderThan`] uses [`DEFAULT_OLDER_THAN`]; callers that offer
+    /// the threshold use [`Self::weight_with`].
     #[must_use]
     pub fn weight(self, snapshot: &Snapshot, id: NodeId) -> u64 {
+        self.weight_with(snapshot, id, DEFAULT_OLDER_THAN)
+    }
+
+    /// Weight of `id` under this metric with the [`Metric::OlderThan`]
+    /// threshold at `older_than`, an index into [`disk_core::age::BUCKET_BOUNDS`]
+    /// (MAP-003, METR-033).
+    ///
+    /// Directory weights come from their additive age histogram; a file
+    /// contributes its own allocated bytes only when it is a counted unique
+    /// inode older than the bound. Everything else is zero, so recent and
+    /// unknown-age entries never become positive by accident.
+    #[must_use]
+    pub fn weight_with(self, snapshot: &Snapshot, id: NodeId, older_than: usize) -> u64 {
         snapshot.node(id).map_or(0, |node| match self {
             Self::Allocated => node.alloc_total(),
             Self::Apparent => node.apparent_total(),
             Self::Files => u64::from(node.files()),
+            Self::OlderThan => {
+                if node.kind() == NodeKind::Dir {
+                    return snapshot
+                        .dir_age(id)
+                        .map_or(0, |histogram| histogram.older_than(older_than));
+                }
+                if node.inodes() != 1 {
+                    return 0;
+                }
+                let Some(mtime) = node.mtime() else {
+                    return 0;
+                };
+                let bucket = age::bucket_of(age::age_seconds(snapshot.reference_time(), mtime));
+                if bucket > older_than {
+                    snapshot.own_alloc(id).unwrap_or(0)
+                } else {
+                    0
+                }
+            }
         })
     }
 }
@@ -56,7 +102,7 @@ pub enum ColourScheme {
 }
 
 /// Treemap settings owned by the app state (ADR-0015).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapSettings {
     /// Area metric.
     pub metric: Metric,
@@ -64,6 +110,20 @@ pub struct MapSettings {
     pub colour: ColourScheme,
     /// Level of detail (MAP-005).
     pub lod: Lod,
+    /// Index into [`disk_core::age::BUCKET_BOUNDS`] of the
+    /// [`Metric::OlderThan`] threshold (MAP-003).
+    pub older_than: usize,
+}
+
+impl Default for MapSettings {
+    fn default() -> Self {
+        Self {
+            metric: Metric::default(),
+            colour: ColourScheme::default(),
+            lod: Lod::default(),
+            older_than: DEFAULT_OLDER_THAN,
+        }
+    }
 }
 
 /// The snapshot as a weighted hierarchy for [`disk_treemap`].
@@ -74,13 +134,35 @@ pub struct MapSettings {
 pub struct SnapshotTree<'a> {
     snapshot: &'a Snapshot,
     metric: Metric,
+    older_than: usize,
 }
 
 impl<'a> SnapshotTree<'a> {
-    /// Wraps `snapshot` with the weight function of `metric`.
+    /// Wraps `snapshot` with the weight function of `metric` and the default
+    /// [`Metric::OlderThan`] threshold.
     #[must_use]
     pub const fn new(snapshot: &'a Snapshot, metric: Metric) -> Self {
-        Self { snapshot, metric }
+        Self {
+            snapshot,
+            metric,
+            older_than: DEFAULT_OLDER_THAN,
+        }
+    }
+
+    /// Wraps `snapshot` with the weight function of `metric` and the
+    /// [`Metric::OlderThan`] threshold at `older_than`, an index into
+    /// [`disk_core::age::BUCKET_BOUNDS`] (MAP-003).
+    #[must_use]
+    pub const fn with_older_than(
+        snapshot: &'a Snapshot,
+        metric: Metric,
+        older_than: usize,
+    ) -> Self {
+        Self {
+            snapshot,
+            metric,
+            older_than,
+        }
     }
 }
 
@@ -88,7 +170,7 @@ impl WeightTree for SnapshotTree<'_> {
     type Id = NodeId;
 
     fn weight(&self, id: Self::Id) -> u64 {
-        self.metric.weight(self.snapshot, id)
+        self.metric.weight_with(self.snapshot, id, self.older_than)
     }
 
     fn children(&self, id: Self::Id) -> impl Iterator<Item = Self::Id> {

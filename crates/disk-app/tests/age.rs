@@ -1,6 +1,6 @@
-//! Age statistics tests (testing.md §5, T6.4).
+//! Age statistics tests (testing.md §5, T6.4, T6.8).
 //!
-//! Covers: STAT-004, METR-032, METR-033.
+//! Covers: STAT-004, MAP-003, METR-032, METR-033.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use disk_app::text;
 use disk_app::{
-    AgeHist, App, AppState, BUCKET_COUNT, Command, Platform, ScanBackend, ScanStatus, SelectMode,
+    AgeHist, App, AppState, BUCKET_COUNT, Command, MAX_OLDER_THAN, Metric, Platform, ScanBackend,
+    ScanStatus, SelectMode,
 };
 use disk_core::ports::MountInfo;
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -380,6 +381,75 @@ fn age_stats_match_an_independent_aggregation_on_random_trees() {
                 histogram.alloc[index], expected.alloc[index],
                 "seed {seed}: bucket {index} allocated bytes"
             );
+        }
+    }
+}
+
+/// Sum of the buckets strictly older than the threshold bound, directly over
+/// the histogram array (METR-032).
+fn older_sum(hist: &AgeHist, bound: usize) -> u64 {
+    hist.alloc
+        .iter()
+        .skip(bound.saturating_add(1))
+        .copied()
+        .fold(0_u64, u64::saturating_add)
+}
+
+// covers: MAP-003, METR-032, METR-033
+#[test]
+fn older_than_weights_match_direct_age_histogram_sums() {
+    for seed in 0..16_u64 {
+        let mut app = app_with(vec![random_fs(seed)]);
+        scan(&mut app);
+        let snapshot = app.state().snapshot.clone().unwrap();
+
+        for bound in 0..=MAX_OLDER_THAN {
+            for (id, node) in snapshot.nodes() {
+                let expected = if node.kind() == NodeKind::Dir {
+                    snapshot
+                        .dir_age(id)
+                        .map_or(0, |histogram| older_sum(histogram, bound))
+                } else if node.inodes() == 1 {
+                    // Rebuild the file's one-entry histogram independently of
+                    // the metric and sum its older buckets.
+                    let mut histogram = AgeHist::new();
+                    histogram.add_entry(
+                        snapshot.own_alloc(id),
+                        node.mtime(),
+                        snapshot.reference_time(),
+                    );
+                    older_sum(&histogram, bound)
+                } else {
+                    0
+                };
+                assert_eq!(
+                    Metric::OlderThan.weight_with(&snapshot, id, bound),
+                    expected,
+                    "seed {seed}, bound {bound}: weight"
+                );
+                assert_eq!(
+                    Metric::OlderThan.weight(&snapshot, id),
+                    Metric::OlderThan.weight_with(&snapshot, id, disk_app::DEFAULT_OLDER_THAN,),
+                    "seed {seed}, bound {bound}: threshold-free default"
+                );
+            }
+
+            // The metric is additive: a directory weighs exactly what its
+            // children weigh together, with no own directory size mixed in.
+            for (id, node) in snapshot.nodes() {
+                if node.kind() != NodeKind::Dir {
+                    continue;
+                }
+                let children = snapshot
+                    .children(id)
+                    .map(|child| Metric::OlderThan.weight_with(&snapshot, child, bound))
+                    .fold(0_u64, u64::saturating_add);
+                assert_eq!(
+                    Metric::OlderThan.weight_with(&snapshot, id, bound),
+                    children,
+                    "seed {seed}, bound {bound}: additivity"
+                );
+            }
         }
     }
 }

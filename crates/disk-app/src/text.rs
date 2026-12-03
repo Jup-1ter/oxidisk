@@ -363,6 +363,9 @@ pub enum Msg {
     FileCount,
     /// Metric or colour scheme: age.
     Age,
+    /// Area metric and threshold selector: bytes older than a fixed bound
+    /// (MAP-003).
+    OlderThan,
     /// Colour scheme: depth in the layout.
     Depth,
 
@@ -557,6 +560,7 @@ pub const fn en(msg: Msg) -> &'static str {
 
         Msg::FileCount => "File count",
         Msg::Age => "Age",
+        Msg::OlderThan => "Older than",
         Msg::Depth => "Depth",
 
         Msg::SmallerItems => "Smaller items",
@@ -630,6 +634,34 @@ pub const fn metric(metric: Metric) -> &'static str {
         Metric::Allocated => en(Msg::Allocated),
         Metric::Apparent => en(Msg::Apparent),
         Metric::Files => en(Msg::FileCount),
+        Metric::OlderThan => en(Msg::OlderThan),
+    }
+}
+
+/// The label of the age bucket bound at `index`, without the `<` prefix:
+/// for example `1 year` (METR-032, MAP-003).
+#[must_use]
+pub fn age_bound(index: usize) -> &'static str {
+    let label = BUCKET_LABELS
+        .get(index)
+        .copied()
+        .unwrap_or_else(|| en(Msg::Unknown));
+    label.strip_prefix("< ").unwrap_or(label)
+}
+
+/// The label of [`Metric::OlderThan`] at `older_than`, an index into the fixed
+/// age bucket bounds (MAP-003, METR-032).
+#[must_use]
+pub fn older_than(older_than: usize) -> String {
+    format!("{} {}", en(Msg::OlderThan), age_bound(older_than))
+}
+
+/// The label of `metric` including the [`Metric::OlderThan`] threshold.
+#[must_use]
+pub fn metric_label(kind: Metric, bound: usize) -> String {
+    match kind {
+        Metric::OlderThan => older_than(bound),
+        _ => metric(kind).to_owned(),
     }
 }
 
@@ -825,6 +857,17 @@ mod tests {
         assert_eq!(rows(1), "1 row");
         assert_eq!(rows(2), "2 rows");
         assert_eq!(file_weight(1), "1 file");
+    }
+
+    // covers: MAP-003, METR-032
+    #[test]
+    fn older_than_labels_use_the_bucket_bound() {
+        assert_eq!(age_bound(0), "1 day");
+        assert_eq!(age_bound(5), "1 year");
+        assert_eq!(age_bound(BUCKET_LABELS.len() - 1), "≥ 5 years");
+        assert_eq!(older_than(5), "Older than 1 year");
+        assert_eq!(metric_label(Metric::OlderThan, 7), "Older than 5 years");
+        assert_eq!(metric_label(Metric::Allocated, 7), en(Msg::Allocated));
     }
 
     // covers: UX-003, MAC-002

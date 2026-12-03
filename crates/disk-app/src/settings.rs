@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use disk_core::managed::ManagedRegion;
 
-use crate::map::{Category, ColourScheme, Metric};
+use crate::map::{Category, ColourScheme, DEFAULT_OLDER_THAN, MAX_OLDER_THAN, Metric};
 use crate::theme::Theme;
 use crate::tree::Column;
 
@@ -49,6 +49,17 @@ pub const fn clamp_size_bin_width(width: u64) -> u64 {
         MIN_SIZE_BIN_WIDTH
     } else {
         width
+    }
+}
+
+/// Clamps the [`Metric::OlderThan`] threshold to a valid age bucket bound
+/// (MAP-003, METR-032).
+#[must_use]
+pub const fn clamp_older_than(older_than: usize) -> usize {
+    if older_than > MAX_OLDER_THAN {
+        MAX_OLDER_THAN
+    } else {
+        older_than
     }
 }
 
@@ -225,6 +236,10 @@ pub struct Settings {
     pub metric: Metric,
     /// Treemap colour scheme.
     pub colour: ColourScheme,
+    /// Index into the fixed age bucket bounds of the [`Metric::OlderThan`]
+    /// threshold (MAP-003); clamped to `0..=MAX_OLDER_THAN` when loaded and
+    /// set.
+    pub older_than: usize,
     /// Light or dark theme (UX-001).
     pub theme: Theme,
     /// Number of entries of the largest files and directories lists
@@ -258,6 +273,7 @@ impl Default for Settings {
         Self {
             metric: Metric::default(),
             colour: ColourScheme::default(),
+            older_than: DEFAULT_OLDER_THAN,
             theme: Theme::default(),
             top_n: DEFAULT_TOP_N,
             tree_columns: TreeColumns::default(),
@@ -284,6 +300,7 @@ impl Settings {
                 .map(|mut settings| {
                     settings.top_n = clamp_top_n(settings.top_n);
                     settings.size_bin_width = settings.size_bin_width.map(clamp_size_bin_width);
+                    settings.older_than = clamp_older_than(settings.older_than);
                     settings.tree_columns.normalize();
                     settings
                 })
@@ -420,6 +437,7 @@ mod tests {
         let settings = Settings {
             metric: Metric::Files,
             colour: ColourScheme::Age,
+            older_than: 7,
             theme: Theme::Dark,
             top_n: 7,
             tree_columns: TreeColumns::default(),
@@ -479,6 +497,29 @@ mod tests {
 
         std::fs::write(&path, "size_bin_width = 4096\n").unwrap();
         assert_eq!(Settings::load(&path).unwrap().size_bin_width, Some(4096));
+    }
+
+    // covers: MAP-003, METR-032, CFG-001
+    #[test]
+    fn older_than_defaults_and_is_clamped_on_load() {
+        assert_eq!(Settings::default().older_than, DEFAULT_OLDER_THAN);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // A partial file without `older_than` keeps the default.
+        std::fs::write(&path, "metric = \"apparent\"\n").unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().older_than,
+            DEFAULT_OLDER_THAN
+        );
+
+        std::fs::write(&path, "older_than = 999\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().older_than, MAX_OLDER_THAN);
+
+        std::fs::write(&path, "older_than = 3\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().older_than, 3);
     }
 
     // covers: CFG-001
