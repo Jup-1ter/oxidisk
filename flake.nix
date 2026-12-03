@@ -78,18 +78,36 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            # Tests touching the real filesystem need a writable temp dir; the build sandbox provides one.
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.makeWrapper ];
+            # wgpu and winit dlopen the graphics stack at run time, so the
+            # libraries are not recorded as ELF dependencies; the wrapper makes
+            # them resolvable outside a dev shell (only Linux needs this).
+            postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+              install -Dm644 ${./packaging/disk-analyzer.desktop} \
+                $out/share/applications/disk-analyzer.desktop
+              install -Dm644 ${./packaging/disk-analyzer.svg} \
+                $out/share/icons/hicolor/scalable/apps/disk-analyzer.svg
+              wrapProgram $out/bin/disk-analyzer \
+                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (guiRuntimeLibs pkgs)}
+            '';
             meta = {
               description = "Explore disk usage and clean up safely";
               license = with pkgs.lib.licenses; [
                 mit
                 asl20
               ];
-              mainProgram = "disk-cli";
+              mainProgram = "disk-analyzer";
             };
           };
         }
       );
+
+      apps = forAllSystems (pkgs: {
+        default = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/disk-analyzer";
+        };
+      });
 
       checks = forAllSystems (
         pkgs:
@@ -134,8 +152,8 @@
         {
           default = pkgs.mkShell { packages = common; };
 
-          # GUI framework spike (architecture §10). Not used by the workspace.
-          spike = pkgs.mkShell {
+          # GUI checks under Xvfb with Mesa software rendering (T9.1; was `spike`).
+          gui = pkgs.mkShell {
             packages =
               common
               ++ [ pkgs.pkg-config ]

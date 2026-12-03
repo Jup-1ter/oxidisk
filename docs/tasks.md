@@ -21,17 +21,17 @@ Needs: -
 Gate: G4 (developer, non-blocking)
 Crates: docs/plan.md, disk-gui (bench only)
 
-Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#spike -c xvfb-run …` run `disk-analyzer --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
+Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#gui -c xvfb-run …` run `disk-analyzer --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
 
 ### T9.1 Nix package and desktop entry (Linux)
-Status: blocked — awaiting G5: developer approves merging the flake.nix change
+Status: done — merged from work/T9.1 (dc9d123)
 Needs: T4.10
 Gate: G5 (flake.nix edit; merge needs developer approval)
 Crates: flake.nix
 
 Do on branch `work/T9.1`: replace the `packages.default` stub with a real build of `disk-gui` (binary `disk-analyzer`) and `disk-cli`, with the runtime libraries wgpu/winit need on Wayland and X11 wrapped in; add `apps.default`, a `share/applications/disk-analyzer.desktop` entry and a placeholder icon. First read `flake.nix` and check which build helper it already uses before adding an input. Verify with `nix build` and `result/bin/disk-analyzer --bench` under xvfb. The devShell named `spike` provides Xvfb and Mesa for GUI checks; its name is historical, renaming is part of this card. Then set `Status: blocked — awaiting G5: developer approves merging the flake.nix change` and continue with other ready cards. Stop if: a dependency outside nixpkgs is needed.
 
-Note (coordinator, 2026-12-03): the branch is ready at `work/T9.1` (commits `17978cf`, `dc9d123`): package builds, wrapper and desktop entry verified with `nix build`, `nix flake check` and `--quick` green, smoke bench under Xvfb. The new devShell is `gui`; after the merge, references to `.#spike` in `docs/coordinator.md`, `docs/plan.md`, `docs/measurements.md` and this file's T4.10 text must be updated and `meta.mainProgram` is `disk-analyzer`.
+Note (coordinator, 2026-12-03): merged with the developer's G5 approval. The package builds and wraps the wgpu/winit runtime libraries, `apps.default` points at `disk-analyzer`, the desktop entry and icon install under `share/`, and `meta.mainProgram` is `disk-analyzer`. The GUI devShell was renamed from `spike` to `gui`; all live references were updated when the merge landed.
 
 ## M5 — cleanup (safety-critical, Linux)
 

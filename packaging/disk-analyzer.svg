@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Placeholder icon: a stylized treemap on a disk platter. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="24" fill="#1d2433"/>
+  <circle cx="64" cy="64" r="42" fill="none" stroke="#8ab4f8" stroke-width="6"/>
+  <circle cx="64" cy="64" r="7" fill="#8ab4f8"/>
+  <rect x="40" y="40" width="30" height="22" rx="2" fill="#8ab4f8"/>
+  <rect x="74" y="40" width="14" height="22" rx="2" fill="#5f8fd8"/>
+  <rect x="40" y="66" width="14" height="22" rx="2" fill="#5f8fd8"/>
+  <rect x="58" y="66" width="30" height="22" rx="2" fill="#8ab4f8"/>
+</svg>

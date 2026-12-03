@@ -136,4 +136,4 @@ Final report to the developer, at most 15 lines: cards done (with hashes), block
 - `criterion` must stay at 0.7 (0.8 breaks the darwin cross clippy).
 - `Layout::index_of` is O(cells); do not call it per row or per cell in a frame.
 - `cargo update` only for the workspace (`cargo update --workspace`) unless a card says otherwise.
-- The flake devShell named `spike` provides Xvfb and Mesa for GUI checks (`nix develop .#spike -c xvfb-run …`). The name is historical.
+- The flake devShell named `gui` provides Xvfb and Mesa for GUI checks (`nix develop .#gui -c xvfb-run …`). Its name replaced the historical `spike` in T9.1.

@@ -4,11 +4,11 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-03)
 
-**Goal: a Linux MVP** (ADR-0016). MVP = release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1). M5 (cleanup, Linux only) is complete; release 0.2 awaits the developer's release decision, and M6 is the next ready work. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only) is complete; release 0.2 awaits the developer's release decision, and M6 is the next ready work. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), G5 (approve the `flake.nix` change of T9.1), release decisions. The coordinator keeps this line current.
+**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -33,7 +33,7 @@ Releases: **0.1 (Linux MVP) after M4 and T9.1** (read-only explorer, Nix package
 **Goal:** a buildable, linted, tested workspace and the decisions that block everything else.
 
 - [x] Rust workspace, toolchain pin (`rust-toolchain.toml`, Rust 1.100.1; used by the Nix flake through `rust-overlay`'s `fromRustupToolchainFile`; rustup reads the same file for contributors without Nix)
-- [~] Nix flake for `x86_64-linux` and `aarch64-darwin`: devShells `default` and `spike`, `packages.default` stub, `nix flake check` (Linux done; darwin evaluation not run, macOS suspended)
+- [~] Nix flake for `x86_64-linux` and `aarch64-darwin`: devShells `default` and `gui`, real `packages.default` (GUI and CLI, runtime libraries wrapped), `apps.default`, desktop entry and icon, `nix flake check` (Linux done; darwin evaluation not run, macOS suspended)
 - [x] Cross-target lint from Linux: `cargo clippy --target aarch64-apple-darwin` (catches `cfg` and API mistakes without a Mac)
 - [x] `[workspace.lints]` (clippy all/pedantic/nursery/cargo + selected restriction lints, `unwrap_used`/`expect_used` denied outside tests, `unsafe_code` denied; platform crates use item-level `#[expect(unsafe_code, reason = …)]`)
 - [x] Local check script (`scripts/check.sh`) running the required checks; CI later (no CI service chosen yet)
@@ -186,7 +186,8 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 
 ## M9 — Packaging and desktop integration
 
-- [ ] Nix package (`packages.default`) and NixOS module/example; desktop entry, icon
+- [x] Nix package (`packages.default`), `apps.default`, desktop entry and icon — T9.1
+- [ ] NixOS module/example
 - [ ] macOS `.app` bundle (ad-hoc signed), Nix package on `aarch64-darwin` (MAC-008): deferred (ADR-0016)
 - [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions
 - [ ] Packaging for non-Nix distributions as demand appears

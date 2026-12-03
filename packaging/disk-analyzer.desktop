@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Disk Analyzer
+GenericName=Disk Usage Analyzer
+Comment=Explore disk usage and clean up safely
+Exec=disk-analyzer
+Icon=disk-analyzer
+Terminal=false
+Categories=System;FileTools;Utility;
+Keywords=disk;usage;space;cleanup;treemap;
+StartupNotify=true
