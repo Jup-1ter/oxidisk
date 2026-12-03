@@ -134,6 +134,7 @@ Final report to the developer, at most 15 lines: cards done (with hashes), block
 - GNU `du --apparent-size` ignores directory sizes; the scanner counts them (METR-003, `docs/testing.md` §3). Oracle tests already encode this.
 - Benchmark numbers are noisy on a shared host. Record `/proc/loadavg` next to every number.
 - `criterion` must stay at 0.7 (0.8 breaks the darwin cross clippy).
+- `zstd` is the first dependency with a C build script (`zstd-sys`). The Linux dev shell has no macOS C toolchain, so the darwin cross clippy sets `ZSTD_SYS_USE_PKG_CONFIG=1` and uses the host zstd `.pc` from the dev shell (the default shell exports `PKG_CONFIG_PATH`). Clippy never links; the Rust code is still checked for the target. A build that needs the real macOS `libzstd` must run on macOS.
 - `Layout::index_of` is O(cells); do not call it per row or per cell in a frame.
 - `cargo update` only for the workspace (`cargo update --workspace`) unless a card says otherwise.
 - The flake devShell named `gui` provides Xvfb and Mesa for GUI checks (`nix develop .#gui -c xvfb-run …`). Its name replaced the historical `spike` in T9.1.
