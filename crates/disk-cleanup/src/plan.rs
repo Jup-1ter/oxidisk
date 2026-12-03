@@ -239,7 +239,11 @@ fn item_for(snapshot: &Snapshot, node: NodeId, context: &PlanContext<'_>) -> Pla
 }
 
 /// Runs the guards in their documented order (CLEAN-040, CLEAN-043).
-fn refuse(
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "the sibling execute module re-runs the same guards"
+)]
+pub(crate) fn refuse(
     snapshot: &Snapshot,
     node: NodeId,
     path: &Path,
