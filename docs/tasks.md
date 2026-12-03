@@ -24,7 +24,7 @@ Crates: docs/plan.md, disk-gui (bench only)
 Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#spike -c xvfb-run …` run `disk-analyzer --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
 
 ### T9.1 Nix package and desktop entry (Linux)
-Status: todo
+Status: doing — branch work/T9.1, worktree .worktrees/T9.1
 Needs: T4.10
 Gate: G5 (flake.nix edit; merge needs developer approval)
 Crates: flake.nix
@@ -36,7 +36,7 @@ Do on branch `work/T9.1`: replace the `packages.default` stub with a real build 
 Every M5 card ends with: work on a branch `work/<card>` in a worktree (coordinator.md §5), report, and **gate G3**: an independent review verdict file in `docs/reviews/` before the branch is merged to `main`. Read AGENTS.md "Safety-critical code" and testing.md §6 before each card. No destructive code path may be reachable in a macOS build while macOS is suspended.
 
 ### T5.1 Managed regions
-Status: todo
+Status: doing — branch work/T5.1, worktree .worktrees/T5.1
 Needs: T4.10
 Gate: G3
 Crates: disk-core, disk-platform-linux, disk-app
