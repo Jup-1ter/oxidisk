@@ -36,6 +36,13 @@ pub fn signed_bytes(change: i64) -> String {
     }
 }
 
+/// A percentage with one decimal place; used by the statistics tables
+/// (STAT-002).
+#[must_use]
+pub fn percentage(value: f64) -> String {
+    format!("{value:.1}%")
+}
+
 /// A duration as seconds with one decimal, or milliseconds below a second.
 #[must_use]
 pub fn duration(elapsed: Duration) -> String {

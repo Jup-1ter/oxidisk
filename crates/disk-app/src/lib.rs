@@ -15,9 +15,10 @@ pub use disk_cleanup::{
     Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
     Warning,
 };
+pub use disk_core::stats::{ExtensionEntry, Extensions, Stats};
 pub use map::{
-    Category, CategoryTable, CellStyle, ColourScheme, MapSettings, Metric, Overlay, Rgb,
-    SnapshotTree,
+    Categories, Category, CategoryEntry, CategoryTable, CellStyle, ColourScheme, MapSettings,
+    Metric, Overlay, Rgb, SnapshotTree,
 };
 pub use package::PackageTable;
 pub use settings::{Settings, SettingsError};
@@ -683,6 +684,16 @@ pub struct AppState {
     /// Recomputed only when a new snapshot is installed or N changes; a
     /// selection or view-root change leaves it untouched.
     pub largest: Largest,
+    /// Extension statistics of the current snapshot (STAT-002).
+    ///
+    /// Recomputed only when a new snapshot is installed; the category table
+    /// does not affect it. A selection or view-root change leaves it untouched.
+    pub extensions: Extensions,
+    /// Category statistics of the current snapshot (STAT-002).
+    ///
+    /// Recomputed only when a new snapshot is installed or the category table
+    /// changes; a selection or view-root change leaves it untouched.
+    pub categories_stats: Categories,
     /// Status of the current or last scan.
     pub scan: ScanStatus,
     /// Entries the scan skipped because a platform privacy mechanism denied
@@ -975,6 +986,24 @@ impl App {
         &self.state.largest
     }
 
+    /// Extension statistics of the current snapshot (STAT-002).
+    ///
+    /// The result is cached: it changes only when a new snapshot is installed.
+    /// It is empty before the first snapshot.
+    #[must_use]
+    pub const fn extensions(&self) -> &Extensions {
+        &self.state.extensions
+    }
+
+    /// Category statistics of the current snapshot (STAT-002).
+    ///
+    /// The result is cached: it changes only when a new snapshot is installed
+    /// or the category table changes. It is empty before the first snapshot.
+    #[must_use]
+    pub const fn category_stats(&self) -> &Categories {
+        &self.state.categories_stats
+    }
+
     /// Whether [`Command::Back`] can move the view root.
     #[must_use]
     pub const fn can_go_back(&self) -> bool {
@@ -1128,6 +1157,7 @@ impl App {
             .settings
             .categories
             .insert(extension.to_ascii_lowercase(), category);
+        self.recompute_category_stats();
         true
     }
 
@@ -1881,7 +1911,7 @@ impl App {
                 self.state.observed_space = observed;
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(snapshot.clone());
-                self.recompute_largest();
+                self.recompute_statistics();
                 self.state.history.rebase(&snapshot);
                 self.state.view_root = Some(view_root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
@@ -1959,7 +1989,7 @@ impl App {
                 self.state.tree.reset();
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(Arc::new(snapshot));
-                self.recompute_largest();
+                self.recompute_statistics();
                 self.state.view_root = Some(root);
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
@@ -2351,6 +2381,28 @@ impl App {
         self.state.largest = match self.state.snapshot.as_deref() {
             Some(snapshot) => stats::largest(snapshot, self.state.settings.top_n),
             None => Largest::default(),
+        };
+    }
+
+    /// Recomputes every cached statistic of the current snapshot (STAT-001,
+    /// STAT-002). Call after the snapshot is installed or replaced.
+    fn recompute_statistics(&mut self) {
+        self.recompute_largest();
+        if let Some(snapshot) = self.state.snapshot.as_deref() {
+            self.state.extensions = stats::extensions(snapshot);
+            self.state.categories_stats = map::categories(snapshot, &self.categories);
+        } else {
+            self.state.extensions = Extensions::default();
+            self.state.categories_stats = Categories::default();
+        }
+    }
+
+    /// Recomputes only the category statistics after a table change
+    /// (STAT-002, MAP-008).
+    fn recompute_category_stats(&mut self) {
+        self.state.categories_stats = match self.state.snapshot.as_deref() {
+            Some(snapshot) => map::categories(snapshot, &self.categories),
+            None => Categories::default(),
         };
     }
 
