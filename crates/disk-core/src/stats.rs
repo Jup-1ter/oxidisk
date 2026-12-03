@@ -11,6 +11,10 @@
 //! own sizes by lowercased extension. Files without an extension (or with an
 //! extension longer than [`MAX_EXTENSION`]) are counted only in the overall
 //! total, not in an extension entry (STAT-002).
+//!
+//! [`size_distribution`] collects every regular file's apparent size, sorts it
+//! once and derives the summary values and histogram from the sorted slice
+//! (STAT-003). Percentiles are exact nearest-rank order statistics.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -76,6 +80,277 @@ pub struct Extensions {
     /// One entry per extension, allocated bytes descending, ties by extension
     /// bytes ascending.
     pub entries: Vec<ExtensionEntry>,
+}
+
+/// The 50th, 90th, 95th and 99th percentiles of the regular files' apparent
+/// sizes (STAT-003).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Percentiles {
+    /// Median apparent size, identical to the 50th percentile.
+    pub p50: Option<u64>,
+    /// 90th percentile.
+    pub p90: Option<u64>,
+    /// 95th percentile.
+    pub p95: Option<u64>,
+    /// 99th percentile.
+    pub p99: Option<u64>,
+}
+
+impl Percentiles {
+    /// The median, which is the 50th percentile (STAT-003).
+    #[must_use]
+    pub const fn median(&self) -> Option<u64> {
+        self.p50
+    }
+}
+
+/// One histogram bin of the regular files' apparent sizes (STAT-003).
+///
+/// The bounds are inclusive: a file belongs to the bin whose `lower..=upper`
+/// contains its apparent size. Empty bins between populated ones are kept, so
+/// the apparent size axis has no gaps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SizeBin {
+    /// Smallest apparent size in the bin, inclusive.
+    pub lower: u64,
+    /// Largest apparent size in the bin, inclusive.
+    pub upper: u64,
+    /// Number of regular files in the bin.
+    pub count: u64,
+    /// Sum of the files' allocated bytes in the bin.
+    pub allocated: u64,
+    /// Sum of the files' apparent bytes in the bin.
+    pub apparent: u64,
+}
+
+impl SizeBin {
+    /// Adds one regular file's own sizes to the bin, saturating on overflow.
+    const fn add_file(&mut self, allocated: u64, apparent: u64) {
+        self.count = self.count.saturating_add(1);
+        self.allocated = self.allocated.saturating_add(allocated);
+        self.apparent = self.apparent.saturating_add(apparent);
+    }
+}
+
+/// Size distribution of the regular files in one snapshot (STAT-003).
+///
+/// The size basis is each regular file's own apparent size
+/// ([`NodeRec::apparent_total`], METR-001). Directories, symlinks and special
+/// files are not included, and neither are the directory own sizes that the
+/// snapshot's subtree totals contain. All summary values and bins are unknown
+/// (`None` or empty) when the snapshot has no regular files.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SizeDistribution {
+    /// Number of regular files.
+    pub count: u64,
+    /// Sum of the files' apparent bytes, saturating on overflow.
+    pub apparent: u64,
+    /// Sum of the files' allocated bytes, saturating on overflow.
+    pub allocated: u64,
+    /// Smallest apparent size; `None` without files.
+    pub min: Option<u64>,
+    /// Largest apparent size; `None` without files.
+    pub max: Option<u64>,
+    /// Arithmetic mean of the apparent sizes; `None` without files.
+    pub mean: Option<f64>,
+    /// Exact nearest-rank percentiles of the apparent sizes.
+    pub percentiles: Percentiles,
+    /// Histogram bins from zero through the largest populated bin, inclusive.
+    /// Empty bins between populated ones are kept; without files the list is
+    /// empty.
+    pub bins: Vec<SizeBin>,
+    /// Effective bin width: `None` for log2 bins, `Some(width)` for fixed-width
+    /// linear bins from zero.
+    pub bin_width: Option<u64>,
+}
+
+impl SizeDistribution {
+    /// The median apparent size, which is the 50th percentile (STAT-003).
+    #[must_use]
+    pub const fn median(&self) -> Option<u64> {
+        self.percentiles.median()
+    }
+}
+
+/// Maximum number of histogram bins [`size_distribution`] returns.
+///
+/// Log2 bins never come close: a `u64` size needs at most 65 bins. A very
+/// small fixed width over a large tree could otherwise ask for billions of
+/// bins; the width is widened in that case and the effective width is reported
+/// in [`SizeDistribution::bin_width`].
+pub const MAX_BINS: usize = 4096;
+
+/// Exact nearest-rank `percent` of `sorted`, an ascending slice of apparent
+/// sizes (STAT-003).
+///
+/// Rank is `ceil(percent / 100 × n)`, clamped to `1..=n`, so the result is the
+/// element at that one-based rank. `percent = 0` therefore returns the minimum
+/// rather than an unknown value; values above 100 are treated as 100. The
+/// empty slice yields `None`.
+#[must_use]
+pub fn percentile(sorted: &[u64], percent: u8) -> Option<u64> {
+    let n = u128::try_from(sorted.len()).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let percent = u128::from(percent.min(100));
+    let rank = (percent * n).div_ceil(100).max(1);
+    let index = usize::try_from(rank.saturating_sub(1))
+        .unwrap_or(usize::MAX)
+        .min(sorted.len().saturating_sub(1));
+    sorted.get(index).copied()
+}
+
+/// Returns the size distribution of the regular files in `snapshot`
+/// (STAT-003).
+///
+/// `bin_width` selects the histogram: `None` uses log2 bins (size zero alone,
+/// then `[1]`, `[2..=3]`, `[4..=7]`, and so on), while `Some(width)` uses
+/// fixed-width linear bins from zero (`[0..=width-1]`, `[width..=2×width-1]`,
+/// …). A width of zero is treated as one. At most [`MAX_BINS`] bins are
+/// returned; a fixed width is widened when the largest size would need more,
+/// and the effective width is stored in the result.
+///
+/// The pass collects the apparent sizes into one `Vec<u64>`, sorts it, derives
+/// the exact percentiles from it and then makes a second pass over the
+/// snapshot to fill the histogram. It never sorts the snapshot as a whole.
+#[must_use]
+pub fn size_distribution(snapshot: &Snapshot, bin_width: Option<u64>) -> SizeDistribution {
+    let mut sizes = Vec::new();
+    let mut apparent = 0_u128;
+    let mut allocated = 0_u128;
+    for (_, node) in snapshot.nodes() {
+        if node.kind() != NodeKind::File {
+            continue;
+        }
+        let size = node.apparent_total();
+        sizes.push(size);
+        apparent = apparent.saturating_add(u128::from(size));
+        allocated = allocated.saturating_add(u128::from(node.alloc_total()));
+    }
+    if sizes.is_empty() {
+        return SizeDistribution {
+            bin_width: bin_width.map(|width| width.max(1)),
+            ..SizeDistribution::default()
+        };
+    }
+    sizes.sort_unstable();
+    let count = u64::try_from(sizes.len()).unwrap_or(u64::MAX);
+    let min = sizes.first().copied();
+    let max = sizes.last().copied();
+    let mean = Some(mean(apparent, count));
+    let percentiles = Percentiles {
+        p50: percentile(&sizes, 50),
+        p90: percentile(&sizes, 90),
+        p95: percentile(&sizes, 95),
+        p99: percentile(&sizes, 99),
+    };
+    let (bins, bin_width) = histogram(snapshot, max.unwrap_or(0), bin_width);
+    SizeDistribution {
+        count,
+        apparent: saturate(apparent),
+        allocated: saturate(allocated),
+        min,
+        max,
+        mean,
+        percentiles,
+        bins,
+        bin_width,
+    }
+}
+
+/// Arithmetic mean of `sum` over `count`; `count` is never zero here
+/// (STAT-003).
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a display-only mean does not need integer precision beyond f64"
+)]
+fn mean(sum: u128, count: u64) -> f64 {
+    sum as f64 / count as f64
+}
+
+/// Saturates an exact total to the public `u64` range (STAT-002, STAT-003).
+fn saturate(sum: u128) -> u64 {
+    u64::try_from(sum).unwrap_or(u64::MAX)
+}
+
+/// Builds the histogram and returns it with the effective bin width
+/// (STAT-003).
+fn histogram(snapshot: &Snapshot, max: u64, bin_width: Option<u64>) -> (Vec<SizeBin>, Option<u64>) {
+    let mut bin_width = bin_width.map(|width| width.max(1));
+    if let Some(width) = bin_width {
+        let cap = u64::try_from(MAX_BINS).unwrap_or(u64::MAX);
+        if max / width >= cap {
+            // `max / cap + 1` is the smallest width that keeps
+            // `max / width < cap`; `div_ceil` would leave it equal to `cap`
+            // when `max` is an exact multiple of `cap`.
+            bin_width = Some((max / cap).saturating_add(1).max(1));
+        }
+    }
+    let max_index = bin_index(max, bin_width);
+    let len = usize::try_from(max_index.saturating_add(1))
+        .unwrap_or(MAX_BINS)
+        .min(MAX_BINS);
+    let mut bins: Vec<SizeBin> = (0..len)
+        .map(|index| {
+            let index = u64::try_from(index).unwrap_or(u64::MAX);
+            let (lower, upper) = bin_range(index, bin_width);
+            SizeBin {
+                lower,
+                upper,
+                ..SizeBin::default()
+            }
+        })
+        .collect();
+    for (_, node) in snapshot.nodes() {
+        if node.kind() != NodeKind::File {
+            continue;
+        }
+        let apparent = node.apparent_total();
+        let index = usize::try_from(bin_index(apparent, bin_width))
+            .unwrap_or(usize::MAX)
+            .min(len.saturating_sub(1));
+        if let Some(bin) = bins.get_mut(index) {
+            bin.add_file(node.alloc_total(), apparent);
+        }
+    }
+    (bins, bin_width)
+}
+
+/// Index of the bin containing `size`; zero is its own log2 bin (STAT-003).
+fn bin_index(size: u64, bin_width: Option<u64>) -> u64 {
+    bin_width.map_or_else(
+        || {
+            if size == 0 {
+                0
+            } else {
+                u64::from(64 - size.leading_zeros())
+            }
+        },
+        |width| size / width.max(1),
+    )
+}
+
+/// Inclusive bounds of the bin at `index` (STAT-003).
+fn bin_range(index: u64, bin_width: Option<u64>) -> (u64, u64) {
+    bin_width.map_or_else(
+        || {
+            if index == 0 {
+                (0, 0)
+            } else if index >= 64 {
+                (1_u64 << 63, u64::MAX)
+            } else {
+                let lower = 1_u64 << (index - 1);
+                (lower, (lower << 1) - 1)
+            }
+        },
+        |width| {
+            let width = width.max(1);
+            let lower = index.saturating_mul(width);
+            (lower, lower.saturating_add(width - 1))
+        },
+    )
 }
 
 /// One entry of a largest list.
@@ -879,5 +1154,425 @@ mod tests {
                 .collect::<Vec<_>>(),
             [OsString::from("d")]
         );
+    }
+
+    /// A snapshot with one regular file per `(allocated, apparent)` pair.
+    fn snapshot_with_files(files: &[(u64, u64)]) -> Snapshot {
+        let mut builder =
+            SnapshotBuilder::new(PathBuf::from("/sizes"), UNIX_EPOCH, Capabilities::default());
+        let count = u32::try_from(files.len()).unwrap();
+        let allocated = files
+            .iter()
+            .map(|(allocated, _)| *allocated)
+            .fold(0_u64, u64::saturating_add);
+        let apparent = files
+            .iter()
+            .map(|(_, apparent)| *apparent)
+            .fold(0_u64, u64::saturating_add);
+        let root = builder
+            .push_node(
+                OsStr::new("sizes"),
+                NodeSpec {
+                    parent: None,
+                    subtree_len: u32::try_from(files.len()).unwrap().saturating_add(1),
+                    kind: NodeKind::Dir,
+                    alloc_total: allocated,
+                    apparent_total: apparent,
+                    files: count,
+                    dirs: 1,
+                    inodes: count,
+                    ..NodeSpec::dir()
+                },
+            )
+            .unwrap();
+        let mut file_ids = vec![(root, FileId::new(1, 1))];
+        for (index, (allocated, apparent)) in files.iter().enumerate() {
+            let name = format!("f{index}");
+            let id = builder
+                .push_node(
+                    OsStr::new(&name),
+                    NodeSpec {
+                        parent: Some(root),
+                        alloc_total: *allocated,
+                        apparent_total: *apparent,
+                        ..NodeSpec::file()
+                    },
+                )
+                .unwrap();
+            let inode = u64::try_from(index).unwrap().saturating_add(2);
+            file_ids.push((id, FileId::new(1, inode)));
+        }
+        builder.set_file_ids(SideTable::from_rows(file_ids));
+        builder.build().unwrap()
+    }
+
+    fn brute_percentile(sorted: &[u64], percent: u8) -> Option<u64> {
+        if sorted.is_empty() {
+            return None;
+        }
+        let n = u128::try_from(sorted.len()).unwrap();
+        let numerator = u128::from(percent.min(100)) * n;
+        let rank = numerator.div_ceil(100).max(1);
+        let index = usize::try_from(rank.saturating_sub(1))
+            .unwrap()
+            .min(sorted.len().saturating_sub(1));
+        Some(sorted[index])
+    }
+
+    fn brute_distribution(files: &[(u64, u64)], bin_width: Option<u64>) -> SizeDistribution {
+        let mut sizes: Vec<u64> = files.iter().map(|(_, apparent)| *apparent).collect();
+        sizes.sort_unstable();
+        if sizes.is_empty() {
+            return SizeDistribution {
+                bin_width: bin_width.map(|width| width.max(1)),
+                ..SizeDistribution::default()
+            };
+        }
+        let count = u64::try_from(sizes.len()).unwrap();
+        let apparent = sizes.iter().copied().map(u128::from).sum::<u128>();
+        let allocated = files
+            .iter()
+            .map(|(allocated, _)| u128::from(*allocated))
+            .sum::<u128>();
+        let max = *sizes.last().unwrap();
+        let (ranges, effective_width) = bin_width.map_or_else(
+            || {
+                let mut ranges = vec![(0_u64, 0_u64)];
+                let mut lower = 1_u64;
+                while lower <= max {
+                    let upper = lower.saturating_mul(2).saturating_sub(1);
+                    ranges.push((lower, upper));
+                    if upper == u64::MAX {
+                        break;
+                    }
+                    lower = upper.saturating_add(1);
+                }
+                (ranges, None)
+            },
+            |width| {
+                let width = width.max(1);
+                let mut ranges = Vec::new();
+                let mut lower = 0_u64;
+                loop {
+                    let upper = lower.saturating_add(width - 1);
+                    ranges.push((lower, upper));
+                    if upper >= max {
+                        break;
+                    }
+                    lower = upper.saturating_add(1);
+                }
+                (ranges, Some(width))
+            },
+        );
+        let mut bins: Vec<SizeBin> = ranges
+            .iter()
+            .map(|(lower, upper)| SizeBin {
+                lower: *lower,
+                upper: *upper,
+                ..SizeBin::default()
+            })
+            .collect();
+        for (allocated, apparent) in files {
+            let index = ranges
+                .iter()
+                .position(|(lower, upper)| (*lower..=*upper).contains(apparent))
+                .unwrap();
+            bins[index].add_file(*allocated, *apparent);
+        }
+        SizeDistribution {
+            count,
+            apparent: u64::try_from(apparent).unwrap_or(u64::MAX),
+            allocated: u64::try_from(allocated).unwrap_or(u64::MAX),
+            min: sizes.first().copied(),
+            max: sizes.last().copied(),
+            mean: Some(mean(apparent, count)),
+            percentiles: Percentiles {
+                p50: brute_percentile(&sizes, 50),
+                p90: brute_percentile(&sizes, 90),
+                p95: brute_percentile(&sizes, 95),
+                p99: brute_percentile(&sizes, 99),
+            },
+            bins,
+            bin_width: effective_width,
+        }
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn empty_snapshot_has_unknown_summary_and_no_bins() {
+        let snapshot = snapshot_with_files(&[]);
+        let got = size_distribution(&snapshot, None);
+        assert_eq!(got.count, 0);
+        assert_eq!(got.apparent, 0);
+        assert_eq!(got.allocated, 0);
+        assert_eq!(got.min, None, "an unknown minimum is not zero");
+        assert_eq!(got.max, None, "an unknown maximum is not zero");
+        assert_eq!(got.mean, None, "an unknown mean is not zero");
+        assert_eq!(got.median(), None);
+        assert_eq!(
+            got.percentiles,
+            Percentiles {
+                p50: None,
+                p90: None,
+                p95: None,
+                p99: None,
+            }
+        );
+        assert!(got.bins.is_empty(), "there is no size axis without files");
+        assert_eq!(got.bin_width, None);
+
+        let fixed = size_distribution(&snapshot, Some(100));
+        assert_eq!(fixed.bin_width, Some(100), "the bin mode is still known");
+        assert_eq!(fixed.bins, Vec::<SizeBin>::new());
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn zero_sizes_are_their_own_log2_bin_and_large_sizes_saturate() {
+        let snapshot = snapshot_with_files(&[(0, 0), (1, 1), (u64::MAX, u64::MAX)]);
+        let got = size_distribution(&snapshot, None);
+        assert_eq!(got.count, 3);
+        assert_eq!(got.min, Some(0));
+        assert_eq!(got.max, Some(u64::MAX));
+        assert_eq!(got.median(), Some(1));
+        assert_eq!(
+            got.bins[0],
+            SizeBin {
+                lower: 0,
+                upper: 0,
+                count: 1,
+                allocated: 0,
+                apparent: 0,
+            }
+        );
+        assert_eq!(
+            got.bins[1],
+            SizeBin {
+                lower: 1,
+                upper: 1,
+                count: 1,
+                allocated: 1,
+                apparent: 1,
+            }
+        );
+        assert_eq!(
+            got.bins.last().copied(),
+            Some(SizeBin {
+                lower: 1_u64 << 63,
+                upper: u64::MAX,
+                count: 1,
+                allocated: u64::MAX,
+                apparent: u64::MAX,
+            })
+        );
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn log2_bins_use_inclusive_power_of_two_bounds() {
+        let files = [0_u64, 1, 2, 3, 4, 7, 8, 9]
+            .map(|size| (size, size))
+            .to_vec();
+        let got = size_distribution(&snapshot_with_files(&files), None);
+        assert_eq!(
+            got.bins,
+            [
+                SizeBin {
+                    lower: 0,
+                    upper: 0,
+                    count: 1,
+                    allocated: 0,
+                    apparent: 0,
+                },
+                SizeBin {
+                    lower: 1,
+                    upper: 1,
+                    count: 1,
+                    allocated: 1,
+                    apparent: 1,
+                },
+                SizeBin {
+                    lower: 2,
+                    upper: 3,
+                    count: 2,
+                    allocated: 5,
+                    apparent: 5,
+                },
+                SizeBin {
+                    lower: 4,
+                    upper: 7,
+                    count: 2,
+                    allocated: 11,
+                    apparent: 11,
+                },
+                SizeBin {
+                    lower: 8,
+                    upper: 15,
+                    count: 2,
+                    allocated: 17,
+                    apparent: 17,
+                },
+            ]
+        );
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn fixed_width_bins_keep_empty_bins_and_width_one_separates_sizes() {
+        let files = [(2_u64, 2_u64), (9, 9)].to_vec();
+        let got = size_distribution(&snapshot_with_files(&files), Some(4));
+        assert_eq!(got.bin_width, Some(4));
+        assert_eq!(
+            got.bins,
+            [
+                SizeBin {
+                    lower: 0,
+                    upper: 3,
+                    count: 1,
+                    allocated: 2,
+                    apparent: 2,
+                },
+                SizeBin {
+                    lower: 4,
+                    upper: 7,
+                    count: 0,
+                    allocated: 0,
+                    apparent: 0,
+                },
+                SizeBin {
+                    lower: 8,
+                    upper: 11,
+                    count: 1,
+                    allocated: 9,
+                    apparent: 9,
+                },
+            ],
+            "the empty bin between the populated ones is kept"
+        );
+
+        let files = [(3_u64, 3_u64), (5, 5)].to_vec();
+        let got = size_distribution(&snapshot_with_files(&files), Some(1));
+        assert_eq!(got.bin_width, Some(1));
+        assert_eq!(
+            got.bins
+                .iter()
+                .map(|bin| (bin.lower, bin.upper, bin.count))
+                .collect::<Vec<_>>(),
+            [
+                (0, 0, 0),
+                (1, 1, 0),
+                (2, 2, 0),
+                (3, 3, 1),
+                (4, 4, 0),
+                (5, 5, 1),
+            ],
+            "width one gives one bin per apparent size"
+        );
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn exact_multiple_of_the_cap_still_widens_and_keeps_the_maximum() {
+        let cap = u64::try_from(MAX_BINS).unwrap();
+        // `max == MAX_BINS * width` is the boundary where the previous
+        // `div_ceil` widening left `max / width == MAX_BINS`.
+        for (width, max) in [(1_u64, cap), (3, cap * 3), (4096, cap * 4096)] {
+            let files = [(7_u64, 0_u64), (11, width), (13, max)];
+            let got = size_distribution(&snapshot_with_files(&files), Some(width));
+            assert_eq!(
+                got.bin_width,
+                Some(width + 1),
+                "width {width} with max {max} widens beyond the cap"
+            );
+            assert!(
+                got.bins.len() <= MAX_BINS,
+                "width {width}: {} bins exceed the cap",
+                got.bins.len()
+            );
+            let last = got.bins.last().unwrap();
+            assert!(
+                last.lower <= max && max <= last.upper,
+                "width {width}: the last bin {:?} must contain the maximum {max}",
+                (last.lower, last.upper)
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.count).sum::<u64>(),
+                3,
+                "width {width}: every file is counted exactly once"
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.apparent).sum::<u64>(),
+                max + width,
+                "width {width}: every file's apparent size is counted exactly once"
+            );
+            assert_eq!(
+                got.bins.iter().map(|bin| bin.allocated).sum::<u64>(),
+                31,
+                "width {width}: every file's allocated size is counted exactly once"
+            );
+        }
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn percentiles_are_exact_nearest_rank_and_p0_is_the_minimum() {
+        let sorted = [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(percentile(&sorted, 0), Some(1));
+        assert_eq!(percentile(&sorted, 50), Some(5));
+        assert_eq!(percentile(&sorted, 90), Some(9));
+        assert_eq!(percentile(&sorted, 95), Some(10));
+        assert_eq!(percentile(&sorted, 99), Some(10));
+        assert_eq!(percentile(&sorted, 100), Some(10));
+        assert_eq!(percentile(&sorted, 200), Some(10), "above 100 clamps");
+        assert_eq!(percentile(&[], 50), None);
+
+        let got = size_distribution(
+            &snapshot_with_files(&[(1, 1), (2, 2), (3, 3), (4, 4)]),
+            None,
+        );
+        assert_eq!(got.median(), Some(2), "rank 2 of 4 is the lower middle");
+        assert_eq!(got.percentiles.p90, Some(4));
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn summary_values_use_the_apparent_size_of_each_file() {
+        // Allocated differs from apparent, so the size basis is observable.
+        let files = [(100_u64, 1_u64), (200, 2), (300, 6)];
+        let got = size_distribution(&snapshot_with_files(&files), None);
+        assert_eq!(got.count, 3);
+        assert_eq!(got.apparent, 9);
+        assert_eq!(got.allocated, 600);
+        assert_eq!(got.min, Some(1));
+        assert_eq!(got.max, Some(6));
+        assert_eq!(got.mean, Some(3.0));
+        assert_eq!(got.median(), Some(2));
+        assert_eq!(
+            got.bins
+                .iter()
+                .map(|bin| (bin.lower, bin.upper, bin.apparent, bin.allocated))
+                .collect::<Vec<_>>(),
+            [(0, 0, 0, 0), (1, 1, 1, 100), (2, 3, 2, 200), (4, 7, 6, 300),]
+        );
+    }
+
+    // covers: STAT-003
+    #[test]
+    fn distribution_matches_brute_force_on_random_trees() {
+        for seed in 0..64_u64 {
+            let snapshot = random_snapshot(seed);
+            let files: Vec<(u64, u64)> = snapshot
+                .nodes()
+                .filter(|(_, node)| node.kind() == NodeKind::File)
+                .map(|(_, node)| (node.alloc_total(), node.apparent_total()))
+                .collect();
+            for width in [None, Some(1_u64), Some(3), Some(64), Some(4096)] {
+                assert_eq!(
+                    size_distribution(&snapshot, width),
+                    brute_distribution(&files, width),
+                    "seed {seed}, width {width:?}"
+                );
+            }
+        }
     }
 }

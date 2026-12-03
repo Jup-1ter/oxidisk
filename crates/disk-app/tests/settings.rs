@@ -87,6 +87,7 @@ fn settings_round_trip_and_restore_the_ui_state() {
     app.handle(Command::SetMetric(Metric::Files));
     app.handle(Command::SetColourScheme(ColourScheme::Age));
     app.handle(Command::SetTheme(Theme::Dark));
+    app.handle(Command::SetSizeBinWidth(Some(4096)));
     assert!(app.set_category("foo", Category::Cache));
     assert!(!app.set_category("", Category::Cache));
     assert!(!app.set_category("this-extension-is-too-long", Category::Cache));
@@ -100,6 +101,7 @@ fn settings_round_trip_and_restore_the_ui_state() {
     assert_eq!(loaded.metric, Metric::Files);
     assert_eq!(loaded.colour, ColourScheme::Age);
     assert_eq!(loaded.theme, Theme::Dark);
+    assert_eq!(loaded.size_bin_width, Some(4096));
     assert_eq!(loaded.categories.get("foo"), Some(&Category::Cache));
     assert_eq!(loaded.categories.len(), 1, "only overrides are stored");
 
@@ -107,6 +109,7 @@ fn settings_round_trip_and_restore_the_ui_state() {
     assert_eq!(restored.state().map.metric, Metric::Files);
     assert_eq!(restored.state().map.colour, ColourScheme::Age);
     assert_eq!(restored.state().theme, Theme::Dark);
+    assert_eq!(restored.state().settings.size_bin_width, Some(4096));
     assert_eq!(restored.categories().category_of(b"x.foo"), Category::Cache);
 }
 

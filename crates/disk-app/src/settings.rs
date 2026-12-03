@@ -32,6 +32,25 @@ pub const MIN_TOP_N: usize = 1;
 /// Largest supported number of entries of the largest lists (STAT-001).
 pub const MAX_TOP_N: usize = 1000;
 
+/// Smallest supported fixed histogram bin width, in apparent bytes
+/// (STAT-003).
+pub const MIN_SIZE_BIN_WIDTH: u64 = 1;
+
+/// Default width used by the UI when switching from log2 to fixed-width bins
+/// (STAT-003).
+pub const DEFAULT_FIXED_SIZE_BIN_WIDTH: u64 = 1024;
+
+/// Clamps a fixed histogram bin width to at least [`MIN_SIZE_BIN_WIDTH`]
+/// (STAT-003).
+#[must_use]
+pub const fn clamp_size_bin_width(width: u64) -> u64 {
+    if width < MIN_SIZE_BIN_WIDTH {
+        MIN_SIZE_BIN_WIDTH
+    } else {
+        width
+    }
+}
+
 /// Clamps `top_n` to the supported `MIN_TOP_N..=MAX_TOP_N` range (STAT-001).
 #[must_use]
 pub const fn clamp_top_n(top_n: usize) -> usize {
@@ -57,6 +76,12 @@ pub struct Settings {
     /// Number of entries of the largest files and directories lists
     /// (STAT-001); clamped to `MIN_TOP_N..=MAX_TOP_N` when loaded and set.
     pub top_n: usize,
+    /// Size distribution histogram bin width in apparent bytes (STAT-003).
+    ///
+    /// `None` (the default) uses log2 bins; `Some(width)` uses fixed-width
+    /// linear bins from zero. The width is clamped to at least
+    /// [`MIN_SIZE_BIN_WIDTH`] when loaded and set.
+    pub size_bin_width: Option<u64>,
     /// Extension to category overrides for the Type scheme (MAP-008).
     pub categories: BTreeMap<String, Category>,
     /// Package extension overrides (MAC-004): `true` adds an extension,
@@ -79,6 +104,7 @@ impl Default for Settings {
             colour: ColourScheme::default(),
             theme: Theme::default(),
             top_n: DEFAULT_TOP_N,
+            size_bin_width: None,
             categories: BTreeMap::new(),
             package_extensions: BTreeMap::new(),
             managed_regions: Vec::new(),
@@ -100,6 +126,7 @@ impl Settings {
             Ok(text) => toml::from_str::<Self>(&text)
                 .map(|mut settings| {
                     settings.top_n = clamp_top_n(settings.top_n);
+                    settings.size_bin_width = settings.size_bin_width.map(clamp_size_bin_width);
                     settings
                 })
                 .map_err(SettingsError::Parse),
@@ -237,6 +264,7 @@ mod tests {
             colour: ColourScheme::Age,
             theme: Theme::Dark,
             top_n: 7,
+            size_bin_width: Some(4096),
             categories: BTreeMap::from([("foo".to_owned(), Category::Cache)]),
             package_extensions: BTreeMap::from([("mybundle".to_owned(), true)]),
             managed_regions: Vec::new(),
@@ -270,6 +298,28 @@ mod tests {
 
         std::fs::write(&path, "top_n = 7\n").unwrap();
         assert_eq!(Settings::load(&path).unwrap().top_n, 7);
+    }
+
+    // covers: STAT-003, CFG-001
+    #[test]
+    fn size_bin_width_defaults_to_log2_and_clamps_on_load() {
+        assert_eq!(Settings::default().size_bin_width, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        std::fs::write(&path, "metric = \"apparent\"\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().size_bin_width, None);
+
+        std::fs::write(&path, "size_bin_width = 0\n").unwrap();
+        assert_eq!(
+            Settings::load(&path).unwrap().size_bin_width,
+            Some(MIN_SIZE_BIN_WIDTH)
+        );
+
+        std::fs::write(&path, "size_bin_width = 4096\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().size_bin_width, Some(4096));
     }
 
     // covers: CFG-001

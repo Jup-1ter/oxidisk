@@ -18,11 +18,12 @@ use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
     App, ColourScheme, Command, Direction, Marks, Method, Metric, Order, Outcome, Pane, Plan,
-    PlanItem, Platform, Report, Review, ScanStatus, SelectMode, Theme, Waker, Warning,
+    PlanItem, Platform, Report, Review, ScanStatus, SelectMode, SizeDistributionState, Theme,
+    Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
-use disk_core::stats::{LargestEntry, Stats};
+use disk_core::stats::{LargestEntry, SizeDistribution, Stats};
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
@@ -427,6 +428,8 @@ impl Gui {
         let snapshot = self.app.state().snapshot.clone();
         let extensions = self.app.extensions().clone();
         let categories = self.app.category_stats().clone();
+        let size_distribution = self.app.size_distribution().clone();
+        let size_bin_width = self.app.state().settings.size_bin_width;
         let extension_rows = extensions
             .entries
             .iter()
@@ -463,6 +466,8 @@ impl Gui {
                     snapshot.as_deref(),
                     &mut commands,
                 );
+                ui.separator();
+                size_distribution_section(ui, &size_distribution, size_bin_width, &mut commands);
             });
         if !open {
             self.show_statistics = false;
@@ -1512,6 +1517,201 @@ fn largest_list(
                 }
             }
         });
+}
+
+/// On-demand size distribution controls, summary values and histogram
+/// (STAT-003).
+fn size_distribution_section(
+    ui: &mut egui::Ui,
+    state: &SizeDistributionState,
+    selected_width: Option<u64>,
+    commands: &mut Vec<Command>,
+) {
+    size_distribution_controls(ui, state, selected_width, commands);
+    if let Some(error) = &state.error {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            text::with_detail(text::en(text::Msg::SizeDistributionFailed), error),
+        );
+    }
+    let Some(distribution) = state.distribution.as_ref() else {
+        if !state.loading && state.error.is_none() {
+            ui.label(text::en(text::Msg::NotComputed));
+        }
+        return;
+    };
+    size_distribution_summary(ui, distribution);
+    ui.add_space(4.0);
+    ui.heading(text::en(text::Msg::Histogram));
+    size_distribution_histogram(ui, distribution);
+}
+
+/// Compute/refresh button, bin-mode control and loading indicator (STAT-003).
+fn size_distribution_controls(
+    ui: &mut egui::Ui,
+    state: &SizeDistributionState,
+    selected_width: Option<u64>,
+    commands: &mut Vec<Command>,
+) {
+    ui.heading(text::en(text::Msg::SizeDistribution));
+    ui.horizontal_wrapped(|ui| {
+        let label = if state.distribution.is_some() {
+            text::en(text::Msg::Refresh)
+        } else {
+            text::en(text::Msg::Compute)
+        };
+        if ui.button(label).clicked() {
+            commands.push(Command::ComputeSizeDistribution);
+        }
+        let mut log2 = selected_width.is_none();
+        if ui
+            .checkbox(&mut log2, text::en(text::Msg::Log2Bins))
+            .changed()
+        {
+            commands.push(Command::SetSizeBinWidth(if log2 {
+                None
+            } else {
+                Some(disk_app::settings::DEFAULT_FIXED_SIZE_BIN_WIDTH)
+            }));
+        }
+        if !log2 {
+            ui.label(text::en(text::Msg::BinWidth));
+            let mut width =
+                selected_width.unwrap_or(disk_app::settings::DEFAULT_FIXED_SIZE_BIN_WIDTH);
+            let response = ui.add(
+                egui::DragValue::new(&mut width)
+                    .range(disk_app::settings::MIN_SIZE_BIN_WIDTH..=u64::MAX)
+                    .suffix(" B"),
+            );
+            if response.changed() {
+                commands.push(Command::SetSizeBinWidth(Some(width)));
+            }
+        }
+        if state.loading {
+            ui.spinner();
+            ui.label(text::en(text::Msg::Computing));
+        }
+    });
+}
+
+/// Count, byte totals and percentile values of a computed distribution
+/// (STAT-003).
+fn size_distribution_summary(ui: &mut egui::Ui, distribution: &SizeDistribution) {
+    let count = distribution.count.to_string();
+    let apparent = format::bytes(distribution.apparent);
+    let allocated = format::bytes(distribution.allocated);
+    let minimum = optional_bytes(distribution.min);
+    let maximum = optional_bytes(distribution.max);
+    let mean = distribution.mean.map_or_else(
+        || text::en(text::Msg::Unknown).to_owned(),
+        format::mean_bytes,
+    );
+    let p50 = optional_bytes(distribution.median());
+    let p90 = optional_bytes(distribution.percentiles.p90);
+    let p95 = optional_bytes(distribution.percentiles.p95);
+    let p99 = optional_bytes(distribution.percentiles.p99);
+    egui::Grid::new("size-distribution-summary")
+        .num_columns(4)
+        .striped(true)
+        .show(ui, |ui| {
+            summary_pair(ui, text::en(text::Msg::Count), &count);
+            summary_pair(ui, text::en(text::Msg::Apparent), &apparent);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Allocated), &allocated);
+            summary_pair(ui, text::en(text::Msg::Minimum), &minimum);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Maximum), &maximum);
+            summary_pair(ui, text::en(text::Msg::Mean), &mean);
+            ui.end_row();
+            summary_pair(ui, &text::percentile(50), &p50);
+            summary_pair(ui, &text::percentile(90), &p90);
+            ui.end_row();
+            summary_pair(ui, &text::percentile(95), &p95);
+            summary_pair(ui, &text::percentile(99), &p99);
+            ui.end_row();
+        });
+}
+
+/// Scrollable histogram rows with a text bar per bin (STAT-003).
+fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistribution) {
+    if distribution.bins.is_empty() {
+        ui.label(text::en(text::Msg::Unknown));
+        return;
+    }
+    let max_apparent = distribution
+        .bins
+        .iter()
+        .map(|bin| bin.apparent)
+        .max()
+        .unwrap_or(0);
+    egui::ScrollArea::vertical()
+        .id_salt("size-distribution-histogram")
+        .max_height(220.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("size-distribution-bins")
+                .num_columns(5)
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in [
+                        text::Msg::Size,
+                        text::Msg::Count,
+                        text::Msg::Apparent,
+                        text::Msg::Allocated,
+                        text::Msg::Share,
+                    ] {
+                        ui.strong(text::en(heading));
+                    }
+                    ui.end_row();
+                    for bin in &distribution.bins {
+                        ui.label(text::size_range(
+                            &format::bytes(bin.lower),
+                            &format::bytes(bin.upper),
+                        ));
+                        ui.label(bin.count.to_string());
+                        ui.label(format::bytes(bin.apparent));
+                        ui.label(format::bytes(bin.allocated));
+                        let share = Stats::percentage(bin.apparent, distribution.apparent);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(text_bar(bin.apparent, max_apparent))
+                                    .monospace(),
+                            );
+                            ui.label(format::percentage(share));
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// One label/value pair in the size distribution summary grid (STAT-003).
+fn summary_pair(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.label(label);
+    ui.strong(value);
+}
+
+/// A byte value or the unknown marker (STAT-003).
+fn optional_bytes(value: Option<u64>) -> String {
+    value.map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::bytes)
+}
+
+/// A fixed-width text bar for one histogram bin (STAT-003).
+fn text_bar(value: u64, max: u64) -> String {
+    const WIDTH: usize = 20;
+    let width = u128::try_from(WIDTH).unwrap_or(128);
+    let filled = if max == 0 {
+        0
+    } else {
+        usize::try_from(u128::from(value) * width / u128::from(max))
+            .unwrap_or(WIDTH)
+            .min(WIDTH)
+    };
+    let mut bar = String::with_capacity(WIDTH * 3);
+    for index in 0..WIDTH {
+        bar.push(if index < filled { '█' } else { ' ' });
+    }
+    bar
 }
 
 /// One scrollable statistics table; every row navigates to its file

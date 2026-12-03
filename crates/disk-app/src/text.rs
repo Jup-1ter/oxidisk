@@ -99,6 +99,39 @@ pub enum Msg {
     Categories,
     /// Statistics window: number of files in a row.
     Count,
+    /// Statistics window: size distribution heading (STAT-003).
+    SizeDistribution,
+    /// Statistics window: button that computes or refreshes the size
+    /// distribution.
+    Compute,
+    /// Statistics window: refresh an existing size distribution.
+    Refresh,
+    /// Statistics window: log2 histogram bins.
+    Log2Bins,
+    /// Statistics window: fixed histogram bin width.
+    FixedBins,
+    /// Statistics window: width of a fixed histogram bin.
+    BinWidth,
+    /// Size distribution: minimum apparent size.
+    Minimum,
+    /// Size distribution: maximum apparent size.
+    Maximum,
+    /// Size distribution: arithmetic mean.
+    Mean,
+    /// Size distribution: median.
+    Median,
+    /// Size distribution: histogram heading.
+    Histogram,
+    /// Size distribution: histogram bin range.
+    Size,
+    /// Size distribution: relative bar in a histogram row.
+    Share,
+    /// Size distribution: not computed yet.
+    NotComputed,
+    /// Size distribution: computation failed.
+    SizeDistributionFailed,
+    /// Size distribution: computation is in progress.
+    Computing,
     /// Toolbar: open the cleanup review.
     Review,
     /// Tooltip of the review button.
@@ -334,6 +367,22 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Extensions => "Extensions",
         Msg::Categories => "Categories",
         Msg::Count => "Count",
+        Msg::SizeDistribution => "Size distribution",
+        Msg::Compute => "Compute",
+        Msg::Refresh => "Refresh",
+        Msg::Log2Bins => "Log2 bins",
+        Msg::FixedBins => "Fixed width",
+        Msg::BinWidth => "Bin width",
+        Msg::Minimum => "Minimum",
+        Msg::Maximum => "Maximum",
+        Msg::Mean => "Mean",
+        Msg::Median => "Median",
+        Msg::Histogram => "Histogram",
+        Msg::Size => "Size",
+        Msg::Share => "Share",
+        Msg::NotComputed => "Not computed",
+        Msg::SizeDistributionFailed => "Could not compute the size distribution.",
+        Msg::Computing => "Computing…",
         Msg::Review => "Review…",
         Msg::ReviewHint => "Review the marked items before deleting them",
         Msg::Mark => "Mark for deletion",
@@ -522,6 +571,19 @@ pub fn counts(files: u64, directories: u64, errors: u64) -> String {
 #[must_use]
 pub fn sizes(apparent: &str, allocated: &str) -> String {
     format!("{apparent} apparent, {allocated} allocated")
+}
+
+/// The label of one percentile, for example `p90` (STAT-003).
+#[must_use]
+pub fn percentile(percent: u8) -> String {
+    format!("p{percent}")
+}
+
+/// An inclusive histogram bin range, for example `<lower>–<upper>`
+/// (STAT-003).
+#[must_use]
+pub fn size_range(lower: &str, upper: &str) -> String {
+    format!("{lower}–{upper}")
 }
 
 /// `<filesystem> at <mount point>`.
