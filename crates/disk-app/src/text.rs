@@ -50,6 +50,18 @@ pub enum Msg {
     SettingsSaveFailed,
     /// The settings file could not be read or parsed.
     SettingsLoadFailed,
+    /// A snapshot was written to a `.dascan` file (SAVE-001).
+    SnapshotSaved,
+    /// A `.dascan` snapshot was loaded and installed (SAVE-001).
+    SnapshotLoaded,
+    /// A snapshot could not be written.
+    SnapshotSaveFailed,
+    /// A snapshot file could not be read or is invalid.
+    SnapshotLoadFailed,
+    /// Another snapshot save or load is still running.
+    SnapshotBusy,
+    /// A snapshot cannot be loaded while a scan, refresh or cleanup runs.
+    CannotLoadSnapshot,
     /// The user catalog could not be read or parsed; the built-in rules are
     /// used.
     CatalogLoadFailed,
@@ -97,6 +109,18 @@ pub enum Msg {
     Scan,
     /// Toolbar: cancel the running scan.
     Cancel,
+    /// Toolbar: save the current snapshot to a `.dascan` file (SAVE-001).
+    SaveSnapshot,
+    /// Tooltip of the save-snapshot button.
+    SaveSnapshotHint,
+    /// Toolbar: load a `.dascan` snapshot file (SAVE-001).
+    LoadSnapshot,
+    /// Tooltip of the load-snapshot button.
+    LoadSnapshotHint,
+    /// File dialog: filter name for `.dascan` files.
+    SnapshotFileFilter,
+    /// File dialog: suggested name of a new snapshot file.
+    SnapshotFileName,
     /// Toolbar: go back in the navigation history.
     BackHint,
     /// Toolbar: go forward in the navigation history.
@@ -449,6 +473,14 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SettingsSaved => "Settings saved.",
         Msg::SettingsSaveFailed => "Could not save the settings.",
         Msg::SettingsLoadFailed => "Could not load the settings; using defaults.",
+        Msg::SnapshotSaved => "Snapshot saved.",
+        Msg::SnapshotLoaded => "Snapshot loaded.",
+        Msg::SnapshotSaveFailed => "Could not save the snapshot.",
+        Msg::SnapshotLoadFailed => "Could not load the snapshot.",
+        Msg::SnapshotBusy => "A snapshot save or load is already running.",
+        Msg::CannotLoadSnapshot => {
+            "The snapshot cannot be loaded while a scan, refresh or cleanup is running."
+        }
         Msg::CatalogLoadFailed => "Could not load the catalog; using built-in rules.",
         Msg::Catalog => "Catalog",
         Msg::CatalogNoSnapshot => "Scan a directory to see known-location matches.",
@@ -475,6 +507,12 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::MenuView => "View",
         Msg::Scan => "Scan",
         Msg::Cancel => "Cancel",
+        Msg::SaveSnapshot => "Save snapshot…",
+        Msg::SaveSnapshotHint => "Save the current snapshot to a .dascan file",
+        Msg::LoadSnapshot => "Load snapshot…",
+        Msg::LoadSnapshotHint => "Open a .dascan snapshot file",
+        Msg::SnapshotFileFilter => "Disk Analyzer snapshot",
+        Msg::SnapshotFileName => "scan.dascan",
         Msg::BackHint => "Back (Alt+Left)",
         Msg::ForwardHint => "Forward (Alt+Right)",
         Msg::RevealHint => "Show the selection in the system file manager",

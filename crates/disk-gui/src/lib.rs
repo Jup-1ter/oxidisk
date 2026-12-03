@@ -419,6 +419,29 @@ impl Gui {
         }
     }
 
+    /// Asks for a `.dascan` path and starts saving the snapshot (SAVE-001).
+    fn save_snapshot(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+            .set_file_name(text::en(text::Msg::SnapshotFileName))
+            .save_file()
+        else {
+            return;
+        };
+        self.app.handle(Command::SaveSnapshot(path));
+    }
+
+    /// Asks for a `.dascan` path and starts loading it (SAVE-001).
+    fn load_snapshot(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.app.handle(Command::LoadSnapshot(path));
+    }
+
     /// Applies the app's theme to egui and to the native window (UX-001).
     ///
     /// egui works in points with `pixels_per_point`, so the same code draws
@@ -818,7 +841,7 @@ impl Gui {
                 if ui.button(text::en(text::Msg::ChooseDirectory)).clicked() {
                     self.choose_directory();
                 }
-                let (running, can_scan, back, forward, can_reveal) = {
+                let (running, can_scan, back, forward, can_reveal, can_save, persist_pending) = {
                     let state = self.app.state();
                     (
                         matches!(state.scan, ScanStatus::Running { .. }),
@@ -826,6 +849,8 @@ impl Gui {
                         state.history.can_go_back(),
                         state.history.can_go_forward(),
                         !state.selection.is_empty(),
+                        state.snapshot.is_some(),
+                        self.app.persist_pending(),
                     )
                 };
                 if running {
@@ -837,6 +862,26 @@ impl Gui {
                     .clicked()
                 {
                     self.app.handle(Command::StartScan);
+                }
+                if ui
+                    .add_enabled(
+                        can_save && !persist_pending,
+                        egui::Button::new(text::en(text::Msg::SaveSnapshot)),
+                    )
+                    .on_hover_text(text::en(text::Msg::SaveSnapshotHint))
+                    .clicked()
+                {
+                    self.save_snapshot();
+                }
+                if ui
+                    .add_enabled(
+                        !persist_pending,
+                        egui::Button::new(text::en(text::Msg::LoadSnapshot)),
+                    )
+                    .on_hover_text(text::en(text::Msg::LoadSnapshotHint))
+                    .clicked()
+                {
+                    self.load_snapshot();
                 }
                 ui.separator();
                 if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {

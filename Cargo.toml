@@ -13,6 +13,7 @@ publish = false
 disk-app = { path = "crates/disk-app" }
 disk-cleanup = { path = "crates/disk-cleanup" }
 disk-core = { path = "crates/disk-core" }
+disk-persist = { path = "crates/disk-persist" }
 disk-platform-linux = { path = "crates/disk-platform-linux" }
 disk-platform-macos = { path = "crates/disk-platform-macos" }
 disk-platform-unix = { path = "crates/disk-platform-unix" }
@@ -38,6 +39,9 @@ tracing = "0.1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 ctrlc = { version = "3", features = ["termination"] }
 serde = { version = "1", features = ["derive"] }
+# Saved .dascan payload (ADR-0012).
+postcard = { version = "1", features = ["use-std"] }
+zstd = "0.13"
 serde_json = "1"
 toml = "0.9"
 # GUI front end (disk-gui only, ADR-0008). Default features are off so the

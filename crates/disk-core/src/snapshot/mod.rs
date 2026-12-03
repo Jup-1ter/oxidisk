@@ -371,6 +371,13 @@ impl Snapshot {
         self.dir_age.get(id)
     }
 
+    /// All directory age rows in ascending node order, for persistence
+    /// (ADR-0012).
+    #[must_use]
+    pub fn dir_age_rows(&self) -> &[(NodeId, AgeHist)] {
+        self.dir_age.rows()
+    }
+
     /// Index into [`Self::fs`] of the filesystem holding `id`: the nearest
     /// ancestor-or-self with a row in the `filesystems` side table.
     #[must_use]
