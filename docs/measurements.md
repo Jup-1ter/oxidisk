@@ -51,4 +51,14 @@ T4.9 done 2026-12-02: strings, theme and HiDPI. Every user-facing string now com
 
 ## M4 — PERF-002/003 evidence (T4.10)
 
-Not recorded yet. T4.10 adds the Xvfb (software rendering) numbers; the real-hardware numbers come from gate G4 and go to `docs/plan.md` M4.
+T4.10 done 2026-12-03: full `nix develop -c scripts/check.sh` green on Linux x86_64. `--bench` rerun under `nix develop .#spike -c xvfb-run -s "-screen 0 1600x1000x24"`, release build, 1600×1000 window, wgpu on Mesa **software rendering**, 1 000 000 synthetic nodes, 600 timed frames after 10 warm-up frames, three runs:
+
+| Run | `/proc/loadavg` before → after | p50 | p95 | mean | p99 | max | cells | rows |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 13.61 8.56 5.55 → 11.92 8.43 5.55 | 13.1 ms | 44.7 ms | 18.0 ms | 52.2 ms | 77.2 ms | 1706 | 262 143 |
+| 2 | 11.92 8.43 5.55 → 11.04 8.40 5.59 | 13.1 ms | 41.9 ms | 17.8 ms | 48.1 ms | 88.6 ms | 1706 | 262 143 |
+| 3 | 11.04 8.40 5.59 → 9.26 8.13 5.54 | 12.8 ms | 45.2 ms | 18.0 ms | 52.2 ms | 81.4 ms | 1706 | 262 143 |
+
+The host was shared (load average 9–14 on 16 cores), so the tail is partly scheduling noise, but software rendering cannot meet 16 ms in any case. These numbers do not establish PERF-002; they are a reproducibility baseline, and the G4 request in [plan.md](plan.md) M4 asks for the real-hardware run. The single T4.7 run (p50 13.3, p95 43.0, mean 17.8, p99 48.7, max 83.6) is consistent with them.
+
+PERF-003 is structural, not a frame number: `crates/disk-app/tests/navigation.rs::selection_does_not_invalidate_the_layout` asserts that selecting, toggling, switching the focused pane and keyboard movement leave `AppState::layout_generation` unchanged; only a zoom, a new snapshot or a view-root change bumps it, so selection costs O(depth) and triggers no relayout.

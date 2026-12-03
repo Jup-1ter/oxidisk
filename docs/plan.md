@@ -8,7 +8,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002; non-blocking), G5 (approve the `flake.nix` change of T9.1), release decisions. The coordinator keeps this line current.
+**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), G5 (approve the `flake.nix` change of T9.1), release decisions. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -124,7 +124,15 @@ Measurements (PERF-001 numbers, `du` comparisons, benchmarks) and the M4 impleme
 - [x] Settings storage, light/dark theme, HiDPI
 
 
-**Status:** implementation complete on Linux (2026-12-02, T4.1–T4.9); full `scripts/check.sh` green on Linux x86_64. Open: T4.10 (record Xvfb numbers, write the G4 request) and gate G4: the developer runs the GUI on real Linux hardware with a 1M-node snapshot (the Xvfb number does not establish PERF-002). macOS checks C10–C12 are suspended (ADR-0016).
+**Status:** complete on Linux (2026-12-03, T4.1–T4.10). Full `scripts/check.sh` green on Linux x86_64. PERF-003 is covered by a test; the Xvfb software-rendering bench numbers are in [measurements.md](measurements.md) and do not establish PERF-002, which gate G4 must confirm.
+
+**Gate G4 — request for the developer (2026-12-03).** On a real Linux desktop (Wayland or X11, real GPU, release build):
+
+1. `cargo run --release -p disk-gui`: scan a large tree (for example `/nix/store`), then use hover, pan, zoom, the tree view, search and the details panel; judge feel and text legibility, in both themes and at the display's real scale factor.
+2. `cargo run --release -p disk-gui -- --bench --out /tmp/disk-analyzer-bench.json`: record the interval numbers and `/proc/loadavg` in `measurements.md` M4, next to the Xvfb rows. PERF-002 is met when the p95 interval is ≤ 16 ms under this protocol.
+3. Verdict: feel and text quality, and the renderer. `wgpu` is what is compiled in; `glow` did not start under Xvfb (no 8-bit alpha visual), so ADR-0008 leaves that choice to this run.
+
+Record the outcome in this section.
 
 **Covers:** SCAN-021; TREE-001/002/003/005; MAP-001/002/006/007/008; FIND-001/002 (basic), FIND-003; INFO-001/002; FS-001; MAC-002 (UI), MAC-004 (indicator), MAC-007; PERF-002/003; MEM-002; REL-003; UX-001/003; CFG-001.
 **Exit:** a user can pick a directory, scan with progress, explore through Treemap and Tree View with synchronized selection, search by name, and read object details, with PERF-002/003 met on a 1M-node snapshot. Release 0.1 also needs T9.1.

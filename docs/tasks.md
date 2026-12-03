@@ -16,7 +16,7 @@ Full text of the cards finished before 2026-12-03 is in git: `git show db81439:d
 ## Active scope: Linux MVP (ADR-0016)
 
 ### T4.10 Close M4 on Linux
-Status: doing — on main: full check, Xvfb bench numbers, G4 request
+Status: done — 2026-12-03: full check green; Xvfb bench (3 runs) in measurements.md; G4 request in plan.md M4
 Needs: -
 Gate: G4 (developer, non-blocking)
 Crates: docs/plan.md, disk-gui (bench only)
