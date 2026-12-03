@@ -27,6 +27,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 
 use disk_core::find::{self, MatchSet, Query};
+use disk_core::managed::ManagedRegions;
 use disk_core::ports::{
     AccessHint, ConfigDirs, Details, EntryErrorKind, FsSpace, FsStats, MetadataReader, Opener,
 };
@@ -49,6 +50,12 @@ pub struct Platform {
     pub opener: Option<Box<dyn Opener + Send + Sync>>,
     /// Standard configuration directories (CFG-001).
     pub config: Box<dyn ConfigDirs + Send + Sync>,
+    /// Effective managed regions (CLEAN-043, ADR-0011).
+    ///
+    /// The order is the matching order: the platform's built-in regions come
+    /// first, then the user regions from the settings. The first match wins,
+    /// so a user region can neither shadow nor narrow a built-in one.
+    pub managed_regions: ManagedRegions,
 }
 
 impl Platform {
@@ -57,8 +64,9 @@ impl Platform {
     /// The composition root replaces them with
     /// [`with_metadata`](Self::with_metadata),
     /// [`with_fs_stats`](Self::with_fs_stats),
-    /// [`with_opener`](Self::with_opener) and
-    /// [`with_config`](Self::with_config).
+    /// [`with_opener`](Self::with_opener),
+    /// [`with_config`](Self::with_config) and
+    /// [`with_managed_regions`](Self::with_managed_regions).
     #[must_use]
     pub fn new(scan: Box<dyn ScanBackend>) -> Self {
         Self {
@@ -67,6 +75,7 @@ impl Platform {
             fs_stats: Box::new(UnavailableFsStats),
             opener: None,
             config: Box::new(UnavailableConfig),
+            managed_regions: ManagedRegions::new(),
         }
     }
 
@@ -95,6 +104,16 @@ impl Platform {
     #[must_use]
     pub fn with_config(mut self, config: Box<dyn ConfigDirs + Send + Sync>) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Replaces the built-in managed regions (CLEAN-043, ADR-0011).
+    ///
+    /// [`App::new`] appends the user regions from the settings after these,
+    /// so they keep the first-match position.
+    #[must_use]
+    pub fn with_managed_regions(mut self, managed_regions: ManagedRegions) -> Self {
+        self.managed_regions = managed_regions;
         self
     }
 }
@@ -579,7 +598,7 @@ impl App {
     /// Settings are loaded from the platform configuration directory, if one
     /// is available; a missing file leaves the defaults (CFG-001).
     #[must_use]
-    pub fn new(platform: Platform, waker: Waker) -> Self {
+    pub fn new(mut platform: Platform, waker: Waker) -> Self {
         let settings_path = platform
             .config
             .config_dir()
@@ -600,11 +619,34 @@ impl App {
                     for (extension, enabled) in &loaded.package_extensions {
                         let _ = packages.set_extension(extension, *enabled);
                     }
+                    let dropped = loaded.invalid_managed_region_prefixes();
+                    let dropped_detail = (!dropped.is_empty()).then(|| {
+                        dropped
+                            .iter()
+                            .map(|prefix| {
+                                if prefix.as_os_str().is_empty() {
+                                    "empty prefix".to_owned()
+                                } else {
+                                    format!("not absolute: {}", prefix.display())
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    });
+                    platform
+                        .managed_regions
+                        .extend(loaded.user_managed_regions());
                     state.settings = loaded;
                     if !unknown.is_empty() {
                         state.messages.push(Notice {
                             msg: text::Msg::SettingsUnknownKeys,
                             detail: Some(unknown.join(", ")),
+                        });
+                    }
+                    if let Some(detail) = dropped_detail {
+                        state.messages.push(Notice {
+                            msg: text::Msg::ManagedRegionsDropped,
+                            detail: Some(detail),
                         });
                     }
                 }
@@ -638,6 +680,16 @@ impl App {
     #[must_use]
     pub fn settings_path(&self) -> Option<&Path> {
         self.settings_path.as_deref()
+    }
+
+    /// The effective managed regions in matching order (CLEAN-043, ADR-0011).
+    ///
+    /// The platform's built-in regions come first, followed by the valid user
+    /// regions from the settings. The first match wins, so a user region can
+    /// neither shadow nor narrow a built-in one.
+    #[must_use]
+    pub fn managed_regions(&self) -> &ManagedRegions {
+        &self.platform.managed_regions
     }
 
     /// The current state.

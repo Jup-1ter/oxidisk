@@ -75,6 +75,16 @@ mod tests {
             .collect();
         assert_eq!(owners, ["Nix", "Nix", "system package manager", "NixOS"]);
         assert_eq!(regions.regions()[0].hint, "use nix-collect-garbage");
+        let hints: Vec<&str> = regions
+            .regions()
+            .iter()
+            .map(|region| region.hint.as_str())
+            .collect();
+        assert_eq!(
+            hints,
+            ["use nix-collect-garbage", "", "", ""],
+            "only /nix/store has a hint"
+        );
         assert_eq!(
             regions.regions()[2].except,
             [

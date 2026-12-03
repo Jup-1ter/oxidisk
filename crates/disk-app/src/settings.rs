@@ -89,15 +89,35 @@ impl Settings {
         self.unknown.keys().cloned().collect()
     }
 
-    /// Managed regions added by the user, in file order.
+    /// Usable managed regions added by the user, in file order.
     ///
-    /// The composition root appends them to the platform's built-in set
-    /// (ADR-0011 §4); nothing here can remove a built-in region.
+    /// [`App::new`](crate::App::new) appends them after the platform's
+    /// built-in set (ADR-0011 §4); nothing here can remove a built-in region.
+    ///
+    /// A table whose prefix is empty or not absolute is dropped before
+    /// matching and reported as a notice: an empty prefix would manage every
+    /// path, and a relative prefix never matches the scanner's absolute paths.
+    /// [`Self::invalid_managed_region_prefixes`] lists the dropped prefixes.
     #[must_use]
     pub fn user_managed_regions(&self) -> Vec<ManagedRegion> {
         self.managed_regions
             .iter()
+            .filter(|region| region.has_usable_prefix())
             .map(ManagedRegion::from)
+            .collect()
+    }
+
+    /// Prefixes of the `[[managed_region]]` tables that
+    /// [`Self::user_managed_regions`] drops, in file order.
+    ///
+    /// These regions are not matched: an empty prefix would manage every path,
+    /// and a relative prefix never matches a scanned absolute path.
+    #[must_use]
+    pub fn invalid_managed_region_prefixes(&self) -> Vec<&Path> {
+        self.managed_regions
+            .iter()
+            .filter(|region| !region.has_usable_prefix())
+            .map(|region| region.prefix.as_path())
             .collect()
     }
 }
@@ -118,6 +138,13 @@ pub struct ManagedRegionSettings {
     pub hint: String,
     /// Paths inside `prefix` that are not managed.
     pub except: Vec<PathBuf>,
+}
+
+impl ManagedRegionSettings {
+    /// Whether the prefix can be matched safely: non-empty and absolute.
+    fn has_usable_prefix(&self) -> bool {
+        !self.prefix.as_os_str().is_empty() && self.prefix.is_absolute()
+    }
 }
 
 impl From<&ManagedRegionSettings> for ManagedRegion {
@@ -261,6 +288,43 @@ mod tests {
         assert!(regions[0].contains(Path::new("/opt/foo/cache")));
         assert!(!regions[0].contains(Path::new("/opt/foo/keep/x")));
         assert!(regions[1].contains(Path::new("/opt/bar")));
+    }
+
+    // covers: PKG-003
+    #[test]
+    fn malformed_managed_region_tables_are_rejected_or_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        std::fs::write(&path, "[[managed_region]]\nprefix = 42\n").unwrap();
+        assert!(matches!(
+            Settings::load(&path),
+            Err(SettingsError::Parse(_))
+        ));
+
+        // An unknown key is ignored by serde, so the table has no prefix and
+        // is dropped as unusable instead of managing every path.
+        std::fs::write(
+            &path,
+            concat!(
+                "[[managed_region]]\n",
+                "prefx = \"/opt/foo\"\n",
+                "owner = \"Foo\"\n",
+                "\n",
+                "[[managed_region]]\n",
+                "prefix = \"opt/rel\"\n",
+                "owner = \"Rel\"\n",
+            ),
+        )
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert_eq!(loaded.managed_regions.len(), 2);
+        assert_eq!(loaded.user_managed_regions(), Vec::new());
+        assert_eq!(
+            loaded.invalid_managed_region_prefixes(),
+            vec![Path::new(""), Path::new("opt/rel")]
+        );
     }
 
     // covers: PKG-003
