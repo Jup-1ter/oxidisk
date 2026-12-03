@@ -58,7 +58,7 @@ Crates: disk-core, disk-app, disk-gui
 Extension and category stats (one pass, `HashMap<lowercased extension, Stats>`).
 
 ### T6.3 Size distribution
-Status: todo
+Status: doing — branch work/T6.3, worktree .worktrees/T6.3
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui
