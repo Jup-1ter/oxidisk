@@ -622,6 +622,12 @@ pub struct Review {
     pub permanent: Plan,
     /// Filesystem of every planned item, in plan order.
     pub filesystems: Vec<Option<FsInfo>>,
+    /// Original mark of every planned item, in plan order (CLEAN-011).
+    ///
+    /// `None` when the mark cannot be recovered; a mark that no longer
+    /// resolves still carries its relative path so the Review screen can
+    /// unmark it.
+    pub unmark_paths: Vec<Option<NodePath>>,
     /// Method chosen for the confirmed run.
     pub method: Method,
     /// Paths listed by the permanent-deletion confirmation (CLEAN-032);
@@ -631,8 +637,6 @@ pub struct Review {
     pub progress: Option<ReviewProgress>,
     /// Report of the last run, including a cancelled one (REL-002).
     pub report: Option<Report>,
-    /// Why the run could not start, for display.
-    pub error: Option<String>,
 }
 
 /// Observed change of free space on the filesystems a cleanup touched
@@ -972,6 +976,13 @@ impl App {
     #[must_use]
     pub fn trash_available(&self) -> bool {
         self.platform.trash.is_some()
+    }
+
+    /// Whether a partial rescan for observed free space is still running
+    /// (CLEAN-050).
+    #[must_use]
+    pub const fn refresh_pending(&self) -> bool {
+        self.refresh.is_some()
     }
 
     /// Paths marked for deletion, in path order (CLEAN-010).
@@ -1383,6 +1394,24 @@ impl App {
                     .cloned()
             })
             .collect();
+        let unmark_paths = permanent
+            .items
+            .iter()
+            .map(|item| {
+                // Resolved items know their relative path. An unresolved item
+                // has no node, so recover the original mark by rebuilding its
+                // absolute path from the scan root and comparing with the plan.
+                item.node
+                    .and_then(|node| snapshot.node_path(node))
+                    .or_else(|| {
+                        self.state
+                            .marks
+                            .iter()
+                            .find(|mark| absolute_path(snapshot.root_path(), mark) == item.path)
+                            .cloned()
+                    })
+            })
+            .collect();
         let method = if trash.is_some() {
             Method::Trash
         } else {
@@ -1393,11 +1422,11 @@ impl App {
             trash,
             permanent,
             filesystems,
+            unmark_paths,
             method,
             confirming: Vec::new(),
             progress: None,
             report: None,
-            error: None,
         })
     }
 
@@ -1549,6 +1578,8 @@ impl App {
                     cancel,
                     handle,
                 });
+                // A new run must never show the previous run's observation.
+                self.state.observed_space = None;
                 if let Some(review) = self.state.review.as_mut() {
                     review.method = method;
                     review.confirming.clear();
@@ -1557,7 +1588,6 @@ impl App {
                         total: plan.len(),
                     });
                     review.report = None;
-                    review.error = None;
                 }
             }
             Err(error) => {
@@ -1592,7 +1622,18 @@ impl App {
                         .zip(item.node)
                         .and_then(|(snapshot, node)| snapshot.node_path(node))
                     {
-                        self.state.marks.remove(&path);
+                        // The plan normalizes an ancestor over its descendants,
+                        // so a done item also covers every mark below it.
+                        let covered = self
+                            .state
+                            .marks
+                            .iter()
+                            .filter(|mark| mark.as_os_strings().starts_with(path.as_os_strings()))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        for mark in covered {
+                            self.state.marks.remove(&mark);
+                        }
                         done.push(path);
                     }
                 }
@@ -2429,6 +2470,15 @@ fn observed_space(platform: &Platform, before: Vec<SpaceBefore>) -> Option<Obser
 fn signed_delta(after: u64, before: u64) -> i64 {
     let delta = i128::from(after) - i128::from(before);
     i64::try_from(delta).unwrap_or(if delta < 0 { i64::MIN } else { i64::MAX })
+}
+
+/// Rebuilds the absolute path of a mark below `root` (CLEAN-011).
+fn absolute_path(root: &Path, path: &NodePath) -> PathBuf {
+    let mut absolute = root.to_path_buf();
+    for component in path.as_os_strings() {
+        absolute.push(component);
+    }
+    absolute
 }
 
 /// Whether at least one planned item passed the guards and can run (CLEAN-011).

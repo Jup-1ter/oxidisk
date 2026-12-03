@@ -314,20 +314,8 @@ impl Gui {
             return;
         };
         let observed = self.app.state().observed_space.clone();
+        let refresh_pending = self.app.refresh_pending();
         let remaining = self.app.marks().len();
-        let unmark_paths = review
-            .permanent
-            .items
-            .iter()
-            .map(|item| {
-                self.app
-                    .state()
-                    .snapshot
-                    .as_deref()
-                    .zip(item.node)
-                    .and_then(|(snapshot, node)| snapshot.node_path(node))
-            })
-            .collect::<Vec<_>>();
         let title = if review.report.is_some() {
             text::en(text::Msg::ReportHeading)
         } else {
@@ -343,14 +331,14 @@ impl Gui {
             .default_height(420.0)
             .show(ctx, |ui| {
                 if let Some(report) = &review.report {
-                    report_contents(ui, report, observed.as_ref(), remaining);
+                    report_contents(ui, report, observed.as_ref(), refresh_pending, remaining);
                     if ui.button(text::en(text::Msg::CloseReport)).clicked() {
                         commands.push(Command::CancelReview);
                     }
                 } else if !review.confirming.is_empty() {
                     permanent_confirmation(ui, &review, &mut commands);
                 } else {
-                    review_contents(ui, &review, &unmark_paths, &mut commands);
+                    review_contents(ui, &review, &review.unmark_paths, &mut commands);
                 }
             });
         if !open {
@@ -440,55 +428,54 @@ impl Gui {
                 {
                     self.reveal_selection();
                 }
-                ui.separator();
-                let primary_path = self.app.state().selection.primary().and_then(|id| {
-                    self.app
-                        .state()
-                        .snapshot
-                        .as_deref()
-                        .and_then(|snapshot| snapshot.node_path(id))
-                });
-                let marked = primary_path
-                    .as_ref()
-                    .is_some_and(|path| self.app.is_marked(path));
-                let cleanup = self.app.cleanup_available();
-                let mark_count = self.app.marks().len();
-                let review_label = if mark_count == 0 {
-                    text::en(text::Msg::Review).to_owned()
-                } else {
-                    format!(
-                        "{} ({})",
-                        text::en(text::Msg::Review),
-                        text::marked(mark_count)
-                    )
-                };
-                if ui
-                    .add_enabled(cleanup, egui::Button::new(review_label))
-                    .on_hover_text(text::en(text::Msg::ReviewHint))
-                    .clicked()
-                {
-                    self.app.handle(Command::OpenReview);
-                }
-                if let Some(path) = &primary_path {
-                    let (label, hint, command) = if marked {
-                        (
-                            text::en(text::Msg::Unmark),
-                            text::en(text::Msg::UnmarkHint),
-                            Command::Unmark(path.clone()),
-                        )
+                // Deletion controls are absent, not disabled, when the
+                // platform suspends the destructive path (PLAT-004, ADR-0016).
+                if self.app.cleanup_available() {
+                    ui.separator();
+                    let primary_path = self.app.state().selection.primary().and_then(|id| {
+                        self.app
+                            .state()
+                            .snapshot
+                            .as_deref()
+                            .and_then(|snapshot| snapshot.node_path(id))
+                    });
+                    let marked = primary_path
+                        .as_ref()
+                        .is_some_and(|path| self.app.is_marked(path));
+                    let mark_count = self.app.marks().len();
+                    let review_label = if mark_count == 0 {
+                        text::en(text::Msg::Review).to_owned()
                     } else {
-                        (
-                            text::en(text::Msg::Mark),
-                            text::en(text::Msg::MarkHint),
-                            Command::Mark(path.clone()),
+                        format!(
+                            "{} ({})",
+                            text::en(text::Msg::Review),
+                            text::marked(mark_count)
                         )
                     };
                     if ui
-                        .add_enabled(cleanup, egui::Button::new(label))
-                        .on_hover_text(hint)
+                        .button(review_label)
+                        .on_hover_text(text::en(text::Msg::ReviewHint))
                         .clicked()
                     {
-                        self.app.handle(command);
+                        self.app.handle(Command::OpenReview);
+                    }
+                    if let Some(path) = &primary_path {
+                        let (label, hint, command) = if marked {
+                            (
+                                text::en(text::Msg::Unmark),
+                                text::en(text::Msg::UnmarkHint),
+                                Command::Unmark(path.clone()),
+                            )
+                        } else {
+                            (
+                                text::en(text::Msg::Mark),
+                                text::en(text::Msg::MarkHint),
+                                Command::Mark(path.clone()),
+                            )
+                        };
+                        if ui.button(label).on_hover_text(hint).clicked() {
+                            self.app.handle(command);
+                        }
                     }
                 }
                 ui.separator();
@@ -1256,9 +1243,6 @@ fn review_contents(
     commands: &mut Vec<Command>,
 ) {
     let running = review.progress.is_some();
-    if let Some(error) = &review.error {
-        ui.colored_label(ui.visuals().error_fg_color, error);
-    }
     if let Some(progress) = review.progress {
         ui.add(
             egui::ProgressBar::new(progress_fraction(progress.completed, progress.total))
@@ -1290,9 +1274,9 @@ fn review_contents(
                     ui.strong(text::en(text::Msg::Path));
                     ui.strong(text::en(text::Msg::Measured));
                     if review.trash.is_some() {
-                        ui.strong(text::method(Method::Trash));
+                        ui.strong(estimate_header(Method::Trash));
                     }
-                    ui.strong(text::method(Method::Permanent));
+                    ui.strong(estimate_header(Method::Permanent));
                     ui.strong(text::en(text::Msg::Filesystem));
                     ui.strong(text::en(text::Msg::Warnings));
                     ui.end_row();
@@ -1442,6 +1426,7 @@ fn report_contents(
     ui: &mut egui::Ui,
     report: &Report,
     observed: Option<&disk_app::ObservedSpace>,
+    refresh_pending: bool,
     remaining: usize,
 ) {
     let mut succeeded = 0_usize;
@@ -1474,7 +1459,7 @@ fn report_contents(
                 .show(ui, |ui| {
                     ui.strong(text::en(text::Msg::Path));
                     ui.strong(text::en(text::Msg::Method));
-                    ui.strong(text::en(text::Msg::Warnings));
+                    ui.strong(text::en(text::Msg::Outcome));
                     ui.end_row();
                     for item in &report.items {
                         ui.label(item.path.display().to_string());
@@ -1532,9 +1517,20 @@ fn report_contents(
             ui.visuals().warn_fg_color,
             text::en(text::Msg::FreeSpaceMayIncludeUnrelatedActivity),
         );
+    } else if refresh_pending {
+        ui.label(text::en(text::Msg::ObservedSpacePending));
     } else {
         ui.label(text::en(text::Msg::NoObservedSpace));
     }
+}
+
+/// A per-method estimate column header (METR-020).
+fn estimate_header(method: Method) -> String {
+    format!(
+        "{} ({})",
+        text::method(method),
+        text::en(text::Msg::Estimate)
+    )
 }
 
 /// Whether at least one item of `plan` can run (CLEAN-011).
@@ -1572,7 +1568,7 @@ fn entry_context_menu(
             }
             ui.close();
         }
-        if let Some(path) = path {
+        if cleanup && let Some(path) = path {
             ui.separator();
             let (label, hint, command) = if marked {
                 (
@@ -1587,11 +1583,7 @@ fn entry_context_menu(
                     Command::Mark(path),
                 )
             };
-            if ui
-                .add_enabled(cleanup, egui::Button::new(label))
-                .on_hover_text(hint)
-                .clicked()
-            {
+            if ui.button(label).on_hover_text(hint).clicked() {
                 commands.push(command);
                 ui.close();
             }

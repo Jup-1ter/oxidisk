@@ -24,8 +24,8 @@ use disk_app::{
 };
 use disk_core::managed::{ManagedRegion, ManagedRegions};
 use disk_core::ports::{
-    Details, EntryKind, ExpectedIdentity, MetadataReader, RemoveError, Remover, TrashBackend,
-    TrashSupport,
+    Details, EntryKind, ExpectedIdentity, FsSpace, FsStats, MetadataReader, RemoveError, Remover,
+    TrashBackend, TrashSupport,
 };
 use disk_core::snapshot::{NodeKind, NodePath, Snapshot};
 use disk_scan::fake::{FakeFs, FakeFsBuilder};
@@ -81,6 +81,70 @@ impl ScanBackend for FakeBackend {
     ) -> ScanOutcome {
         let mounts = self.fs.mounts().to_vec();
         disk_scan::scan(&self.fs, &mounts, config, cancel, on_event)
+    }
+}
+
+/// A scanner that switches to a second snapshot once `second_phase` is set.
+struct SwitchingBackend {
+    first: FakeFs,
+    second: FakeFs,
+    second_phase: Arc<AtomicBool>,
+}
+
+impl ScanBackend for SwitchingBackend {
+    fn scan(
+        &self,
+        config: &ScanConfig,
+        cancel: &CancelToken,
+        on_event: &(dyn Fn(ScanEvent) + Sync),
+    ) -> ScanOutcome {
+        let fs = if self.second_phase.load(Ordering::SeqCst) {
+            &self.second
+        } else {
+            &self.first
+        };
+        let mounts = fs.mounts().to_vec();
+        disk_scan::scan(fs, &mounts, config, cancel, on_event)
+    }
+}
+
+/// A scanner that blocks while `blocked` is set, to keep a run in flight.
+struct GatedBackend {
+    fs: FakeFs,
+    gate: Arc<Gate>,
+    blocked: Arc<AtomicBool>,
+}
+
+impl ScanBackend for GatedBackend {
+    fn scan(
+        &self,
+        config: &ScanConfig,
+        cancel: &CancelToken,
+        on_event: &(dyn Fn(ScanEvent) + Sync),
+    ) -> ScanOutcome {
+        if self.blocked.load(Ordering::SeqCst) {
+            self.gate.started.store(true, Ordering::SeqCst);
+            while !self.gate.release.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let mounts = self.fs.mounts().to_vec();
+        disk_scan::scan(&self.fs, &mounts, config, cancel, on_event)
+    }
+}
+
+/// Filesystem statistics with fixed values.
+struct FixedStats;
+
+impl FsStats for FixedStats {
+    fn space(&self, _path: &Path) -> io::Result<FsSpace> {
+        Ok(FsSpace {
+            total: 1000,
+            used: 400,
+            free: 600,
+            available: 500,
+            reserved: None,
+        })
     }
 }
 
@@ -565,6 +629,228 @@ fn a_failed_trash_never_becomes_permanent_deletion() {
         "a trash failure is reported, never retried as permanent deletion"
     );
     assert!(app.is_marked(&path(&["a"])));
+}
+
+#[test]
+fn infeasible_trash_rows_are_not_estimated() {
+    // covers: CLEAN-011, CLEAN-030
+    let (mut app, services) = setup(true);
+    services.trash.fail_probe.store(true, Ordering::SeqCst);
+    app.handle(Command::Mark(path(&["a"])));
+    app.handle(Command::OpenReview);
+
+    let review = app.review().expect("review opens");
+    let trash = review.trash.as_ref().expect("trash backend is available");
+    assert_eq!(trash.items.len(), 1);
+    assert_eq!(
+        trash.items[0].estimate.releasable, None,
+        "an infeasible trash item has no estimate"
+    );
+    app.handle(Command::ConfirmTrash);
+    assert_eq!(
+        app.state().messages.last().unwrap().msg,
+        Msg::NoAllowedItems
+    );
+    assert!(
+        services.trash.trashed.lock().unwrap().is_empty(),
+        "an infeasible item is never trashed"
+    );
+}
+
+#[test]
+fn a_dropped_mark_can_still_be_unmarked_from_review() {
+    // covers: CLEAN-011
+    let second_phase = Arc::new(AtomicBool::new(false));
+    let mut builder = FakeFsBuilder::new();
+    builder.dir("/b").file("/b/f", 2000, Some(2000));
+    let second = builder.build().unwrap();
+    let backend = SwitchingBackend {
+        first: fixture(),
+        second,
+        second_phase: Arc::clone(&second_phase),
+    };
+    let platform = Platform::new(Box::new(backend)).with_cleanup_enabled(true);
+    let mut app = App::new(platform, Arc::new(|| {}));
+    scan(&mut app);
+    app.handle(Command::Mark(path(&["a"])));
+    assert!(app.is_marked(&path(&["a"])));
+
+    second_phase.store(true, Ordering::SeqCst);
+    app.handle(Command::StartScan);
+    wait_for(&mut app, |state| {
+        state.scan == ScanStatus::Idle && state.snapshot.is_some()
+    });
+    assert!(
+        app.state()
+            .snapshot
+            .as_deref()
+            .unwrap()
+            .resolve(&path(&["a"]))
+            .is_none(),
+        "the second scan dropped /a"
+    );
+
+    app.handle(Command::OpenReview);
+    let review = app.review().expect("review opens for the dropped mark");
+    assert_eq!(review.permanent.items.len(), 1);
+    assert!(review.permanent.items[0].node.is_none());
+    assert_eq!(
+        review.unmark_paths,
+        [Some(path(&["a"]))],
+        "the original relative mark is recovered"
+    );
+    app.handle(Command::Unmark(
+        review.unmark_paths[0].clone().expect("unmark path"),
+    ));
+    assert!(app.marks().is_empty());
+}
+
+#[test]
+fn nested_marks_below_a_done_ancestor_are_removed() {
+    // covers: CLEAN-010, CLEAN-030, CLEAN-050
+    let (mut app, services) = setup(true);
+    app.handle(Command::Mark(path(&["a"])));
+    app.handle(Command::Mark(path(&["a", "f"])));
+    app.handle(Command::OpenReview);
+    app.handle(Command::ConfirmTrash);
+    wait_for(&mut app, |state| {
+        state
+            .review
+            .as_ref()
+            .is_some_and(|review| review.report.is_some())
+    });
+
+    let report = app.review().unwrap().report.as_ref().unwrap();
+    assert_eq!(
+        report.items.len(),
+        1,
+        "the ancestor dominates the descendant"
+    );
+    assert!(matches!(report.items[0].outcome, Outcome::Done));
+    assert_eq!(services.trash.trashed.lock().unwrap().len(), 1);
+    assert!(
+        app.marks().is_empty(),
+        "both the ancestor mark and the nested descendant mark are gone"
+    );
+}
+
+#[test]
+fn open_review_is_refused_while_a_scan_runs() {
+    // covers: CLEAN-011
+    let gate = Arc::new(Gate::default());
+    let backend = GatedBackend {
+        fs: fixture(),
+        gate: Arc::clone(&gate),
+        blocked: Arc::new(AtomicBool::new(true)),
+    };
+    let platform = Platform::new(Box::new(backend)).with_cleanup_enabled(true);
+    let mut app = App::new(platform, Arc::new(|| {}));
+    app.handle(Command::ChooseRoot(PathBuf::from("/")));
+    app.handle(Command::StartScan);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.started.load(Ordering::SeqCst) {
+        app.poll();
+        assert!(Instant::now() < deadline, "scan did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    app.handle(Command::OpenReview);
+    assert!(app.review().is_none());
+    assert_eq!(app.state().messages.last().unwrap().msg, Msg::CannotReview);
+    gate.release.store(true, Ordering::SeqCst);
+    wait_for(&mut app, |state| {
+        state.scan == ScanStatus::Idle && state.snapshot.is_some()
+    });
+}
+
+#[test]
+fn open_review_is_refused_while_a_refresh_runs() {
+    // covers: CLEAN-011, CLEAN-050
+    let gate = Arc::new(Gate::default());
+    let blocked = Arc::new(AtomicBool::new(false));
+    let backend = GatedBackend {
+        fs: fixture(),
+        gate: Arc::clone(&gate),
+        blocked: Arc::clone(&blocked),
+    };
+    let trash = FakeTrash::default();
+    let metadata = FakeMetadata::default();
+    let platform = Platform::new(Box::new(backend))
+        .with_metadata(Box::new(metadata.clone()))
+        .with_trash(Arc::new(trash))
+        .with_remover(Arc::new(FakeRemover::default()))
+        .with_cleanup_enabled(true);
+    let mut app = App::new(platform, Arc::new(|| {}));
+    scan(&mut app);
+    let snapshot = app.state().snapshot.as_ref().unwrap().clone();
+    metadata.fill(&snapshot, &[&["a"], &["b"]]);
+
+    blocked.store(true, Ordering::SeqCst);
+    app.handle(Command::Mark(path(&["a"])));
+    app.handle(Command::OpenReview);
+    app.handle(Command::ConfirmTrash);
+    wait_for(&mut app, |state| {
+        state
+            .review
+            .as_ref()
+            .is_some_and(|review| review.report.is_some())
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gate.started.load(Ordering::SeqCst) {
+        app.poll();
+        assert!(Instant::now() < deadline, "refresh did not start");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(app.refresh_pending());
+
+    app.handle(Command::Mark(path(&["b"])));
+    app.handle(Command::OpenReview);
+    assert_eq!(app.state().messages.last().unwrap().msg, Msg::CannotReview);
+    gate.release.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.refresh_pending() {
+        app.poll();
+        assert!(Instant::now() < deadline, "refresh did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn starting_a_cleanup_clears_the_previous_observation() {
+    // covers: CLEAN-050, METR-020
+    let metadata = FakeMetadata::default();
+    let trash = FakeTrash::default();
+    let platform = Platform::new(Box::new(FakeBackend { fs: fixture() }))
+        .with_metadata(Box::new(metadata.clone()))
+        .with_fs_stats(Box::new(FixedStats))
+        .with_trash(Arc::new(trash))
+        .with_remover(Arc::new(FakeRemover::default()))
+        .with_cleanup_enabled(true);
+    let mut app = App::new(platform, Arc::new(|| {}));
+    scan(&mut app);
+    let snapshot = app.state().snapshot.as_ref().unwrap().clone();
+    metadata.fill(&snapshot, &[&["a"], &["b"]]);
+
+    app.handle(Command::Mark(path(&["a"])));
+    app.handle(Command::OpenReview);
+    app.handle(Command::ConfirmTrash);
+    wait_for(&mut app, |state| {
+        state
+            .review
+            .as_ref()
+            .is_some_and(|review| review.report.is_some())
+            && state.observed_space.is_some()
+    });
+    assert!(app.state().observed_space.is_some());
+
+    app.handle(Command::Mark(path(&["b"])));
+    app.handle(Command::OpenReview);
+    app.handle(Command::ConfirmTrash);
+    assert!(
+        app.state().observed_space.is_none(),
+        "a new cleanup clears the previous observation"
+    );
+    wait_for(&mut app, |state| state.observed_space.is_some());
 }
 
 #[test]

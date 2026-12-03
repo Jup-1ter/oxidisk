@@ -147,8 +147,10 @@ pub enum Msg {
     Used,
     /// Review: the measured size of one item.
     Measured,
-    /// Review: the estimated releasable size of one item.
-    Releasable,
+    /// Review: a per-method estimate column.
+    Estimate,
+    /// Report: the outcome of one item.
+    Outcome,
     /// Review: the filesystem of one item.
     Filesystem,
     /// Review: the warnings of one item.
@@ -179,12 +181,12 @@ pub enum Msg {
     Failed,
     /// Report: one skipped item.
     Skipped,
-    /// Report: one remaining item.
-    Remaining,
     /// Report: the observed free-space section.
     ObservedSpace,
     /// Report: the after-space was not read.
     NoObservedSpace,
+    /// Report: the after-space is still being read.
+    ObservedSpacePending,
 
     /// Tree pane title.
     TreeView,
@@ -340,7 +342,8 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Available => "Available",
         Msg::Used => "Used",
         Msg::Measured => "Measured",
-        Msg::Releasable => "Estimated releasable",
+        Msg::Estimate => "estimate",
+        Msg::Outcome => "Outcome",
         Msg::Filesystem => "Filesystem",
         Msg::Warnings => "Warnings",
         Msg::NoWarnings => "No warnings",
@@ -355,9 +358,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Succeeded => "succeeded",
         Msg::Failed => "failed",
         Msg::Skipped => "skipped",
-        Msg::Remaining => "remaining",
         Msg::ObservedSpace => "Observed free-space change",
         Msg::NoObservedSpace => "Free space after the cleanup could not be read.",
+        Msg::ObservedSpacePending => "Free space after the cleanup is still being read…",
 
         Msg::TreeView => "Tree View",
         Msg::ExpandAll => "Expand all",

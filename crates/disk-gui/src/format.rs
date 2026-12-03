@@ -102,6 +102,16 @@ mod tests {
         assert_eq!(bytes(1024 * 1024 * 1024), "1.0 GiB");
     }
 
+    // covers: METR-020
+    #[test]
+    fn signed_bytes_keep_the_sign() {
+        assert_eq!(signed_bytes(0), "0 B");
+        assert_eq!(signed_bytes(1536), "+1.5 KiB");
+        assert_eq!(signed_bytes(-1536), "-1.5 KiB");
+        assert_eq!(signed_bytes(i64::MAX), "+8191.9 PiB");
+        assert_eq!(signed_bytes(i64::MIN), "-8192.0 PiB");
+    }
+
     // covers: INFO-001
     #[test]
     fn durations_pick_a_unit() {
