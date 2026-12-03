@@ -98,7 +98,7 @@ Crates: disk-core, disk-app, disk-gui
 Column reordering/visibility (TREE-004) in settings.
 
 ### T6.8 "Bytes older than T" area metric
-Status: todo
+Status: doing — branch work/T6.8, worktree .worktrees/T6.8
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui
