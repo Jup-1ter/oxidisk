@@ -76,6 +76,64 @@ impl ScanBackend for RecordingBackend {
     }
 }
 
+/// A backend whose first partial rescan waits for cancellation and whose
+/// second one waits for `release`, so a test can observe a stale result
+/// queued behind a live refresh.
+struct SupersedingBackend {
+    fs: Arc<Mutex<FakeFs>>,
+    partials: Arc<AtomicUsize>,
+    release: Arc<AtomicBool>,
+}
+
+impl SupersedingBackend {
+    fn new(fs: FakeFs) -> (Self, Arc<Mutex<FakeFs>>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let fs = Arc::new(Mutex::new(fs));
+        let partials = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                fs: Arc::clone(&fs),
+                partials: Arc::clone(&partials),
+                release: Arc::clone(&release),
+            },
+            fs,
+            partials,
+            release,
+        )
+    }
+}
+
+impl ScanBackend for SupersedingBackend {
+    fn scan(
+        &self,
+        config: &ScanConfig,
+        cancel: &CancelToken,
+        on_event: &(dyn Fn(ScanEvent) + Sync),
+    ) -> ScanOutcome {
+        if config.root == Path::new("/") {
+            let fs = self.fs.lock().unwrap();
+            let mounts = fs.mounts().to_vec();
+            return disk_scan::scan(&*fs, &mounts, config, cancel, on_event);
+        }
+        let ordinal = self.partials.fetch_add(1, Ordering::SeqCst) + 1;
+        if ordinal == 1 {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            return ScanOutcome::Cancelled;
+        }
+        // Bounded so a regression that joins this handle cannot hang the
+        // test suite; the elapsed-time assertion catches it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.release.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let fs = self.fs.lock().unwrap();
+        let mounts = fs.mounts().to_vec();
+        disk_scan::scan(&*fs, &mounts, config, cancel, on_event)
+    }
+}
+
 #[derive(Clone)]
 struct Shared {
     fs: Arc<Mutex<FakeFs>>,
@@ -349,4 +407,74 @@ fn the_refresh_reports_the_observed_free_space_change_with_a_caveat() {
         text::en(Msg::FreeSpaceMayIncludeUnrelatedActivity).contains("unrelated activity"),
         "the caveat must name unrelated activity"
     );
+}
+
+#[test]
+fn a_second_refresh_supersedes_the_first_without_blocking_poll() {
+    // covers: CLEAN-050, METR-020
+    let mut builder = FakeFsBuilder::new();
+    builder.dir("/a").file("/a/f", 100, Some(100));
+    builder.dir("/b").file("/b/f", 200, Some(200));
+    let fs = builder.build().unwrap();
+    let (backend, fs, partials, release) = SupersedingBackend::new(fs);
+    let mut app = App::new(Platform::new(Box::new(backend)), Arc::new(|| {}));
+    let old = scan(&mut app);
+
+    app.handle(Command::RefreshAfterCleanup(vec![path(&["a", "f"])]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while partials.load(Ordering::SeqCst) < 1 {
+        assert!(
+            Instant::now() < deadline,
+            "first partial rescan did not start"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let mut new_builder = FakeFsBuilder::new();
+    new_builder.dir("/a").file("/a/f", 100, Some(100));
+    new_builder.file("/a/added", 70, Some(70));
+    new_builder.dir("/b").file("/b/f", 200, Some(200));
+    *fs.lock().unwrap() = new_builder.build().unwrap();
+
+    // The second command cancels and joins the first rescan, then starts the
+    // second one; its stale cancellation result is already queued.
+    app.handle(Command::RefreshAfterCleanup(vec![path(&["a", "f"])]));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while partials.load(Ordering::SeqCst) < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "second partial rescan did not start"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let notices = app.state().messages.len();
+    let start = Instant::now();
+    app.poll();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "poll joined the live second refresh: {elapsed:?}"
+    );
+    assert_eq!(
+        app.state().messages.len(),
+        notices,
+        "the stale first result must be dropped silently"
+    );
+    assert!(
+        app.state()
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.same_content_as(&old)),
+        "the stale first result must not replace the snapshot"
+    );
+
+    release.store(true, Ordering::SeqCst);
+    wait_for(&mut app, |state| {
+        state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.resolve(&path(&["a", "added"])).is_some())
+    });
+    assert_eq!(partials.load(Ordering::SeqCst), 2);
 }

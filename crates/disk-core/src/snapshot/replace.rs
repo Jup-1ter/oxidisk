@@ -42,6 +42,10 @@ struct Part {
     symlink: Option<Result<PathBuf, EntryError>>,
     error: Option<EntryError>,
     file_id: Option<FileId>,
+    /// The source node itself reported more hard links than names; kept
+    /// separately because the flag is stripped from `base_flags` while the
+    /// group is rebuilt (METR-012).
+    external_links: bool,
     /// Raw filesystem token of this node; `None` if the scan did not know it.
     fs: Option<FsToken>,
     children: Vec<usize>,
@@ -267,6 +271,7 @@ fn part(
         .errors()
         .get(id)
         .is_some_and(|error| error.kind != EntryErrorKind::BrokenSymlink);
+    let external_links = record.flags().contains(NodeFlags::EXTERNAL_LINKS);
     let own_incomplete = record.flags().contains(NodeFlags::INCOMPLETE)
         && (has_non_broken_error || !child_incomplete);
     let base_flags = record
@@ -292,6 +297,7 @@ fn part(
         symlink: snapshot.symlinks().get(id).cloned(),
         error: snapshot.errors().get(id).cloned(),
         file_id: snapshot.file_ids().get(id).copied(),
+        external_links,
         fs: source.raw_fs.get(id.index()).copied().flatten(),
         children: Vec::new(),
         alloc_total: 0,
@@ -383,9 +389,7 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
             continue;
         };
         let sample = samples.get(&file_id).copied();
-        let replacement_external = group
-            .iter()
-            .any(|&index| nodes[index].base_flags.contains(NodeFlags::EXTERNAL_LINKS));
+        let replacement_external = group.iter().any(|&index| nodes[index].external_links);
         let self_group = self_counts.get(&file_id).copied();
         // A group that was not external in `self` and whose only remaining
         // name came from a subtree that was not rescanned has lost its other
@@ -1153,6 +1157,145 @@ mod tests {
         assert!(
             !result
                 .node(bee2)
+                .unwrap()
+                .flags()
+                .contains(NodeFlags::EXTERNAL_LINKS)
+        );
+    }
+
+    /// Old tree where `/a/x` is a single name of its inode, initially with no
+    /// link outside the scan root.
+    fn external_old() -> Snapshot {
+        let mut b = tree_builder("/scan");
+        let root = b
+            .push_node(OsStr::new(""), dir_spec(None, 5, 2, 3, 2, 30, 30))
+            .unwrap();
+        let bdir = b
+            .push_node(OsStr::new("b"), dir_spec(Some(root), 2, 1, 1, 1, 20, 20))
+            .unwrap();
+        let y = b
+            .push_node(OsStr::new("y"), file_spec(bdir, 20, 20))
+            .unwrap();
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(Some(root), 2, 1, 1, 1, 10, 10))
+            .unwrap();
+        let x = b.push_node(OsStr::new("x"), file_spec(a, 10, 10)).unwrap();
+        finish(
+            b,
+            vec![
+                (root, FileId::new(2, 0)),
+                (a, FileId::new(2, 1)),
+                (bdir, FileId::new(2, 2)),
+                (x, FileId::new(1, 7)),
+                (y, FileId::new(1, 8)),
+            ],
+            vec![
+                (root, hist(&[10, 20])),
+                (a, hist(&[10])),
+                (bdir, hist(&[20])),
+            ],
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Rescan of `/a` after a new hard link to `x` appeared outside the scan
+    /// root; only this subtree can report the external link.
+    fn external_rescan_a() -> Snapshot {
+        let mut b = tree_builder("/scan/a");
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(None, 2, 1, 1, 1, 10, 10))
+            .unwrap();
+        let x = b
+            .push_node(
+                OsStr::new("x"),
+                NodeSpec {
+                    parent: Some(a),
+                    mtime: Some(mtime()),
+                    flags: NodeFlags::EXTERNAL_LINKS,
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    ..NodeSpec::file()
+                },
+            )
+            .unwrap();
+        finish(
+            b,
+            vec![(a, FileId::new(2, 1)), (x, FileId::new(1, 7))],
+            vec![(a, hist(&[10]))],
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Expected full rescan: `x` now has an external link and `y` is
+    /// unchanged.
+    fn external_expected() -> Snapshot {
+        let mut b = tree_builder("/scan");
+        let root = b
+            .push_node(OsStr::new(""), dir_spec(None, 5, 2, 3, 2, 30, 30))
+            .unwrap();
+        let bdir = b
+            .push_node(OsStr::new("b"), dir_spec(Some(root), 2, 1, 1, 1, 20, 20))
+            .unwrap();
+        let y = b
+            .push_node(OsStr::new("y"), file_spec(bdir, 20, 20))
+            .unwrap();
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(Some(root), 2, 1, 1, 1, 10, 10))
+            .unwrap();
+        let x = b
+            .push_node(
+                OsStr::new("x"),
+                NodeSpec {
+                    parent: Some(a),
+                    mtime: Some(mtime()),
+                    flags: NodeFlags::EXTERNAL_LINKS,
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    ..NodeSpec::file()
+                },
+            )
+            .unwrap();
+        finish(
+            b,
+            vec![
+                (root, FileId::new(2, 0)),
+                (a, FileId::new(2, 1)),
+                (bdir, FileId::new(2, 2)),
+                (x, FileId::new(1, 7)),
+                (y, FileId::new(1, 8)),
+            ],
+            vec![
+                (root, hist(&[10, 20])),
+                (a, hist(&[10])),
+                (bdir, hist(&[20])),
+            ],
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    // covers: METR-011, METR-012, CLEAN-050
+    #[test]
+    fn external_links_known_only_from_the_rescan_survive_replacement() {
+        let old = external_old();
+        let result = old.with_subtrees_replaced(vec![(path(&["a"]), Some(external_rescan_a()))]);
+        let expected = external_expected();
+        assert!(result.same_content_as(&expected));
+
+        let x = result.resolve(&path(&["a", "x"])).unwrap();
+        assert!(
+            result
+                .node(x)
+                .unwrap()
+                .flags()
+                .contains(NodeFlags::EXTERNAL_LINKS)
+        );
+        let y = result.resolve(&path(&["b", "y"])).unwrap();
+        assert!(
+            !result
+                .node(y)
                 .unwrap()
                 .flags()
                 .contains(NodeFlags::EXTERNAL_LINKS)

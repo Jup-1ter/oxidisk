@@ -652,6 +652,7 @@ struct SpaceBefore {
 
 /// A partial rescan running on a background thread (CLEAN-050).
 struct Refresh {
+    generation: u64,
     cancel: CancelToken,
     handle: JoinHandle<()>,
 }
@@ -1031,8 +1032,18 @@ impl App {
                     generation,
                     outcome,
                 }) => {
+                    // A superseded rescan can still deliver its (stale) result
+                    // after its cancellation was awaited; never join the live
+                    // handle of a newer rescan on its behalf.
+                    if generation != self.refresh_generation {
+                        continue;
+                    }
                     if let Some(refresh) = self.refresh.take() {
-                        let _ = refresh.handle.join();
+                        if refresh.generation == generation {
+                            let _ = refresh.handle.join();
+                        } else {
+                            self.refresh = Some(refresh);
+                        }
                     }
                     self.apply_refresh(generation, *outcome);
                 }
@@ -1141,7 +1152,13 @@ impl App {
                 waker();
             });
         match spawned {
-            Ok(handle) => self.refresh = Some(Refresh { cancel, handle }),
+            Ok(handle) => {
+                self.refresh = Some(Refresh {
+                    generation,
+                    cancel,
+                    handle,
+                });
+            }
             Err(error) => {
                 self.push_notice(text::Msg::RefreshFailed, Some(error.to_string()));
             }
