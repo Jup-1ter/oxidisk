@@ -1,0 +1,13 @@
+# Built-in catalog rules (CAT-001). Filled in by T7.2.
+#
+# Schema per docs/decisions/0013-catalog-rule-format.md:
+#
+# [[rule]]
+# id = "kebab-case-id"
+# description = "shown in the catalog panel"
+# risk = "regenerable" | "cache" | "user-data"
+# kind = "dir" | "file" | "any"        # default: dir
+# name = "target"                       # exactly one of name and path_glob
+# path_glob = "**/target"               # globset syntax
+# sibling = "Cargo.toml"                # optional marker file in the same parent
+# action = "mark"                       # or action = { handoff = { owner = "Nix", command = ["nix-collect-garbage"] } }

@@ -171,7 +171,7 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 
 ## M7 — Catalog and hand-off
 
-- [ ] Rule format and matcher over snapshots (ADR-0013)
+- [x] Rule format and matcher over snapshots (ADR-0013) — T7.1
 - [ ] Built-in rules (build outputs, dependency caches, user caches); user-defined rules
 - [ ] Hand-off actions for managed regions with exact-command confirmation
 - [ ] Verify before writing: how Nix treats leftover build directories under `/nix/var/nix/builds` (CAT-003)
