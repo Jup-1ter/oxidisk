@@ -30,6 +30,8 @@ rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 tempfile = "3"
 # Normalization-insensitive name matching (FIND-001, disk-core only).
 unicode-normalization = "0.1"
+# Catalog path globs (CAT-001, ADR-0013; disk-catalog only).
+globset = "0.4"
 # Library logging (CFG-002; subscribers live in binaries).
 tracing = "0.1"
 # Command-line front end (disk-cli only).
