@@ -84,7 +84,7 @@ Crates: flake.nix, packaging
 Resume only when the developer says so. Scope per `docs/plan.md` M9.
 
 ### T9.3 Nix package build with zstd
-Status: blocked — awaiting G5: nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`, so `zstd-sys` probes pkg-config, which the package build does not provide; add `pkg-config`/`zstd.dev` to the package inputs (and `zstd` to the wrapped runtime) or unset the variable in the package before `cargoBuildHook`
+Status: done — 2026-12-03: `pkg-config` + `zstd.dev` in the package inputs, `zstd` in the wrapper runtime libs; `nix build .#default`, `nix flake check` and the full `scripts/check.sh` green
 Needs: T9.1
 Gate: G5
 Crates: flake.nix

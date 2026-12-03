@@ -72,3 +72,7 @@ T10.6 done 2026-12-03: `--bench` rerun after the redesign on the same protocol a
 | 8.45 8.29 7.59 → 9.31 8.50 7.68 | 12.3 ms | 40.2 ms | 16.7 ms | 48.9 ms | 78.4 ms | 1706 | 262 143 |
 
 No regression: the M4 runs were p50 12.8–13.1 ms and p95 41.9–45.2 ms, and this run landed slightly below them. The taller tree rows (24 pt, T10.6) do not change the cell count or the visible-row count, because the table stays virtualized. Software rendering still cannot meet 16 ms; PERF-002 still needs the G4 real-hardware run.
+
+## M9 — Packaging with the zstd system library (T9.3)
+
+T9.3 done 2026-12-03 (G5 approved): nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`, so `zstd-sys` linked the system `libzstd` instead of its bundled copy. The package derivation now has `pkg-config` in `nativeBuildInputs`, `zstd.dev` in `buildInputs`, and `zstd` in the wrapper's runtime library path. `nix build .#default` succeeded (41 s check phase), the produced binary lists `libzstd.so.1` in `NEEDED`, and `nix flake check` plus the full `scripts/check.sh` are green on Linux x86_64.

@@ -8,7 +8,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), the decision to resume macOS for T9.2, and **G5**: the Nix package build fails because nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`; the proposed one-line `flake.nix` fix puts `pkg-config`/`zstd.dev` in the package's build inputs (or unsets the variable before the build). The coordinator keeps this line current.
+**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), and the decision to resume macOS for T9.2. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -184,7 +184,7 @@ Status: complete on Linux (T7.1–T7.4 merged); CAT-003 stays in the backlog unt
 
 ## M8 — Persistence, export, comparison
 
-Status: complete on Linux (T8.1–T8.3 merged); the later release at M8 awaits the developer's release decision.
+Status: complete on Linux (T8.1–T8.3 merged, full `scripts/check.sh` green after T9.3); the later release at M8 awaits the developer's release decision.
 
 - [x] Versioned save/load (ADR-0012) — T8.1
 - [x] CSV/JSON export (SAVE-002) — T8.2
@@ -195,6 +195,7 @@ Status: complete on Linux (T8.1–T8.3 merged); the later release at M8 awaits t
 ## M9 — Packaging and desktop integration
 
 - [x] Nix package (`packages.default`), `apps.default`, desktop entry and icon — T9.1
+- [x] Nix package builds with the zstd system library (`nix flake check` green) — T9.3
 - [ ] NixOS module/example
 - [ ] macOS `.app` bundle (ad-hoc signed), Nix package on `aarch64-darwin` (MAC-008): deferred (ADR-0016)
 - [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions

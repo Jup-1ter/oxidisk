@@ -35,7 +35,8 @@
       # Single source of truth for the toolchain: rust-toolchain.toml.
       toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-      # Runtime libraries that GUI frameworks load with dlopen on Linux.
+      # Runtime libraries that the GUI frameworks load with dlopen (or link
+      # directly) on Linux.
       guiRuntimeLibs =
         pkgs:
         pkgs.lib.optionals pkgs.stdenv.isLinux (
@@ -52,6 +53,7 @@
             xorg.libxcb
             fontconfig
             freetype
+            zstd
           ]
         );
     in
@@ -78,7 +80,14 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.makeWrapper ];
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.makeWrapper ] ++ [
+              pkgs.pkg-config
+            ];
+            # The Rust setup hook exports ZSTD_SYS_USE_PKG_CONFIG=1, so
+            # zstd-sys probes pkg-config instead of building its bundled C
+            # library; without the header and .pc file the package build dies
+            # in the zstd build script (T9.3).
+            buildInputs = [ pkgs.zstd.dev ];
             # wgpu and winit dlopen the graphics stack at run time, so the
             # libraries are not recorded as ELF dependencies; the wrapper makes
             # them resolvable outside a dev shell (only Linux needs this).
