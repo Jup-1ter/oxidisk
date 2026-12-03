@@ -147,7 +147,7 @@ opening or scrolling it is not O(nodes × rules) per frame (#7). (STAT-002,
 CAT-001/002)
 
 ### T10.5 Navigation and search feedback
-Status: todo
+Status: doing — branch work/T10.5, worktree .worktrees/T10.5
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app
