@@ -430,6 +430,8 @@ impl Gui {
         let categories = self.app.category_stats().clone();
         let size_distribution = self.app.size_distribution().clone();
         let age_stats = self.app.age_stats().clone();
+        let unaccounted = self.app.unaccounted().clone();
+        let unaccounted_available = self.app.unaccounted_available();
         let size_bin_width = self.app.state().settings.size_bin_width;
         let extension_rows = extensions
             .entries
@@ -471,6 +473,8 @@ impl Gui {
                 size_distribution_section(ui, &size_distribution, size_bin_width, &mut commands);
                 ui.separator();
                 age_section(ui, &age_stats);
+                ui.separator();
+                unaccounted_section(ui, &unaccounted, unaccounted_available, &mut commands);
             });
         if !open {
             self.show_statistics = false;
@@ -1762,6 +1766,77 @@ fn age_section(ui: &mut egui::Ui, stats: &AgeStats) {
             );
             ui.end_row();
         });
+}
+
+/// Unaccounted space of a scan root that covers a whole filesystem (FS-002).
+///
+/// A scan of a subdirectory cannot be compared with the filesystem's used
+/// bytes, so the section explains why it is unavailable instead of showing a
+/// misleading number. The incomplete-scan caveat comes from SCAN-031.
+fn unaccounted_section(
+    ui: &mut egui::Ui,
+    state: &disk_app::UnaccountedState,
+    available: bool,
+    commands: &mut Vec<Command>,
+) {
+    ui.heading(text::en(text::Msg::Unaccounted));
+    if !available {
+        ui.label(text::en(text::Msg::UnaccountedNotMountPoint));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let label = if state.value.is_some() {
+            text::en(text::Msg::Refresh)
+        } else {
+            text::en(text::Msg::Compute)
+        };
+        if ui.button(label).clicked() {
+            commands.push(Command::ComputeUnaccounted);
+        }
+        if state.loading {
+            ui.spinner();
+            ui.label(text::en(text::Msg::Computing));
+        }
+    });
+    if let Some(error) = &state.error {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            text::with_detail(text::en(text::Msg::UnaccountedFailed), error),
+        );
+    }
+    let Some(value) = state.value else {
+        if !state.loading && state.error.is_none() {
+            ui.label(text::en(text::Msg::NotComputed));
+        }
+        return;
+    };
+    let used = format::bytes(value.used);
+    let scanned = format::bytes(value.scanned);
+    let difference = format::signed_difference(value.difference);
+    let share = format::percentage(value.percentage());
+    egui::Grid::new("unaccounted-summary")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            summary_pair(ui, text::en(text::Msg::Used), &used);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Scanned), &scanned);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Difference), &difference);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Share), &share);
+            ui.end_row();
+        });
+    if value.incomplete {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            text::en(text::Msg::UnaccountedLowerBound),
+        );
+    }
+    ui.label(text::en(text::Msg::UnaccountedCauses));
+    for explanation in value.explanations() {
+        ui.label(format!("• {}", text::explanation(*explanation)));
+    }
 }
 
 /// One label/value pair in a statistics summary grid (STAT-003, STAT-004).

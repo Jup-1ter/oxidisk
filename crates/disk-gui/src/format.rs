@@ -49,6 +49,18 @@ pub fn signed_bytes(change: i64) -> String {
     }
 }
 
+/// A signed unaccounted-space difference with an explicit `+`/`-`; zero has
+/// no sign (FS-002). A magnitude beyond `u64::MAX` saturates for display.
+#[must_use]
+pub fn signed_difference(difference: i128) -> String {
+    let magnitude = u64::try_from(difference.unsigned_abs()).unwrap_or(u64::MAX);
+    match difference {
+        0 => bytes(0),
+        difference if difference > 0 => format!("+{}", bytes(magnitude)),
+        _ => format!("-{}", bytes(magnitude)),
+    }
+}
+
 /// A percentage with one decimal place; used by the statistics tables
 /// (STAT-002).
 #[must_use]
@@ -159,6 +171,23 @@ mod tests {
         assert_eq!(signed_bytes(-1536), "-1.5 KiB");
         assert_eq!(signed_bytes(i64::MAX), "+8191.9 PiB");
         assert_eq!(signed_bytes(i64::MIN), "-8192.0 PiB");
+    }
+
+    // covers: FS-002
+    #[test]
+    fn signed_differences_keep_the_sign_and_never_saturate_silently() {
+        assert_eq!(signed_difference(0), "0 B");
+        assert_eq!(signed_difference(1536), "+1.5 KiB");
+        assert_eq!(signed_difference(-1536), "-1.5 KiB");
+        assert_eq!(
+            signed_difference(i128::from(u64::MAX)),
+            format!("+{}", bytes(u64::MAX))
+        );
+        assert_eq!(
+            signed_difference(i128::MIN),
+            format!("-{}", bytes(u64::MAX)),
+            "a magnitude beyond u64 saturates explicitly at the display edge"
+        );
     }
 
     // covers: INFO-001

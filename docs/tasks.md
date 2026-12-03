@@ -74,7 +74,7 @@ Crates: disk-core, disk-app, disk-gui
 Age stats from `dir_age` of the view root.
 
 ### T6.5 Unaccounted space
-Status: doing — branch work/T6.5, worktree .worktrees/T6.5
+Status: done — merged from work/T6.5 (12ceb0e)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui
