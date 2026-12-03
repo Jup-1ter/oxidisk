@@ -60,6 +60,112 @@ impl Stats {
     }
 }
 
+/// One cause of unaccounted space (FS-002).
+///
+/// The list is fixed and shown in full: every cause may contribute to the
+/// observed difference, and the app cannot tell which one did without
+/// privileged data (filesystem snapshots, open deleted files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Explanation {
+    /// Filesystem snapshots keep allocated blocks without live directory
+    /// entries.
+    Snapshots,
+    /// Directories the scan could not read contribute only their own size.
+    UnreadableDirectories,
+    /// Other filesystems mounted inside the scan were not crossed by default
+    /// (SCAN-014).
+    OtherMounts,
+    /// Deleted files still held open by a process keep their allocated blocks.
+    DeletedButOpen,
+}
+
+/// Every unaccounted-space explanation, in display order (FS-002).
+pub const UNACCOUNTED_EXPLANATIONS: [Explanation; 4] = [
+    Explanation::Snapshots,
+    Explanation::UnreadableDirectories,
+    Explanation::OtherMounts,
+    Explanation::DeletedButOpen,
+];
+
+/// Unaccounted space of a scan root that covers a whole filesystem (FS-002).
+///
+/// `used` is the filesystem's used bytes and `scanned` is the allocated
+/// subtree total of the scan root (METR-002). `difference` is signed, so a
+/// scan that crossed into other mounts or contains accounting inconsistencies
+/// is shown as a negative difference instead of being silently clamped to
+/// zero. `incomplete` marks a partly unreadable scan (SCAN-031): the scanned
+/// size is then a lower bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unaccounted {
+    /// Filesystem used bytes.
+    pub used: u64,
+    /// Allocated bytes of the scanned subtree, a lower bound when incomplete.
+    pub scanned: u64,
+    /// `used - scanned`; negative when the scan counted more than the
+    /// filesystem reports as used.
+    pub difference: i128,
+    /// Some part of the scanned subtree could not be read (SCAN-031).
+    pub incomplete: bool,
+}
+
+impl Unaccounted {
+    /// The four FS-002 causes, in display order.
+    #[must_use]
+    pub const fn explanations(self) -> &'static [Explanation] {
+        &UNACCOUNTED_EXPLANATIONS
+    }
+
+    /// `difference` as a percentage of `used`; `0.0` when `used` is zero.
+    ///
+    /// The value keeps the sign of the difference.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a display-only percentage does not need integer precision beyond f64"
+    )]
+    pub fn percentage(self) -> f64 {
+        if self.used == 0 {
+            return 0.0;
+        }
+        self.difference as f64 / self.used as f64 * 100.0
+    }
+}
+
+/// Whether the scan root is itself a filesystem mount point (FS-002).
+///
+/// The comparison is component-wise on the paths, so trailing separators and
+/// repeated separators do not matter. It uses only the snapshot's recorded
+/// mount table and performs no filesystem I/O.
+#[must_use]
+pub fn root_is_mount_point(snapshot: &Snapshot) -> bool {
+    snapshot.filesystem(snapshot.root()).is_some_and(|info| {
+        info.mount_point
+            .components()
+            .eq(snapshot.root_path().components())
+    })
+}
+
+/// Unaccounted space of `snapshot`, if its root covers a whole filesystem
+/// (FS-002).
+///
+/// Returns `None` unless the scan root is itself a mount point
+/// ([`root_is_mount_point`]); a scan of a subdirectory cannot be compared with
+/// the filesystem's used bytes. The rule is component-wise path equality and
+/// never reads the filesystem.
+#[must_use]
+pub fn unaccounted(snapshot: &Snapshot, space: &crate::ports::FsSpace) -> Option<Unaccounted> {
+    if !root_is_mount_point(snapshot) {
+        return None;
+    }
+    let scanned = snapshot.node(snapshot.root())?.alloc_total();
+    Some(Unaccounted {
+        used: space.used,
+        scanned,
+        difference: i128::from(space.used) - i128::from(scanned),
+        incomplete: snapshot.summary().incomplete,
+    })
+}
+
 /// One extension's aggregate (STAT-002).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionEntry {
@@ -590,8 +696,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::UNIX_EPOCH;
 
-    use crate::ports::{Capabilities, FileId};
-    use crate::snapshot::{NodeSpec, SideTable, Snapshot, SnapshotBuilder};
+    use crate::ports::{Capabilities, FileId, FsSpace, FsToken};
+    use crate::snapshot::{FsInfo, NodeFlags, NodeSpec, SideTable, Snapshot, SnapshotBuilder};
 
     use super::*;
 
@@ -1574,5 +1680,194 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A one-node snapshot with an optional filesystem row for its root.
+    fn snapshot_with_fs(
+        root_path: &str,
+        mount_point: Option<&str>,
+        allocated: u64,
+        incomplete: bool,
+    ) -> Snapshot {
+        let mut builder = SnapshotBuilder::new(
+            PathBuf::from(root_path),
+            UNIX_EPOCH,
+            Capabilities {
+                allocated_size: true,
+                ..Capabilities::default()
+            },
+        );
+        let root = builder
+            .push_node(
+                OsStr::new("root"),
+                NodeSpec {
+                    parent: None,
+                    subtree_len: 1,
+                    kind: NodeKind::Dir,
+                    flags: if incomplete {
+                        NodeFlags::INCOMPLETE
+                    } else {
+                        NodeFlags::EMPTY
+                    },
+                    alloc_total: allocated,
+                    apparent_total: allocated,
+                    files: 0,
+                    dirs: 1,
+                    inodes: 0,
+                    ..NodeSpec::dir()
+                },
+            )
+            .unwrap();
+        builder.set_file_ids(SideTable::from_rows(vec![(root, FileId::new(1, 1))]));
+        if let Some(mount_point) = mount_point {
+            builder.set_filesystems(SideTable::from_rows(vec![(root, 0)]));
+            builder.set_fs(vec![FsInfo {
+                token: FsToken::new(1),
+                mount_point: PathBuf::from(mount_point),
+                fs_type: OsString::from("ext4"),
+            }]);
+        }
+        builder.build().unwrap()
+    }
+
+    const fn space(used: u64) -> FsSpace {
+        FsSpace {
+            total: 1_000_000,
+            used,
+            free: 1_000_000_u64.saturating_sub(used),
+            available: 900_000,
+            reserved: None,
+        }
+    }
+
+    // covers: FS-002
+    #[test]
+    fn unaccounted_requires_the_scan_root_to_be_a_mount_point() {
+        let root = snapshot_with_fs("/", Some("/"), 400, false);
+        assert!(root_is_mount_point(&root));
+        assert_eq!(
+            unaccounted(&root, &space(1000)),
+            Some(Unaccounted {
+                used: 1000,
+                scanned: 400,
+                difference: 600,
+                incomplete: false,
+            })
+        );
+
+        let subdirectory = snapshot_with_fs("/srv/data", Some("/"), 400, false);
+        assert!(!root_is_mount_point(&subdirectory));
+        assert_eq!(
+            unaccounted(&subdirectory, &space(1000)),
+            None,
+            "a subdirectory scan does not cover the filesystem"
+        );
+
+        let no_filesystem = snapshot_with_fs("/", None, 400, false);
+        assert!(!root_is_mount_point(&no_filesystem));
+        assert_eq!(unaccounted(&no_filesystem, &space(1000)), None);
+    }
+
+    // covers: FS-002
+    #[test]
+    fn mount_point_comparison_uses_path_components() {
+        for (root_path, mount_point) in [
+            ("/mnt/", "/mnt"),
+            ("/mnt//", "/mnt"),
+            ("/mnt/./data", "/mnt/data"),
+            ("/", "///"),
+        ] {
+            let snapshot = snapshot_with_fs(root_path, Some(mount_point), 10, false);
+            assert!(
+                root_is_mount_point(&snapshot),
+                "{root_path:?} and {mount_point:?} name the same mount point"
+            );
+            assert!(unaccounted(&snapshot, &space(20)).is_some());
+        }
+
+        let other = snapshot_with_fs("/mnt/data", Some("/mnt"), 10, false);
+        assert!(
+            !root_is_mount_point(&other),
+            "different components are a different mount point"
+        );
+    }
+
+    // covers: FS-002
+    #[test]
+    fn difference_is_signed_and_never_clamped() {
+        for (used, scanned, difference) in [
+            (1000_u64, 400_u64, 600_i128),
+            (400, 400, 0),
+            (100, 300, -200),
+        ] {
+            let snapshot = snapshot_with_fs("/", Some("/"), scanned, false);
+            let got = unaccounted(&snapshot, &space(used)).unwrap();
+            assert_eq!(got.used, used);
+            assert_eq!(got.scanned, scanned);
+            assert_eq!(got.difference, difference);
+        }
+    }
+
+    // covers: FS-002, SCAN-031
+    #[test]
+    fn incomplete_scan_marks_the_value_as_a_lower_bound() {
+        let complete = snapshot_with_fs("/", Some("/"), 400, false);
+        assert!(!unaccounted(&complete, &space(1000)).unwrap().incomplete);
+
+        let incomplete = snapshot_with_fs("/", Some("/"), 400, true);
+        let got = unaccounted(&incomplete, &space(1000)).unwrap();
+        assert!(got.incomplete, "a partly unreadable scan is incomplete");
+        assert_eq!(got.scanned, 400, "the partial total is still shown");
+    }
+
+    // covers: FS-002
+    #[test]
+    fn every_explanation_kind_is_listed() {
+        let expected = [
+            Explanation::Snapshots,
+            Explanation::UnreadableDirectories,
+            Explanation::OtherMounts,
+            Explanation::DeletedButOpen,
+        ];
+        assert_eq!(UNACCOUNTED_EXPLANATIONS, expected);
+        let snapshot = snapshot_with_fs("/", Some("/"), 400, false);
+        let got = unaccounted(&snapshot, &space(1000)).unwrap();
+        assert_eq!(got.explanations(), expected);
+    }
+
+    // covers: FS-002
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the test mirrors the display-only percentage computation"
+    )]
+    fn unaccounted_arithmetic_matches_brute_force_on_random_values() {
+        let mut rng = Random::new(0x5eed);
+        for _ in 0..512 {
+            let used = rng.below(1_000_000_000);
+            let scanned = rng.below(1_000_000_000);
+            let snapshot = snapshot_with_fs("/", Some("/"), scanned, false);
+            let got = unaccounted(&snapshot, &space(used)).unwrap();
+
+            let difference = i128::from(used) - i128::from(scanned);
+            assert_eq!(got.difference, difference, "used {used}, scanned {scanned}");
+            let expected_percentage = if used == 0 {
+                0.0
+            } else {
+                difference as f64 / used as f64 * 100.0
+            };
+            assert_eq!(
+                got.percentage(),
+                expected_percentage,
+                "used {used}, scanned {scanned}"
+            );
+        }
+
+        let snapshot = snapshot_with_fs("/", Some("/"), 0, false);
+        assert_eq!(
+            unaccounted(&snapshot, &space(0)).unwrap().percentage(),
+            0.0,
+            "zero used space yields zero, never NaN"
+        );
     }
 }

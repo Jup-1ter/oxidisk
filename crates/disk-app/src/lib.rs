@@ -17,7 +17,8 @@ pub use disk_cleanup::{
 };
 pub use disk_core::age::{AgeEstimate, AgeHist, BUCKET_COUNT, BUCKET_LABELS};
 pub use disk_core::stats::{
-    ExtensionEntry, Extensions, Percentiles, SizeBin, SizeDistribution, Stats,
+    Explanation, ExtensionEntry, Extensions, Percentiles, SizeBin, SizeDistribution, Stats,
+    UNACCOUNTED_EXPLANATIONS, Unaccounted,
 };
 pub use map::{
     Categories, Category, CategoryEntry, CategoryTable, CellStyle, ColourScheme, MapSettings,
@@ -289,6 +290,10 @@ pub enum Command {
     /// thread (STAT-003). Without a snapshot the command is refused with a
     /// notice.
     ComputeSizeDistribution,
+    /// Computes unaccounted space of the scan root on a background thread
+    /// (FS-002). Without a snapshot, or when the root is not a filesystem
+    /// mount point, the command is refused with a notice.
+    ComputeUnaccounted,
     /// Reads fresh metadata for the Details panel (INFO-002).
     RequestDetails(NodeId),
     /// Shows the node in the platform file manager (MAC-007).
@@ -619,6 +624,22 @@ impl FsState {
     }
 }
 
+/// On-demand unaccounted space of the scan root (FS-002).
+///
+/// The value is only computed for a scan whose root is a filesystem mount
+/// point. It is cached until the snapshot is replaced; selection and view-root
+/// changes leave it untouched.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnaccountedState {
+    /// Last completed value; `None` until computed, after a snapshot
+    /// replacement and for a scan root that is not a mount point.
+    pub value: Option<Unaccounted>,
+    /// Whether a computation is in flight.
+    pub loading: bool,
+    /// Why the last computation failed, for display.
+    pub error: Option<String>,
+}
+
 /// On-demand size distribution of the current snapshot (STAT-003).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SizeDistributionState {
@@ -754,6 +775,11 @@ pub struct AppState {
     /// a bin-width change invalidates it, and a selection or view-root change
     /// leaves it untouched.
     pub size_distribution: SizeDistributionState,
+    /// Unaccounted space of the scan root (FS-002).
+    ///
+    /// Computed only by [`Command::ComputeUnaccounted`]; a new snapshot
+    /// invalidates it, and selection or view-root changes leave it untouched.
+    pub unaccounted: UnaccountedState,
     /// Age statistics of the current view root (STAT-004, METR-032/033).
     ///
     /// Recomputed only when a new snapshot is installed or the view root
@@ -836,6 +862,12 @@ pub struct App {
     /// Size-distribution computation running on a background thread; at most
     /// one tracked at a time (STAT-003).
     size_worker: Option<SizeWorker>,
+    /// Generation of the last unaccounted-space request; older results are
+    /// dropped (FS-002).
+    unaccounted_generation: u64,
+    /// Unaccounted-space computation running on a background thread; at most
+    /// one tracked at a time (FS-002).
+    unaccounted_worker: Option<UnaccountedWorker>,
     /// Configuration of the last full scan; partial rescans reuse every field
     /// except `root` (CLEAN-050).
     scan_config: Option<ScanConfig>,
@@ -876,6 +908,12 @@ struct Refresh {
 /// A size-distribution computation running on a background thread
 /// (STAT-003).
 struct SizeWorker {
+    generation: u64,
+    handle: JoinHandle<()>,
+}
+
+/// An unaccounted-space computation running on a background thread (FS-002).
+struct UnaccountedWorker {
     generation: u64,
     handle: JoinHandle<()>,
 }
@@ -929,6 +967,10 @@ enum Internal {
     SizeDistribution {
         generation: u64,
         distribution: Box<SizeDistribution>,
+    },
+    Unaccounted {
+        generation: u64,
+        result: io::Result<FsSpace>,
     },
     Refresh {
         generation: u64,
@@ -1028,6 +1070,8 @@ impl App {
             fs_generation: 0,
             size_generation: 0,
             size_worker: None,
+            unaccounted_generation: 0,
+            unaccounted_worker: None,
             scan_config: None,
             space_before: Vec::new(),
             refresh: None,
@@ -1096,6 +1140,27 @@ impl App {
     #[must_use]
     pub const fn size_distribution(&self) -> &SizeDistributionState {
         &self.state.size_distribution
+    }
+
+    /// On-demand unaccounted space of the scan root (FS-002).
+    ///
+    /// The result is cached: selection and view-root changes leave it
+    /// untouched. A snapshot replacement invalidates it, and it is only
+    /// computed by [`Command::ComputeUnaccounted`] when the scan root is a
+    /// mount point.
+    #[must_use]
+    pub const fn unaccounted(&self) -> &UnaccountedState {
+        &self.state.unaccounted
+    }
+
+    /// Whether the current snapshot's root covers a whole filesystem, so
+    /// unaccounted space is meaningful (FS-002).
+    #[must_use]
+    pub fn unaccounted_available(&self) -> bool {
+        self.state
+            .snapshot
+            .as_deref()
+            .is_some_and(stats::root_is_mount_point)
     }
 
     /// Age statistics of the current view root (STAT-004, METR-032/033).
@@ -1350,6 +1415,7 @@ impl App {
             Command::SetTopN(top_n) => self.set_top_n(top_n),
             Command::SetSizeBinWidth(width) => self.set_size_bin_width(width),
             Command::ComputeSizeDistribution => self.compute_size_distribution(),
+            Command::ComputeUnaccounted => self.compute_unaccounted(),
             Command::RequestDetails(id) => self.request_details(id),
             Command::RevealInFileManager(id) => self.reveal(id),
             Command::SaveSettings => self.save_settings(),
@@ -1390,6 +1456,9 @@ impl App {
                     generation,
                     distribution,
                 }) => self.apply_size_distribution(generation, *distribution),
+                Ok(Internal::Unaccounted { generation, result }) => {
+                    self.apply_unaccounted(generation, result);
+                }
                 Ok(Internal::Refresh {
                     generation,
                     outcome,
@@ -2028,6 +2097,7 @@ impl App {
                 self.map_epoch = self.map_epoch.saturating_add(1);
                 self.state.tree.rebuild(&snapshot, view_root);
                 self.invalidate_size_distribution();
+                self.invalidate_unaccounted();
                 self.state.details = DetailsState::default();
                 self.details_generation = self.details_generation.wrapping_add(1);
                 self.refresh_matches();
@@ -2110,6 +2180,7 @@ impl App {
                     self.state.tree.rebuild(&snapshot, root);
                 }
                 self.invalidate_size_distribution();
+                self.invalidate_unaccounted();
                 self.state.details = DetailsState::default();
                 self.details_generation = self.details_generation.wrapping_add(1);
                 self.state.fs = FsState::default();
@@ -2569,6 +2640,97 @@ impl App {
         self.size_generation = self.size_generation.wrapping_add(1);
         self.size_worker = None;
         self.state.size_distribution = SizeDistributionState::default();
+    }
+
+    /// Starts an on-demand unaccounted-space computation on a background
+    /// thread (FS-002).
+    ///
+    /// Without a snapshot, or when the scan root is not a filesystem mount
+    /// point, the command is refused with a notice and no worker starts. A new
+    /// request supersedes an older one by generation; the older worker keeps
+    /// running to completion, its result is dropped, and it is never joined.
+    fn compute_unaccounted(&mut self) {
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        if !stats::root_is_mount_point(&snapshot) {
+            self.unaccounted_generation = self.unaccounted_generation.wrapping_add(1);
+            self.unaccounted_worker = None;
+            self.state.unaccounted = UnaccountedState::default();
+            self.push_notice(text::Msg::UnaccountedNotMountPoint, None);
+            return;
+        }
+        let path = snapshot.root_path().to_path_buf();
+        self.unaccounted_generation = self.unaccounted_generation.wrapping_add(1);
+        let generation = self.unaccounted_generation;
+        self.state.unaccounted.loading = true;
+        self.state.unaccounted.error = None;
+        let platform = Arc::clone(&self.platform);
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-unaccounted".into())
+            .spawn(move || {
+                let result = platform.fs_stats.space(&path);
+                let _ = tx.send(Internal::Unaccounted { generation, result });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                // Dropping a superseded worker detaches its thread; only a
+                // completed current result is joined in `apply_unaccounted`.
+                self.unaccounted_worker = Some(UnaccountedWorker { generation, handle });
+            }
+            Err(error) => {
+                self.state.unaccounted.loading = false;
+                self.state.unaccounted.error = Some(error.to_string());
+            }
+        }
+    }
+
+    fn apply_unaccounted(&mut self, generation: u64, result: io::Result<FsSpace>) {
+        if generation != self.unaccounted_generation {
+            return;
+        }
+        if let Some(worker) = self.unaccounted_worker.take() {
+            if worker.generation == generation {
+                let _ = worker.handle.join();
+            } else {
+                self.unaccounted_worker = Some(worker);
+            }
+        }
+        self.state.unaccounted.loading = false;
+        match result {
+            Ok(space) => {
+                let value = self
+                    .state
+                    .snapshot
+                    .as_deref()
+                    .and_then(|snapshot| stats::unaccounted(snapshot, &space));
+                if let Some(value) = value {
+                    self.state.unaccounted.value = Some(value);
+                    self.state.unaccounted.error = None;
+                } else {
+                    self.state.unaccounted.value = None;
+                    self.push_notice(text::Msg::UnaccountedNotMountPoint, None);
+                }
+            }
+            Err(error) => {
+                self.state.unaccounted.value = None;
+                self.state.unaccounted.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Drops cached unaccounted space and any in-flight result (FS-002).
+    ///
+    /// The worker, if any, is detached rather than joined: it may still be
+    /// running and must never block the UI thread.
+    fn invalidate_unaccounted(&mut self) {
+        self.unaccounted_generation = self.unaccounted_generation.wrapping_add(1);
+        self.unaccounted_worker = None;
+        self.state.unaccounted = UnaccountedState::default();
     }
 
     /// Recomputes the largest files and directories of the current snapshot
