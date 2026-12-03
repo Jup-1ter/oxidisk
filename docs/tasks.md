@@ -82,7 +82,7 @@ Crates: disk-core, disk-app, disk-gui
 Unaccounted space (FS-002) when the scan root is a mount point: `fs.used − alloc_total(root)` with the explanation list.
 
 ### T6.6 Full filters
-Status: doing — branch work/T6.6, worktree .worktrees/T6.6
+Status: done — merged from work/T6.6 (1a387c5)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui

@@ -162,7 +162,8 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 
 - [x] Largest files/directories; extension and category stats; size distribution; age stats (T6.1–T6.4)
 - [x] Unaccounted space (FS-002)
-- [ ] Full filters and path/extension search; column reordering
+- [x] Full filters and path/extension search (FIND-001/002 full)
+- [ ] Column reordering and visibility (TREE-004)
 - [ ] Optional "bytes older than T" area metric
 
 **Covers:** STAT-001…004, FS-002, FIND-001/002 (full), TREE-004, MAP-003.

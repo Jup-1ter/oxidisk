@@ -12,10 +12,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use disk_app::{App, AppState, Command, Platform, ScanBackend};
-use disk_core::snapshot::{NodeId, NodePath};
+use disk_app::{App, AppState, Command, HiddenFilter, Platform, ScanBackend, SearchTarget};
+use disk_core::snapshot::{NodeId, NodeKind, NodePath};
 use disk_scan::fake::{FakeFs, FakeFsBuilder};
 use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
 
@@ -31,6 +31,21 @@ fn second_fs() -> FakeFs {
     let mut builder = FakeFsBuilder::new();
     builder.dir("/a");
     builder.file("/a/beta", 2000, Some(2000));
+    builder.build().unwrap()
+}
+
+fn filter_fs() -> FakeFs {
+    let mut builder = FakeFsBuilder::new();
+    builder.dir("/a");
+    builder.dir("/a/sub");
+    builder.file("/a/report.TXT", 3000, Some(3000));
+    builder.mtime("/a/report.TXT", Some(1000));
+    builder.file("/a/notes.txt", 500, Some(500));
+    builder.mtime("/a/notes.txt", Some(2000));
+    builder.file("/a/.hidden.txt", 200, Some(200));
+    builder.mtime("/a/.hidden.txt", None);
+    builder.symlink("/a/link", "report.TXT", true);
+    builder.mtime("/a/link", Some(1000));
     builder.build().unwrap()
 }
 
@@ -197,4 +212,96 @@ fn searching_does_not_mutate_the_snapshot() {
         snapshot.nodes().map(|(id, node)| (id, *node)).collect()
     };
     assert_eq!(before, after);
+}
+
+#[test]
+fn path_and_extension_search_follow_the_selected_target() {
+    // covers: FIND-001, FIND-003
+    let mut app = app_with(vec![filter_fs()]);
+    scan(&mut app);
+    let report = id(&app, &["a", "report.TXT"]);
+    let notes = id(&app, &["a", "notes.txt"]);
+
+    // The default target is still the name.
+    app.handle(Command::SetSearchTarget(SearchTarget::Name));
+    app.handle(Command::SetSearch("report".to_owned()));
+    assert!(app.state().search.is_match(report));
+    assert!(!app.state().search.is_match(notes));
+
+    app.handle(Command::SetSearchTarget(SearchTarget::Path));
+    app.handle(Command::SetSearch("A/REPORT".to_owned()));
+    assert!(app.state().search.is_match(report));
+    assert!(!app.state().search.is_match(notes));
+
+    app.handle(Command::SetSearchTarget(SearchTarget::Extension));
+    app.handle(Command::SetSearch("TXT".to_owned()));
+    assert!(app.state().search.is_match(report));
+    assert!(app.state().search.is_match(notes));
+
+    app.handle(Command::SetSearch(String::new()));
+    assert!(!app.state().search.is_active());
+}
+
+#[test]
+fn full_filters_update_matches_without_mutating_the_snapshot() {
+    // covers: FIND-002, FIND-003
+    let mut app = app_with(vec![filter_fs()]);
+    scan(&mut app);
+    let report = id(&app, &["a", "report.TXT"]);
+    let notes = id(&app, &["a", "notes.txt"]);
+    let hidden = id(&app, &["a", ".hidden.txt"]);
+    let link = id(&app, &["a", "link"]);
+    let before: Vec<_> = {
+        let snapshot = app.state().snapshot.as_ref().unwrap();
+        snapshot.nodes().map(|(id, node)| (id, *node)).collect()
+    };
+
+    app.handle(Command::SetMaxSize(Some(1000)));
+    let search = &app.state().search;
+    assert!(!search.is_match(report));
+    assert!(search.is_match(notes));
+    assert!(search.is_match(hidden));
+
+    app.handle(Command::SetMaxSize(None));
+    app.handle(Command::SetExtensionFilter(Some(".TXT".to_owned())));
+    let search = &app.state().search;
+    assert!(search.is_match(report));
+    assert!(search.is_match(notes));
+    assert!(search.is_match(hidden));
+    assert!(!search.is_match(link));
+
+    app.handle(Command::SetExtensionFilter(Some("rs".to_owned())));
+    assert!(app.state().search.matches.as_ref().unwrap().is_empty());
+    app.handle(Command::SetExtensionFilter(None));
+
+    app.handle(Command::SetKind(Some(NodeKind::Symlink)));
+    assert!(app.state().search.is_match(link));
+    assert!(!app.state().search.is_match(report));
+    app.handle(Command::SetKind(None));
+
+    app.handle(Command::SetHiddenFilter(HiddenFilter::Hidden));
+    assert!(app.state().search.is_match(hidden));
+    assert!(!app.state().search.is_match(report));
+    app.handle(Command::SetHiddenFilter(HiddenFilter::Any));
+
+    let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
+    app.handle(Command::SetMtimeRange {
+        after: Some(cutoff),
+        before: None,
+    });
+    let search = &app.state().search;
+    assert!(search.is_match(notes));
+    assert!(!search.is_match(report), "mtime 1000 < 1500");
+    assert!(!search.is_match(hidden), "unknown mtime is excluded");
+    app.handle(Command::SetMtimeRange {
+        after: None,
+        before: None,
+    });
+    assert!(!app.state().search.is_active());
+
+    let after: Vec<_> = {
+        let snapshot = app.state().snapshot.as_ref().unwrap();
+        snapshot.nodes().map(|(id, node)| (id, *node)).collect()
+    };
+    assert_eq!(before, after, "filters never mutate the snapshot");
 }
