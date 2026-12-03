@@ -17,9 +17,9 @@ use std::time::{Instant, SystemTime};
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    App, ColourScheme, Command, Direction, Marks, Method, Metric, Order, Outcome, Pane, Plan,
-    PlanItem, Platform, Report, Review, ScanStatus, SelectMode, SizeDistributionState, Theme,
-    Waker, Warning,
+    AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, Marks, Method, Metric, Order,
+    Outcome, Pane, Plan, PlanItem, Platform, Report, Review, ScanStatus, SelectMode,
+    SizeDistributionState, Theme, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -429,6 +429,7 @@ impl Gui {
         let extensions = self.app.extensions().clone();
         let categories = self.app.category_stats().clone();
         let size_distribution = self.app.size_distribution().clone();
+        let age_stats = self.app.age_stats().clone();
         let size_bin_width = self.app.state().settings.size_bin_width;
         let extension_rows = extensions
             .entries
@@ -468,6 +469,8 @@ impl Gui {
                 );
                 ui.separator();
                 size_distribution_section(ui, &size_distribution, size_bin_width, &mut commands);
+                ui.separator();
+                age_section(ui, &age_stats);
             });
         if !open {
             self.show_statistics = false;
@@ -1685,7 +1688,83 @@ fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistributio
         });
 }
 
-/// One label/value pair in the size distribution summary grid (STAT-003).
+/// Age statistics of the view root by fixed bucket (STAT-004, METR-032/033).
+///
+/// The table shows the nine fixed buckets and the unknown-age entries; the
+/// summary shows the size-weighted mean, the approximate median and the count
+/// of future mtimes. The caveat makes clear that mtime is not last-use time.
+fn age_section(ui: &mut egui::Ui, stats: &AgeStats) {
+    ui.heading(text::en(text::Msg::Age));
+    ui.label(text::en(text::Msg::AgeCaveat));
+    let Some(histogram) = stats.histogram.as_ref() else {
+        ui.label(text::en(text::Msg::Unknown));
+        return;
+    };
+    let known = histogram.known_alloc();
+    let total = known.saturating_add(histogram.unknown_alloc);
+    egui::ScrollArea::vertical()
+        .id_salt("age-buckets")
+        .max_height(220.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("age-bucket-table")
+                .num_columns(4)
+                .striped(true)
+                .show(ui, |ui| {
+                    for heading in [
+                        text::Msg::Age,
+                        text::Msg::Count,
+                        text::Msg::Allocated,
+                        text::Msg::Share,
+                    ] {
+                        ui.strong(text::en(heading));
+                    }
+                    ui.end_row();
+                    for index in 0..BUCKET_COUNT {
+                        let allocated = histogram.alloc.get(index).copied().unwrap_or(0);
+                        let files = histogram.files.get(index).copied().unwrap_or(0);
+                        ui.label(text::age_bucket(index));
+                        ui.label(files.to_string());
+                        ui.label(format::bytes(allocated));
+                        ui.label(format::percentage(Stats::percentage(allocated, total)));
+                        ui.end_row();
+                    }
+                    ui.label(text::en(text::Msg::UnknownAge));
+                    ui.label(histogram.unknown_files.to_string());
+                    ui.label(format::bytes(histogram.unknown_alloc));
+                    ui.label(format::percentage(Stats::percentage(
+                        histogram.unknown_alloc,
+                        total,
+                    )));
+                    ui.end_row();
+                });
+        });
+    ui.add_space(4.0);
+    let mean = stats
+        .mean
+        .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::age);
+    let median = stats.median.map_or_else(
+        || text::en(text::Msg::Unknown).to_owned(),
+        format::age_estimate,
+    );
+    egui::Grid::new("age-summary")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            summary_pair(ui, text::en(text::Msg::Mean), &mean);
+            ui.end_row();
+            summary_pair(ui, text::en(text::Msg::Median), &median);
+            ui.end_row();
+            summary_pair(
+                ui,
+                text::en(text::Msg::FutureMtime),
+                &histogram.future_files.to_string(),
+            );
+            ui.end_row();
+        });
+}
+
+/// One label/value pair in a statistics summary grid (STAT-003, STAT-004).
 fn summary_pair(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.label(label);
     ui.strong(value);

@@ -5,6 +5,7 @@
 //! is the only language so far; translation means adding a second `fn` next to
 //! [`en`], not touching the GUI.
 
+use disk_core::age::BUCKET_LABELS;
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
 
@@ -132,6 +133,13 @@ pub enum Msg {
     SizeDistributionFailed,
     /// Size distribution: computation is in progress.
     Computing,
+
+    /// Age statistics: the caveat that mtime is not last-use time (STAT-004).
+    AgeCaveat,
+    /// Age statistics: entries whose mtime is unknown.
+    UnknownAge,
+    /// Age statistics: entries whose mtime is after the scan reference time.
+    FutureMtime,
     /// Toolbar: open the cleanup review.
     Review,
     /// Tooltip of the review button.
@@ -383,6 +391,10 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::NotComputed => "Not computed",
         Msg::SizeDistributionFailed => "Could not compute the size distribution.",
         Msg::Computing => "Computing…",
+
+        Msg::AgeCaveat => "Modification time is not the last-use time.",
+        Msg::UnknownAge => "Unknown age",
+        Msg::FutureMtime => "Future mtime",
         Msg::Review => "Review…",
         Msg::ReviewHint => "Review the marked items before deleting them",
         Msg::Mark => "Mark for deletion",
@@ -577,6 +589,15 @@ pub fn sizes(apparent: &str, allocated: &str) -> String {
 #[must_use]
 pub fn percentile(percent: u8) -> String {
     format!("p{percent}")
+}
+
+/// The label of the fixed age bucket at `index` (STAT-004, METR-032).
+#[must_use]
+pub fn age_bucket(index: usize) -> &'static str {
+    BUCKET_LABELS
+        .get(index)
+        .copied()
+        .unwrap_or_else(|| en(Msg::Unknown))
 }
 
 /// An inclusive histogram bin range, for example `<lower>–<upper>`

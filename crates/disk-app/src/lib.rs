@@ -15,6 +15,7 @@ pub use disk_cleanup::{
     Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
     Warning,
 };
+pub use disk_core::age::{AgeEstimate, AgeHist, BUCKET_COUNT, BUCKET_LABELS};
 pub use disk_core::stats::{
     ExtensionEntry, Extensions, Percentiles, SizeBin, SizeDistribution, Stats,
 };
@@ -638,6 +639,27 @@ impl SizeDistributionState {
     }
 }
 
+/// Cached age statistics of the current view root (STAT-004, METR-032/033).
+///
+/// The histogram is the additive [`AgeHist`] of the view root's subtree
+/// ([`Snapshot::dir_age`]), not of the scan root. It is recomputed when a new
+/// snapshot is installed or the view root changes; a selection change leaves it
+/// untouched. Without a snapshot or a histogram for the view root, the
+/// histogram, mean and median are unknown (`None`), never zero-valued data.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgeStats {
+    /// View root the statistics describe; `None` without a snapshot.
+    pub root: Option<NodeId>,
+    /// The view root's additive age histogram; `None` when unavailable.
+    pub histogram: Option<AgeHist>,
+    /// Size-weighted mean age in whole seconds (METR-033); `None` without
+    /// known allocated bytes.
+    pub mean: Option<u64>,
+    /// Approximate median age (METR-033); `None` without known allocated
+    /// bytes. The unbounded last bucket is reported as a lower bound.
+    pub median: Option<AgeEstimate>,
+}
+
 /// Progress of a running cleanup (CLEAN-002, REL-002).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReviewProgress {
@@ -732,6 +754,11 @@ pub struct AppState {
     /// a bin-width change invalidates it, and a selection or view-root change
     /// leaves it untouched.
     pub size_distribution: SizeDistributionState,
+    /// Age statistics of the current view root (STAT-004, METR-032/033).
+    ///
+    /// Recomputed only when a new snapshot is installed or the view root
+    /// changes; a selection change leaves it untouched.
+    pub age_stats: AgeStats,
     /// Status of the current or last scan.
     pub scan: ScanStatus,
     /// Entries the scan skipped because a platform privacy mechanism denied
@@ -1069,6 +1096,16 @@ impl App {
     #[must_use]
     pub const fn size_distribution(&self) -> &SizeDistributionState {
         &self.state.size_distribution
+    }
+
+    /// Age statistics of the current view root (STAT-004, METR-032/033).
+    ///
+    /// The result is cached: it changes only when a new snapshot is installed
+    /// or the view root changes. It is empty and unknown before the first
+    /// snapshot or when the view root has no histogram.
+    #[must_use]
+    pub const fn age_stats(&self) -> &AgeStats {
+        &self.state.age_stats
     }
 
     /// Whether [`Command::Back`] can move the view root.
@@ -1984,9 +2021,9 @@ impl App {
                 self.state.observed_space = observed;
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(snapshot.clone());
-                self.recompute_statistics();
                 self.state.history.rebase(&snapshot);
                 self.state.view_root = Some(view_root);
+                self.recompute_statistics();
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
                 self.state.tree.rebuild(&snapshot, view_root);
@@ -2063,8 +2100,8 @@ impl App {
                 self.state.tree.reset();
                 self.state.privacy_denials = privacy_denials(&snapshot);
                 self.state.snapshot = Some(Arc::new(snapshot));
-                self.recompute_statistics();
                 self.state.view_root = Some(root);
+                self.recompute_statistics();
                 self.state.layout_generation = self.state.layout_generation.saturating_add(1);
                 self.map_epoch = self.map_epoch.saturating_add(1);
                 self.state.history.reset(NodePath::new());
@@ -2232,6 +2269,7 @@ impl App {
         if let Some(snapshot) = self.state.snapshot.clone() {
             self.state.tree.rebuild(&snapshot, id);
         }
+        self.recompute_age_stats();
     }
 
     fn expand_all(&mut self, id: NodeId) {
@@ -2543,7 +2581,7 @@ impl App {
     }
 
     /// Recomputes every cached statistic of the current snapshot (STAT-001,
-    /// STAT-002). Call after the snapshot is installed or replaced.
+    /// STAT-002, STAT-004). Call after the snapshot is installed or replaced.
     fn recompute_statistics(&mut self) {
         self.recompute_largest();
         if let Some(snapshot) = self.state.snapshot.as_deref() {
@@ -2553,6 +2591,29 @@ impl App {
             self.state.extensions = Extensions::default();
             self.state.categories_stats = Categories::default();
         }
+        self.recompute_age_stats();
+    }
+
+    /// Recomputes the age statistics of the current view root (STAT-004,
+    /// METR-032/033). Call after the snapshot or the view root changes.
+    fn recompute_age_stats(&mut self) {
+        let Some(snapshot) = self.state.snapshot.as_deref() else {
+            self.state.age_stats = AgeStats::default();
+            return;
+        };
+        let root = self.state.view_root.unwrap_or_else(|| snapshot.root());
+        self.state.age_stats = snapshot.dir_age(root).map_or_else(
+            || AgeStats {
+                root: Some(root),
+                ..AgeStats::default()
+            },
+            |histogram| AgeStats {
+                root: Some(root),
+                histogram: Some(histogram.clone()),
+                mean: histogram.mean(),
+                median: histogram.median(),
+            },
+        );
     }
 
     /// Recomputes only the category statistics after a table change

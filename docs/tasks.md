@@ -66,7 +66,7 @@ Crates: disk-core, disk-app, disk-gui
 Size distribution (log2 bins default, configurable bins, exact percentiles from a sorted `Vec<u64>` of file sizes, computed on demand on a background thread).
 
 ### T6.4 Age stats
-Status: doing — branch work/T6.4, worktree .worktrees/T6.4
+Status: done — merged from work/T6.4 (e6e64d3)
 Needs: T5.7
 Gate: -
 Crates: disk-core, disk-app, disk-gui
