@@ -373,6 +373,26 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
         *entry |= external;
     }
 
+    // Names of each file identity per source. A rescan's external flag is
+    // decidable only when that source found every name of the rebuilt group:
+    // otherwise the other names may live in an untouched subtree and the
+    // inode may not be external after all (METR-012).
+    let source_counts: Vec<HashMap<FileId, usize>> = sources
+        .iter()
+        .map(|source| {
+            let mut counts: HashMap<FileId, usize> = HashMap::new();
+            for (id, node) in source.snapshot.nodes() {
+                if node.kind() == NodeKind::Dir {
+                    continue;
+                }
+                if let Some(file_id) = source.snapshot.file_ids().get(id) {
+                    *counts.entry(*file_id).or_insert(0) += 1;
+                }
+            }
+            counts
+        })
+        .collect();
+
     let mut groups: HashMap<FileId, Vec<usize>> = HashMap::new();
     for (index, node) in nodes.iter().enumerate() {
         if node.kind == NodeKind::Dir {
@@ -389,7 +409,12 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
             continue;
         };
         let sample = samples.get(&file_id).copied();
-        let replacement_external = group.iter().any(|&index| nodes[index].external_links);
+        let replacement_external = group.iter().any(|&index| nodes[index].external_links)
+            && source_counts
+                .iter()
+                .enumerate()
+                .skip(1)
+                .any(|(_source, counts)| counts.get(&file_id).copied() == Some(group.len()));
         let self_group = self_counts.get(&file_id).copied();
         // A group that was not external in `self` and whose only remaining
         // name came from a subtree that was not rescanned has lost its other
@@ -402,12 +427,10 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
         let external = if single_plain {
             false
         } else {
-            self_external
-                .get(&file_id)
-                .copied()
-                .map_or(replacement_external, |external| {
-                    external || (group.len() == 1 && replacement_external)
-                })
+            // A rescan that found every name of the group decides whether the
+            // inode is external, regardless of how many names the group has.
+            // Old evidence still keeps the flag for untouched members.
+            self_external.get(&file_id).copied().unwrap_or(false) || replacement_external
         };
         for &index in &group {
             let is_canonical = index == canonical;
@@ -1300,5 +1323,140 @@ mod tests {
                 .flags()
                 .contains(NodeFlags::EXTERNAL_LINKS)
         );
+    }
+
+    /// Old tree where `/a/x` is the only name of its inode and has no link
+    /// outside the scan root.
+    fn external_multi_old() -> Snapshot {
+        let mut b = tree_builder("/scan");
+        let root = b
+            .push_node(OsStr::new(""), dir_spec(None, 3, 1, 2, 1, 10, 10))
+            .unwrap();
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(Some(root), 2, 1, 1, 1, 10, 10))
+            .unwrap();
+        let x = b.push_node(OsStr::new("x"), file_spec(a, 10, 10)).unwrap();
+        finish(
+            b,
+            vec![
+                (root, FileId::new(2, 0)),
+                (a, FileId::new(2, 1)),
+                (x, FileId::new(1, 7)),
+            ],
+            vec![(root, hist(&[10])), (a, hist(&[10]))],
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Rescan of `/a` after `/a/x2` was added and a new link to the inode
+    /// appeared outside the scan root; both names now report `EXTERNAL_LINKS`.
+    fn external_multi_rescan_a() -> Snapshot {
+        let mut b = tree_builder("/scan/a");
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(None, 3, 2, 1, 1, 10, 10))
+            .unwrap();
+        let x = b
+            .push_node(
+                OsStr::new("x"),
+                NodeSpec {
+                    parent: Some(a),
+                    mtime: Some(mtime()),
+                    flags: NodeFlags::EXTERNAL_LINKS,
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    ..NodeSpec::file()
+                },
+            )
+            .unwrap();
+        let x2 = b
+            .push_node(
+                OsStr::new("x2"),
+                NodeSpec {
+                    flags: NodeFlags::EXTERNAL_LINKS | NodeFlags::HARDLINK_SECONDARY,
+                    ..secondary_spec(a)
+                },
+            )
+            .unwrap();
+        finish(
+            b,
+            vec![
+                (a, FileId::new(2, 1)),
+                (x, FileId::new(1, 7)),
+                (x2, FileId::new(1, 7)),
+            ],
+            vec![(a, hist(&[10]))],
+            vec![(x2, x)],
+            Vec::new(),
+        )
+    }
+
+    /// Expected full rescan with both names of the external group.
+    fn external_multi_expected() -> Snapshot {
+        let mut b = tree_builder("/scan");
+        let root = b
+            .push_node(OsStr::new(""), dir_spec(None, 4, 2, 2, 1, 10, 10))
+            .unwrap();
+        let a = b
+            .push_node(OsStr::new("a"), dir_spec(Some(root), 3, 2, 1, 1, 10, 10))
+            .unwrap();
+        let x = b
+            .push_node(
+                OsStr::new("x"),
+                NodeSpec {
+                    parent: Some(a),
+                    mtime: Some(mtime()),
+                    flags: NodeFlags::EXTERNAL_LINKS,
+                    alloc_total: 10,
+                    apparent_total: 10,
+                    ..NodeSpec::file()
+                },
+            )
+            .unwrap();
+        let x2 = b
+            .push_node(
+                OsStr::new("x2"),
+                NodeSpec {
+                    flags: NodeFlags::EXTERNAL_LINKS | NodeFlags::HARDLINK_SECONDARY,
+                    ..secondary_spec(a)
+                },
+            )
+            .unwrap();
+        finish(
+            b,
+            vec![
+                (root, FileId::new(2, 0)),
+                (a, FileId::new(2, 1)),
+                (x, FileId::new(1, 7)),
+                (x2, FileId::new(1, 7)),
+            ],
+            vec![(root, hist(&[10])), (a, hist(&[10]))],
+            vec![(x2, x)],
+            Vec::new(),
+        )
+    }
+
+    // covers: METR-011, METR-012, CLEAN-050
+    #[test]
+    fn external_links_known_only_from_a_multi_name_rescan_survive_replacement() {
+        let old = external_multi_old();
+        let result =
+            old.with_subtrees_replaced(vec![(path(&["a"]), Some(external_multi_rescan_a()))]);
+        let expected = external_multi_expected();
+        assert!(result.same_content_as(&expected));
+
+        let x = result.resolve(&path(&["a", "x"])).unwrap();
+        let x2 = result.resolve(&path(&["a", "x2"])).unwrap();
+        assert_eq!(result.hardlink_canonical(x), None);
+        assert_eq!(result.hardlink_canonical(x2), Some(x));
+        for id in [x, x2] {
+            assert!(
+                result
+                    .node(id)
+                    .unwrap()
+                    .flags()
+                    .contains(NodeFlags::EXTERNAL_LINKS)
+            );
+        }
     }
 }
