@@ -17,10 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
-    Action, AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HiddenFilter,
-    MAX_OLDER_THAN, Marks, Method, Metric, Order, Outcome, Pane, Plan, PlanItem, Platform, Report,
-    Review, Risk, Row, RuleMatch, ScanStatus, SearchTarget, SelectMode, SizeDistributionState,
-    Theme, TreeColumns, TreeModel, Waker, Warning,
+    Action, AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HandoffConfirmation,
+    HandoffOutcome, HiddenFilter, MAX_OLDER_THAN, Marks, Method, Metric, Order, Outcome, Pane,
+    Plan, PlanItem, Platform, Report, Review, Risk, Row, RuleMatch, ScanStatus, SearchTarget,
+    SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
@@ -322,6 +322,7 @@ impl eframe::App for Gui {
         self.largest_window(&ctx);
         self.statistics_window(&ctx);
         self.catalog_window(&ctx);
+        self.handoff_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -603,6 +604,101 @@ impl Gui {
             });
         if !open {
             self.show_catalog = false;
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
+    /// Shows the pending hand-off confirmation and its result (PKG-002).
+    ///
+    /// The confirmation lists the owner and the exact argv; the command runs
+    /// only from the Run button, which sends the second explicit
+    /// [`Command::ConfirmHandoff`]. Closing or cancelling clears the state.
+    fn handoff_window(&mut self, ctx: &egui::Context) {
+        let handoff = self.app.handoff().clone();
+        let Some(owner) = handoff
+            .running
+            .as_ref()
+            .or(handoff.confirmation.as_ref())
+            .map(|confirmation| confirmation.owner.clone())
+            .or_else(|| {
+                handoff
+                    .result
+                    .as_ref()
+                    .map(|result| result.confirmation.owner.clone())
+            })
+        else {
+            return;
+        };
+        let title = format!("{} {owner}", text::en(text::Msg::HandOff));
+        let mut commands = Vec::new();
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                if let Some(running) = &handoff.running {
+                    handoff_command(ui, running);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(text::en(text::Msg::HandoffRunning));
+                    });
+                } else if let Some(confirmation) = &handoff.confirmation {
+                    ui.heading(text::en(text::Msg::HandoffConfirm));
+                    handoff_command(ui, confirmation);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button(text::en(text::Msg::Run)).clicked() {
+                            commands.push(Command::ConfirmHandoff);
+                        }
+                        if ui.button(text::en(text::Msg::Cancel)).clicked() {
+                            commands.push(Command::CancelHandoff);
+                        }
+                    });
+                } else if let Some(result) = &handoff.result {
+                    let heading = if result.outcome.succeeded() {
+                        text::Msg::HandoffComplete
+                    } else {
+                        text::Msg::HandoffFailed
+                    };
+                    let color = if result.outcome.succeeded() {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().error_fg_color
+                    };
+                    ui.colored_label(color, text::en(heading));
+                    handoff_command(ui, &result.confirmation);
+                    ui.separator();
+                    match &result.outcome {
+                        HandoffOutcome::SpawnFailed(error) => {
+                            ui.colored_label(ui.visuals().error_fg_color, error.as_str());
+                        }
+                        HandoffOutcome::Ran(output) => {
+                            let exit = output.exit.map_or_else(
+                                || text::en(text::Msg::Unknown).to_owned(),
+                                |code| code.to_string(),
+                            );
+                            ui.label(format!("{}: {exit}", text::en(text::Msg::HandoffExit)));
+                            ui.separator();
+                            ui.strong(text::en(text::Msg::HandoffStdout));
+                            ui.monospace(text::handoff_output(&output.stdout));
+                            ui.separator();
+                            ui.strong(text::en(text::Msg::HandoffStderr));
+                            ui.monospace(text::handoff_output(&output.stderr));
+                        }
+                    }
+                    ui.separator();
+                    if ui.button(text::en(text::Msg::Close)).clicked() {
+                        commands.push(Command::CancelHandoff);
+                    }
+                }
+            });
+        if !open {
+            commands.push(Command::CancelHandoff);
         }
         for command in commands {
             self.app.handle(command);
@@ -2248,6 +2344,21 @@ fn catalog_rows(matches: &[RuleMatch<'_>], snapshot: &Snapshot) -> Vec<CatalogRo
         .collect()
 }
 
+/// The owner and exact argv of a hand-off, one argument per line, so the
+/// confirmation is unambiguous (PKG-002).
+fn handoff_command(ui: &mut egui::Ui, confirmation: &HandoffConfirmation) {
+    ui.label(text::handoff(&confirmation.owner, &confirmation.argv));
+    egui::ScrollArea::vertical()
+        .id_salt("handoff-argv")
+        .max_height(160.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for argument in &confirmation.argv {
+                ui.monospace(text::handoff_argument(argument));
+            }
+        });
+}
+
 /// The scrollable catalog table (CAT-001, CAT-002). Selecting a row
 /// navigates; a mark row emits the normal [`Command::Mark`] and a hand-off row
 /// only shows its owner and argv (PKG-002).
@@ -2316,8 +2427,18 @@ fn catalog_table(
                                 ui.label(text::en(text::Msg::Mark));
                             }
                             Action::Handoff(handoff) => {
-                                let argv = handoff.argv(&row.path);
-                                ui.label(text::handoff(handoff.owner(), &argv));
+                                let label =
+                                    format!("{} {}", text::en(text::Msg::HandOff), handoff.owner());
+                                let hint = text::handoff(handoff.owner(), &handoff.argv(&row.path));
+                                if ui.button(label).on_hover_text(hint).clicked() {
+                                    // The app looks the rule up and derives the
+                                    // argv; the UI never passes a command
+                                    // (PKG-002).
+                                    commands.push(Command::RequestHandoff {
+                                        rule: row.rule.clone(),
+                                        path: row.relative.clone(),
+                                    });
+                                }
                             }
                         }
                         ui.end_row();

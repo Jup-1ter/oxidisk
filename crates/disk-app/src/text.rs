@@ -300,6 +300,32 @@ pub enum Msg {
     CancelReview,
     /// Review: close the report.
     CloseReport,
+    /// Hand-off: the catalog has no rule with the requested id.
+    HandoffUnknownRule,
+    /// Hand-off: the catalog rule does not offer a hand-off.
+    HandoffNotOffered,
+    /// Hand-off: the matched path is not in the snapshot.
+    HandoffPathUnresolved,
+    /// Hand-off: another run is still active.
+    HandoffRunning,
+    /// Hand-off: the command finished successfully.
+    HandoffComplete,
+    /// Hand-off: the command could not start or exited non-zero.
+    HandoffFailed,
+    /// Hand-off: heading of the confirmation.
+    HandoffConfirm,
+    /// Hand-off: the button that runs the confirmed command.
+    Run,
+    /// Hand-off: dismiss the result.
+    Close,
+    /// Hand-off: the exit-status label.
+    HandoffExit,
+    /// Hand-off: the stdout heading.
+    HandoffStdout,
+    /// Hand-off: the stderr heading.
+    HandoffStderr,
+    /// Hand-off: the process wrote nothing to a stream.
+    HandoffNoOutput,
     /// Report heading.
     ReportHeading,
     /// Report: one succeeded item.
@@ -551,6 +577,19 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ConfirmDeletePermanently => "Delete permanently",
         Msg::CancelReview => "Cancel review",
         Msg::CloseReport => "Close report",
+        Msg::HandoffUnknownRule => "The catalog has no rule with this id.",
+        Msg::HandoffNotOffered => "This catalog rule does not offer a hand-off.",
+        Msg::HandoffPathUnresolved => "The chosen path is not in the snapshot.",
+        Msg::HandoffRunning => "A hand-off is already running; wait for its result.",
+        Msg::HandoffComplete => "Hand-off complete.",
+        Msg::HandoffFailed => "Hand-off failed.",
+        Msg::HandoffConfirm => "Run this command?",
+        Msg::Run => "Run",
+        Msg::Close => "Close",
+        Msg::HandoffExit => "Exit status",
+        Msg::HandoffStdout => "stdout",
+        Msg::HandoffStderr => "stderr",
+        Msg::HandoffNoOutput => "(no output)",
         Msg::ReportHeading => "Cleanup report",
         Msg::Succeeded => "succeeded",
         Msg::Failed => "failed",
@@ -684,6 +723,23 @@ pub fn handoff(owner: &str, argv: &[OsString]) -> String {
         let _ = write!(line, "{:?}", argument.to_string_lossy());
     }
     line
+}
+
+/// One hand-off argv argument, quoted so whitespace and empty arguments stay
+/// visible in the confirmation (PKG-002).
+#[must_use]
+pub fn handoff_argument(argument: &OsString) -> String {
+    format!("{:?}", argument.to_string_lossy())
+}
+
+/// Captured stdout or stderr of a hand-off, decoded lossily for display
+/// (PKG-002).
+#[must_use]
+pub fn handoff_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return en(Msg::HandoffNoOutput).to_owned();
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// An extension with a leading dot; non-ASCII bytes are shown lossily
@@ -964,6 +1020,18 @@ mod tests {
             with_detail("Settings saved.", "EACCES"),
             "Settings saved. EACCES"
         );
+    }
+
+    // covers: PKG-002
+    #[test]
+    fn handoff_arguments_and_output_stay_visible() {
+        assert_eq!(
+            handoff_argument(&OsString::from("two words")),
+            "\"two words\""
+        );
+        assert_eq!(handoff_output(b""), en(Msg::HandoffNoOutput));
+        assert_eq!(handoff_output(b"done\n"), "done\n");
+        assert_eq!(handoff_output(&[0xFF]), "\u{FFFD}");
     }
 
     // covers: CAT-001

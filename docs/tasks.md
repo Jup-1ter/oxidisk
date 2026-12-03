@@ -70,7 +70,7 @@ Crates: disk-catalog, disk-app, disk-gui
 UI: catalog panel listing matches with size and action; mark goes through normal Review.
 
 ### T7.4 Hand-off execution
-Status: doing — branch work/T7.4, worktree .worktrees/T7.4
+Status: done — merged from work/T7.4 (519897b)
 Needs: T7.3
 Gate: -
 Crates: disk-catalog, disk-app, disk-gui

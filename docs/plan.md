@@ -174,7 +174,7 @@ Status: complete on Linux (T5.1–T5.7 merged; gate G3 verdicts in `docs/reviews
 - [x] Rule format and matcher over snapshots (ADR-0013) — T7.1
 - [x] Built-in rules (build outputs, dependency caches, user caches); user-defined rules — T7.2
 - [x] Catalog panel listing matches with size and action; marking goes through Review — T7.3
-- [ ] Hand-off actions for managed regions with exact-command confirmation
+- [x] Hand-off actions for managed regions with exact-command confirmation — T7.4
 - [ ] Verify before writing: how Nix treats leftover build directories under `/nix/var/nix/builds` (CAT-003)
 
 **Covers:** CAT-001/002, PKG-002 (CAT-003 when verified).
