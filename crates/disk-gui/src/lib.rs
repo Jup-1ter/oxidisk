@@ -62,6 +62,8 @@ const HIDDEN: [HiddenFilter; 3] = [
 ];
 /// Seconds in one day, for the day-relative modification-time filters.
 const DAY_SECS: u64 = 24 * 60 * 60;
+/// How long search typing waits before the matches are recomputed (FIND-001).
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Row height of the tree table in points (TREE-003).
 const ROW_HEIGHT: f32 = 16.0;
@@ -225,6 +227,8 @@ fn tree_cell(
 pub struct Gui {
     app: App,
     search: String,
+    /// When the pending search text is sent to the app (FIND-001).
+    search_deadline: Option<Instant>,
     show_details: bool,
     show_largest: bool,
     show_statistics: bool,
@@ -353,6 +357,7 @@ impl Gui {
         let bench_mode = options.is_some();
         let mut gui = Self {
             search: state.search.text.clone(),
+            search_deadline: None,
             show_details: !bench_mode,
             show_largest: false,
             show_statistics: false,
@@ -392,6 +397,7 @@ impl eframe::App for Gui {
         let ctx = ui.ctx().clone();
         self.app.poll();
         self.poll_dialog(&ctx);
+        self.poll_search(&ctx);
         self.apply_theme(&ctx);
         #[cfg(target_os = "macos")]
         self.menu_events(&ctx);
@@ -436,10 +442,28 @@ impl Gui {
         if ctx.input_mut(|input| input.consume_shortcut(&quit)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        // Reveal the primary selection in the tree view (MAP-006, MAP-007).
+        let reveal_tree = egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+            egui::Key::T,
+        );
+        if ctx.input_mut(|input| input.consume_shortcut(&reveal_tree))
+            && let Some(id) = self.app.state().selection.primary()
+        {
+            self.last_tree_scroll = None;
+            self.app.handle(Command::RevealInTree(id));
+        }
         // Only a text field owns the navigation keys; a focused table row or
         // button must not stop the keyboard from driving the panes.
         if ctx.text_edit_focused() {
             return;
+        }
+        // Mouse side buttons (MAP-006): Extra1 is Back, Extra2 is Forward.
+        if ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra1)) {
+            self.app.handle(Command::Back);
+        }
+        if ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra2)) {
+            self.app.handle(Command::Forward);
         }
         // Navigation history (MAP-006).
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
@@ -625,6 +649,24 @@ impl Gui {
                 };
                 self.app.handle(command);
             }
+        }
+    }
+
+    /// Sends the debounced search text once typing has paused (FIND-001).
+    ///
+    /// Keystrokes only move the deadline; this keeps the costly match pass off
+    /// the frame that produced a character and coalesces fast typing into one
+    /// query. The frame is repainted when the deadline passes.
+    fn poll_search(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.search_deadline else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.search_deadline = None;
+            self.app.handle(Command::SetSearch(self.search.clone()));
+        } else {
+            ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
     }
 
@@ -1402,7 +1444,10 @@ impl Gui {
                             .desired_width(180.0),
                     );
                     if response.changed() {
-                        self.app.handle(Command::SetSearch(self.search.clone()));
+                        // Debounce the match pass; target and filter changes
+                        // stay immediate (FIND-001, FIND-003).
+                        self.search_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
+                        ui.ctx().request_repaint();
                     }
                     if std::mem::take(&mut self.focus_search) {
                         response.request_focus();
@@ -1650,6 +1695,14 @@ impl Gui {
                         ui.colored_label(ui.visuals().error_fg_color, text::scan_failed(message));
                     }
                 });
+                if self.search_deadline.is_some() {
+                    ui.spinner();
+                    ui.label(text::en(text::Msg::Searching));
+                }
+                if let Some(search_matches) = &state.search.matches {
+                    ui.separator();
+                    ui.label(text::matches(search_matches.len()));
+                }
                 if let Some(snapshot) = &state.snapshot {
                     let summary = snapshot.summary();
                     ui.separator();
@@ -1964,7 +2017,7 @@ impl Gui {
                     let response = row.response();
                     let path = snapshot.node_path(id);
                     let marked = path.as_ref().is_some_and(|path| self.app.is_marked(path));
-                    entry_context_menu(&response, Some(id), path, marked, cleanup, commands);
+                    entry_context_menu(&response, Some(id), path, marked, cleanup, false, commands);
                     if response.clicked() && !toggled {
                         commands.push(Command::SetFocus(Pane::Tree));
                         commands.push(Command::SelectId(id, select_mode(modifiers)));
@@ -2007,6 +2060,12 @@ impl Gui {
                 self.map_contents(ui, &mut commands);
             });
         for command in commands {
+            // The primary selection may not have changed, so the tree table
+            // would skip its scroll; a reveal must always bring the row into
+            // view (TREE-002, MAP-006).
+            if matches!(command, Command::RevealInTree(_)) {
+                self.last_tree_scroll = None;
+            }
             self.app.handle(command);
         }
     }
@@ -2129,6 +2188,7 @@ impl Gui {
             context_path,
             context_marked,
             self.app.cleanup_available(),
+            true,
             commands,
         );
 
@@ -3403,16 +3463,37 @@ fn progress_fraction(completed: usize, total: usize) -> f32 {
     f32::from(completed) / f32::from(total)
 }
 
-/// Adds the reveal and mark actions to a context menu (MAC-007, CLEAN-010).
+/// Adds the reveal, reveal-in-tree and mark actions to a context menu
+/// (MAC-007, CLEAN-010).
+///
+/// `show_reveal_in_tree` is set only for the treemap, where jumping to the
+/// tree is meaningful; the tree row already shows the item (TREE-002).
 fn entry_context_menu(
     response: &egui::Response,
     target: Option<NodeId>,
     path: Option<NodePath>,
     marked: bool,
     cleanup: bool,
+    show_reveal_in_tree: bool,
     commands: &mut Vec<Command>,
 ) {
     response.context_menu(|ui| {
+        if show_reveal_in_tree {
+            if ui
+                .add_enabled(
+                    target.is_some(),
+                    egui::Button::new(text::en(text::Msg::RevealInTree)),
+                )
+                .on_hover_text(text::en(text::Msg::RevealInTreeHint))
+                .clicked()
+            {
+                if let Some(id) = target {
+                    commands.push(Command::RevealInTree(id));
+                }
+                ui.close();
+            }
+            ui.separator();
+        }
         if ui
             .add_enabled(target.is_some(), egui::Button::new(text::reveal()))
             .clicked()
