@@ -43,39 +43,7 @@ Complete on Linux (T6.1–T6.8 merged); cards in the Done table.
 
 ## M7 — catalog and hand-off
 
-Read ADR-0013 (all). Do not write CAT-003 rules. (CAT-001, CAT-002, PKG-002)
-
-### T7.1 `disk-catalog` crate
-Status: done — merged from work/T7.1 (065e044)
-Needs: T5.7
-Gate: -
-Crates: disk-catalog, disk-app, disk-gui
-
-crate `disk-catalog`: schema, parsing with errors, matching.
-
-### T7.2 Built-in rules
-Status: done — merged from work/T7.2 (644c1e3)
-Needs: T7.1
-Gate: -
-Crates: disk-catalog, disk-app, disk-gui
-
-Built-in rules: `target` + `Cargo.toml`, `node_modules` + `package.json`, `.gradle/caches` (in home), `build` + `build.gradle(.kts)`, `__pycache__`, `.venv` + `pyproject.toml` (risk `regenerable`; description says it holds installed packages), `~/.cache` (`cache`), `/nix/store` (hand-off `nix-collect-garbage`) (macOS-only rules such as `~/Library/Caches` are deferred, ADR-0016).
-
-### T7.3 Catalog panel
-Status: done — merged from work/T7.3 (b431e5c)
-Needs: T7.2
-Gate: -
-Crates: disk-catalog, disk-app, disk-gui
-
-UI: catalog panel listing matches with size and action; mark goes through normal Review.
-
-### T7.4 Hand-off execution
-Status: done — merged from work/T7.4 (519897b)
-Needs: T7.3
-Gate: -
-Crates: disk-catalog, disk-app, disk-gui
-
-Hand-off execution per ADR-0013 §4 with confirmation showing the exact argv.
+Complete on Linux (T7.1–T7.4 merged); cards in the Done table. CAT-003 stays in the backlog until its Nix research is verified.
 
 ## M8 — persistence, export, comparison
 
@@ -162,3 +130,7 @@ Commit hashes are from the experiment card log (M1–M2) and the commit subjects
 | T6.6 | `1a387c5` | Full filters |
 | T6.7 | `89005ee` | Column reordering and visibility |
 | T6.8 | `77d3377` | "Bytes older than T" area metric |
+| T7.1 | `065e044` | `disk-catalog` rule format and matcher |
+| T7.2 | `644c1e3` | Built-in catalog rules |
+| T7.3 | `b431e5c` | Catalog panel |
+| T7.4 | `519897b` | Hand-off execution |
