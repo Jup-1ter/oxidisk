@@ -58,7 +58,11 @@ pub enum Msg {
     SnapshotSaveFailed,
     /// A snapshot file could not be read or is invalid.
     SnapshotLoadFailed,
-    /// Another snapshot save or load is still running.
+    /// The snapshot was exported as JSON or CSV (SAVE-002).
+    SnapshotExported,
+    /// The snapshot could not be exported (SAVE-002).
+    SnapshotExportFailed,
+    /// Another snapshot save, load or export is still running.
     SnapshotBusy,
     /// A snapshot cannot be loaded while a scan, refresh or cleanup runs.
     CannotLoadSnapshot,
@@ -117,10 +121,26 @@ pub enum Msg {
     LoadSnapshot,
     /// Tooltip of the load-snapshot button.
     LoadSnapshotHint,
+    /// Toolbar: export the current snapshot as JSON (SAVE-002).
+    ExportSnapshotJson,
+    /// Tooltip of the export-JSON button.
+    ExportSnapshotJsonHint,
+    /// Toolbar: export the current snapshot as CSV (SAVE-002).
+    ExportSnapshotCsv,
+    /// Tooltip of the export-CSV button.
+    ExportSnapshotCsvHint,
     /// File dialog: filter name for `.dascan` files.
     SnapshotFileFilter,
     /// File dialog: suggested name of a new snapshot file.
     SnapshotFileName,
+    /// File dialog: filter name for JSON files.
+    JsonFileFilter,
+    /// File dialog: suggested name of a new JSON export.
+    JsonFileName,
+    /// File dialog: filter name for CSV files.
+    CsvFileFilter,
+    /// File dialog: suggested name of a new CSV export.
+    CsvFileName,
     /// Toolbar: go back in the navigation history.
     BackHint,
     /// Toolbar: go forward in the navigation history.
@@ -477,7 +497,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SnapshotLoaded => "Snapshot loaded.",
         Msg::SnapshotSaveFailed => "Could not save the snapshot.",
         Msg::SnapshotLoadFailed => "Could not load the snapshot.",
-        Msg::SnapshotBusy => "A snapshot save or load is already running.",
+        Msg::SnapshotExported => "Snapshot exported.",
+        Msg::SnapshotExportFailed => "Could not export the snapshot.",
+        Msg::SnapshotBusy => "A snapshot save, load or export is already running.",
         Msg::CannotLoadSnapshot => {
             "The snapshot cannot be loaded while a scan, refresh or cleanup is running."
         }
@@ -511,8 +533,16 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::SaveSnapshotHint => "Save the current snapshot to a .dascan file",
         Msg::LoadSnapshot => "Load snapshot…",
         Msg::LoadSnapshotHint => "Open a .dascan snapshot file",
+        Msg::ExportSnapshotJson => "Export JSON…",
+        Msg::ExportSnapshotJsonHint => "Export the current snapshot to a JSON file",
+        Msg::ExportSnapshotCsv => "Export CSV…",
+        Msg::ExportSnapshotCsvHint => "Export the current snapshot to a CSV file",
         Msg::SnapshotFileFilter => "Disk Analyzer snapshot",
         Msg::SnapshotFileName => "scan.dascan",
+        Msg::JsonFileFilter => "JSON",
+        Msg::JsonFileName => "scan.json",
+        Msg::CsvFileFilter => "CSV",
+        Msg::CsvFileName => "scan.csv",
         Msg::BackHint => "Back (Alt+Left)",
         Msg::ForwardHint => "Forward (Alt+Right)",
         Msg::RevealHint => "Show the selection in the system file manager",

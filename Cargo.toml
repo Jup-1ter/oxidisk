@@ -42,6 +42,8 @@ serde = { version = "1", features = ["derive"] }
 # Saved .dascan payload (ADR-0012).
 postcard = { version = "1", features = ["use-std"] }
 zstd = "0.13"
+# Snapshot export (SAVE-002, ADR-0012 §4).
+csv = "1"
 serde_json = "1"
 toml = "0.9"
 # GUI front end (disk-gui only, ADR-0008). Default features are off so the

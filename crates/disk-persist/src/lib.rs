@@ -20,6 +20,8 @@ use disk_core::snapshot::{
 };
 use serde::{Deserialize, Serialize};
 
+pub mod export;
+
 /// Magic bytes at the start of every `.dascan` file.
 pub const MAGIC: [u8; 8] = *b"DASCAN\0\0";
 

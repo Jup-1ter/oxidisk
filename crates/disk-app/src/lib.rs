@@ -485,6 +485,18 @@ pub enum Command {
     /// The load runs on a background thread. A failed load leaves the current
     /// state untouched and only reports a notice.
     LoadSnapshot(PathBuf),
+    /// Writes the current snapshot to `path` as JSON (SAVE-002).
+    ///
+    /// The export runs on a background thread in the same slot as save and
+    /// load. A failed export leaves the snapshot and the state untouched and
+    /// only reports a notice.
+    ExportSnapshotJson(PathBuf),
+    /// Writes the current snapshot to `path` as CSV (SAVE-002).
+    ///
+    /// The export runs on a background thread in the same slot as save and
+    /// load. A failed export leaves the snapshot and the state untouched and
+    /// only reports a notice.
+    ExportSnapshotCsv(PathBuf),
     /// Rescans only the parents of the paths a cleanup removed and updates the
     /// snapshot (CLEAN-050). Paths that no longer resolve are ignored; a
     /// cancellation or failure keeps the previous snapshot.
@@ -1123,10 +1135,10 @@ pub struct App {
     handoff: Option<HandoffWorker>,
     /// Generation of the last hand-off; older results are dropped.
     handoff_generation: u64,
-    /// Snapshot save or load executing on a background thread; at most one at
-    /// a time (SAVE-001).
+    /// Snapshot save, load or export executing on a background thread; at most
+    /// one at a time (SAVE-001, SAVE-002).
     persist: Option<PersistWorker>,
-    /// Generation of the last snapshot save or load; older results are
+    /// Generation of the last snapshot save, load or export; older results are
     /// dropped.
     persist_generation: u64,
 }
@@ -1181,18 +1193,21 @@ struct HandoffWorker {
     handle: JoinHandle<()>,
 }
 
-/// A snapshot save or load executing on a background thread (SAVE-001).
+/// A snapshot save, load or export executing on a background thread
+/// (SAVE-001, SAVE-002).
 struct PersistWorker {
     generation: u64,
     kind: PersistKind,
     handle: JoinHandle<()>,
 }
 
-/// What a [`PersistWorker`] is doing (SAVE-001).
+/// What a [`PersistWorker`] is doing (SAVE-001, SAVE-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PersistKind {
     Save,
     Load,
+    ExportJson,
+    ExportCsv,
 }
 
 /// One parent directory to rescan after cleanup.
@@ -1268,6 +1283,11 @@ enum Internal {
         generation: u64,
         path: PathBuf,
         result: Box<Result<Snapshot, disk_persist::PersistError>>,
+    },
+    PersistExported {
+        generation: u64,
+        path: PathBuf,
+        result: Box<Result<(), disk_persist::export::ExportError>>,
     },
 }
 
@@ -1810,6 +1830,8 @@ impl App {
             Command::SaveSettings => self.save_settings(),
             Command::SaveSnapshot(path) => self.save_snapshot(&path),
             Command::LoadSnapshot(path) => self.load_snapshot(&path),
+            Command::ExportSnapshotJson(path) => self.export_snapshot_json(&path),
+            Command::ExportSnapshotCsv(path) => self.export_snapshot_csv(&path),
             Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
             Command::Mark(path) => self.mark(path),
             Command::Unmark(path) => self.unmark(&path),
@@ -1893,6 +1915,11 @@ impl App {
                     path,
                     result,
                 }) => self.apply_persist_loaded(generation, &path, *result),
+                Ok(Internal::PersistExported {
+                    generation,
+                    path,
+                    result,
+                }) => self.apply_persist_exported(generation, &path, *result),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
@@ -3449,6 +3476,68 @@ impl App {
         }
     }
 
+    /// Exports the current snapshot to `path` as JSON on a background thread
+    /// (SAVE-002).
+    fn export_snapshot_json(&mut self, path: &Path) {
+        self.export_snapshot(path, PersistKind::ExportJson, disk_persist::export::json);
+    }
+
+    /// Exports the current snapshot to `path` as CSV on a background thread
+    /// (SAVE-002).
+    fn export_snapshot_csv(&mut self, path: &Path) {
+        self.export_snapshot(path, PersistKind::ExportCsv, disk_persist::export::csv);
+    }
+
+    /// Runs `export` for the current snapshot in the persist worker slot
+    /// (SAVE-002).
+    ///
+    /// Without a snapshot, or while another save, load or export runs, the
+    /// command is refused with a notice. The snapshot is cloned for the worker,
+    /// so a running scan may still finish while the file is written.
+    fn export_snapshot(
+        &mut self,
+        path: &Path,
+        kind: PersistKind,
+        export: fn(&Path, &Snapshot) -> Result<(), disk_persist::export::ExportError>,
+    ) {
+        if self.persist.is_some() {
+            self.push_notice(text::Msg::SnapshotBusy, None);
+            return;
+        }
+        let Some(snapshot) = self.state.snapshot.clone() else {
+            self.push_notice(text::Msg::NoSnapshot, None);
+            return;
+        };
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        let generation = self.persist_generation;
+        let path = path.to_path_buf();
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let spawned = std::thread::Builder::new()
+            .name("disk-persist-export".into())
+            .spawn(move || {
+                let result = export(&path, &snapshot);
+                let _ = tx.send(Internal::PersistExported {
+                    generation,
+                    path,
+                    result: Box::new(result),
+                });
+                waker();
+            });
+        match spawned {
+            Ok(handle) => {
+                self.persist = Some(PersistWorker {
+                    generation,
+                    kind,
+                    handle,
+                });
+            }
+            Err(error) => {
+                self.push_notice(text::Msg::SnapshotExportFailed, Some(error.to_string()));
+            }
+        }
+    }
+
     fn apply_persist_saved(
         &mut self,
         generation: u64,
@@ -3491,6 +3580,27 @@ impl App {
                 }
             }
             Err(error) => self.push_notice(text::Msg::SnapshotLoadFailed, Some(error.to_string())),
+        }
+    }
+
+    fn apply_persist_exported(
+        &mut self,
+        generation: u64,
+        path: &Path,
+        result: Result<(), disk_persist::export::ExportError>,
+    ) {
+        self.finish_persist(generation);
+        if generation != self.persist_generation {
+            return;
+        }
+        match result {
+            Ok(()) => self.push_notice(
+                text::Msg::SnapshotExported,
+                Some(path.display().to_string()),
+            ),
+            Err(error) => {
+                self.push_notice(text::Msg::SnapshotExportFailed, Some(error.to_string()));
+            }
         }
     }
 
