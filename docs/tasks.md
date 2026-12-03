@@ -24,24 +24,34 @@ Crates: docs/plan.md, disk-gui (bench only)
 Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#spike -c xvfb-run …` run `disk-analyzer --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
 
 ### T9.1 Nix package and desktop entry (Linux)
-Status: doing — branch work/T9.1, worktree .worktrees/T9.1
+Status: blocked — awaiting G5: developer approves merging the flake.nix change
 Needs: T4.10
 Gate: G5 (flake.nix edit; merge needs developer approval)
 Crates: flake.nix
 
 Do on branch `work/T9.1`: replace the `packages.default` stub with a real build of `disk-gui` (binary `disk-analyzer`) and `disk-cli`, with the runtime libraries wgpu/winit need on Wayland and X11 wrapped in; add `apps.default`, a `share/applications/disk-analyzer.desktop` entry and a placeholder icon. First read `flake.nix` and check which build helper it already uses before adding an input. Verify with `nix build` and `result/bin/disk-analyzer --bench` under xvfb. The devShell named `spike` provides Xvfb and Mesa for GUI checks; its name is historical, renaming is part of this card. Then set `Status: blocked — awaiting G5: developer approves merging the flake.nix change` and continue with other ready cards. Stop if: a dependency outside nixpkgs is needed.
 
+Note (coordinator, 2026-12-03): the branch is ready at `work/T9.1` (commits `17978cf`, `dc9d123`): package builds, wrapper and desktop entry verified with `nix build`, `nix flake check` and `--quick` green, smoke bench under Xvfb. The new devShell is `gui`; after the merge, references to `.#spike` in `docs/coordinator.md`, `docs/plan.md`, `docs/measurements.md` and this file's T4.10 text must be updated and `meta.mainProgram` is `disk-analyzer`.
+
 ## M5 — cleanup (safety-critical, Linux)
 
 Every M5 card ends with: work on a branch `work/<card>` in a worktree (coordinator.md §5), report, and **gate G3**: an independent review verdict file in `docs/reviews/` before the branch is merged to `main`. Read AGENTS.md "Safety-critical code" and testing.md §6 before each card. No destructive code path may be reachable in a macOS build while macOS is suspended.
 
 ### T5.1 Managed regions
-Status: doing — branch work/T5.1, worktree .worktrees/T5.1
+Status: done — merged from work/T5.1, review docs/reviews/T5.1.md (approve)
 Needs: T4.10
 Gate: G3
 Crates: disk-core, disk-platform-linux, disk-app
 
 Read: ADR-0011. Do: `disk_core::managed` types and matching; `builtin_managed_regions()` in `disk-platform-linux` (detection with a root-path parameter for tests; the macOS crate is frozen, see AGENTS.md "macOS is suspended"); config additions in settings. Tests per ADR-0011 Consequences. (CLEAN-043)
+
+### T5.1a Wire managed regions into the app
+Status: todo
+Needs: T5.1
+Gate: G3
+Crates: disk-app, disk-gui
+
+Do: `Platform` carries the effective `ManagedRegions` (empty default plus a builder, like its other services); the Linux composition root builds them from `builtin_managed_regions(Path::new("/"))` plus `Settings::user_managed_regions()`. Drop user regions whose prefix is empty or not absolute and report them as a notice instead of silently matching everything, and close the non-blocking items of the T5.1 review (`docs/reviews/T5.1.md`): the ordering contract stated plainly, all four built-in hints asserted, a negative settings test for a malformed `[[managed_region]]` table. Tests: built-ins come first and a user table cannot remove one; a bad user prefix is dropped with a notice; the bench platform has an empty list. (CLEAN-043, PKG-003)
 
 ### T5.2 `disk-cleanup` plan and guards
 Status: todo
