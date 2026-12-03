@@ -1,0 +1,315 @@
+//! One visual language for the shell (T10.1, UX-001).
+//!
+//! The tokens are the only place that knows about spacing, radii, typography
+//! and the light/dark surfaces. Every widget reads them through
+//! [`Tokens::of`], so switching the theme cannot leave a control with the
+//! previous palette. The module installs the same tokens into egui's own
+//! light and dark styles, which keeps built-in widgets consistent with the
+//! custom bars and panes.
+
+#![expect(
+    clippy::redundant_pub_crate,
+    reason = "conflicts with `unreachable_pub`: the module is crate-internal"
+)]
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Response, RichText, Stroke,
+    TextStyle,
+};
+use std::collections::BTreeMap;
+
+/// Colours, spacing and radii of one surface family.
+///
+/// `System` uses the palette that matches the theme egui actually resolved,
+/// so the custom-painted parts follow a live system theme change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Tokens {
+    /// Whether this is the dark family.
+    pub dark: bool,
+    /// Window background behind the panes.
+    pub bg: Color32,
+    /// Surface of bars and panes.
+    pub panel: Color32,
+    /// Slightly raised controls and stripes.
+    pub raised: Color32,
+    /// Borders and separators.
+    pub border: Color32,
+    /// Primary action and selection.
+    pub accent: Color32,
+    /// Translucent accent used behind the selected row or the pre-scan banner.
+    pub accent_soft: Color32,
+    /// Normal text.
+    pub text: Color32,
+    /// Secondary text and captions.
+    pub muted: Color32,
+    /// Warning text.
+    pub warn: Color32,
+    /// Error text.
+    pub error: Color32,
+    /// Success text.
+    pub ok: Color32,
+    /// Radius of panes and cards.
+    pub radius: u8,
+    /// Radius of buttons, fields and chips.
+    pub radius_small: u8,
+}
+
+impl Tokens {
+    /// The dark family.
+    #[must_use]
+    pub(crate) const fn dark() -> Self {
+        Self {
+            dark: true,
+            bg: Color32::from_rgb(0x0d, 0x12, 0x19),
+            panel: Color32::from_rgb(0x14, 0x1b, 0x24),
+            raised: Color32::from_rgb(0x1d, 0x26, 0x32),
+            border: Color32::from_rgb(0x2a, 0x36, 0x45),
+            accent: Color32::from_rgb(0x4c, 0x9a, 0xff),
+            accent_soft: Color32::from_rgb(0x1a, 0x2e, 0x4a),
+            text: Color32::from_rgb(0xe6, 0xec, 0xf4),
+            muted: Color32::from_rgb(0x95, 0xa3, 0xb6),
+            warn: Color32::from_rgb(0xf0, 0xb4, 0x4c),
+            error: Color32::from_rgb(0xff, 0x6b, 0x6b),
+            ok: Color32::from_rgb(0x5c, 0xc9, 0x8a),
+            radius: 8,
+            radius_small: 5,
+        }
+    }
+
+    /// The light family.
+    #[must_use]
+    pub(crate) const fn light() -> Self {
+        Self {
+            dark: false,
+            bg: Color32::from_rgb(0xf2, 0xf5, 0xf9),
+            panel: Color32::from_rgb(0xff, 0xff, 0xff),
+            raised: Color32::from_rgb(0xec, 0xf0, 0xf5),
+            border: Color32::from_rgb(0xd5, 0xdd, 0xe8),
+            accent: Color32::from_rgb(0x2f, 0x6f, 0xdb),
+            accent_soft: Color32::from_rgb(0xdf, 0xea, 0xfd),
+            text: Color32::from_rgb(0x1c, 0x24, 0x30),
+            muted: Color32::from_rgb(0x5d, 0x6a, 0x7a),
+            warn: Color32::from_rgb(0x9a, 0x62, 0x00),
+            error: Color32::from_rgb(0xc0, 0x39, 0x2b),
+            ok: Color32::from_rgb(0x2f, 0x8f, 0x5b),
+            radius: 8,
+            radius_small: 5,
+        }
+    }
+
+    /// Tokens for the palette that matches `visuals`.
+    #[must_use]
+    pub(crate) const fn of(visuals: &egui::Visuals) -> Self {
+        if visuals.dark_mode {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
+    fn apply(self, style: &mut egui::Style) {
+        let mut visuals = if self.dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        visuals.dark_mode = self.dark;
+        visuals.override_text_color = Some(self.text);
+        visuals.panel_fill = self.panel;
+        visuals.window_fill = self.panel;
+        visuals.extreme_bg_color = self.bg;
+        visuals.faint_bg_color = self.raised;
+        visuals.code_bg_color = self.raised;
+        visuals.window_stroke = Stroke::new(1.0, self.border);
+        visuals.window_corner_radius = CornerRadius::same(self.radius);
+        visuals.menu_corner_radius = CornerRadius::same(self.radius);
+        visuals.selection.bg_fill = self.accent;
+        visuals.selection.stroke = Stroke::new(1.0, self.text);
+        visuals.hyperlink_color = self.accent;
+        visuals.warn_fg_color = self.warn;
+        visuals.error_fg_color = self.error;
+        visuals.widgets.noninteractive = widget(
+            self.raised,
+            self.raised,
+            self.border,
+            self.muted,
+            self.radius_small,
+        );
+        visuals.widgets.inactive = widget(
+            self.raised,
+            self.raised,
+            self.border,
+            self.text,
+            self.radius_small,
+        );
+        visuals.widgets.hovered = widget(
+            self.accent_soft,
+            self.accent_soft,
+            self.accent,
+            self.text,
+            self.radius_small,
+        );
+        visuals.widgets.active = widget(
+            self.accent,
+            self.accent,
+            self.accent,
+            Color32::WHITE,
+            self.radius_small,
+        );
+        visuals.widgets.open = visuals.widgets.hovered;
+        style.visuals = visuals;
+
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.window_margin = Margin::same(12);
+        style.spacing.indent = 14.0;
+        style.spacing.interact_size = egui::vec2(44.0, 26.0);
+        style.spacing.combo_width = 120.0;
+
+        style.text_styles = BTreeMap::from([
+            (
+                TextStyle::Heading,
+                FontId::new(17.0, FontFamily::Proportional),
+            ),
+            (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
+            (
+                TextStyle::Button,
+                FontId::new(13.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Small,
+                FontId::new(11.0, FontFamily::Proportional),
+            ),
+            (
+                TextStyle::Monospace,
+                FontId::new(12.5, FontFamily::Monospace),
+            ),
+        ]);
+    }
+}
+
+fn widget(
+    weak_bg_fill: Color32,
+    bg_fill: Color32,
+    bg_stroke: Color32,
+    fg_stroke: Color32,
+    radius: u8,
+) -> egui::style::WidgetVisuals {
+    egui::style::WidgetVisuals {
+        bg_fill,
+        weak_bg_fill,
+        bg_stroke: Stroke::new(1.0, bg_stroke),
+        fg_stroke: Stroke::new(1.0, fg_stroke),
+        corner_radius: CornerRadius::same(radius),
+        expansion: 0.0,
+    }
+}
+
+/// Installs the tokens into both egui theme styles.
+///
+/// Both are written because `Theme::System` can switch at any time without
+/// another call from the shell.
+pub(crate) fn install(ctx: &egui::Context) {
+    ctx.style_mut_of(egui::Theme::Dark, |style| Tokens::dark().apply(style));
+    ctx.style_mut_of(egui::Theme::Light, |style| Tokens::light().apply(style));
+}
+
+/// Frame of the app bar, navigation bar and filter bar.
+pub(crate) fn bar_frame(tokens: Tokens, vertical: i8) -> Frame {
+    Frame::new()
+        .fill(tokens.panel)
+        .inner_margin(Margin::symmetric(12, vertical))
+        .stroke(Stroke::new(1.0, tokens.border))
+}
+
+/// Frame of a pane (tree, treemap, details).
+pub(crate) fn pane_frame(tokens: Tokens) -> Frame {
+    Frame::new()
+        .fill(tokens.panel)
+        .inner_margin(Margin::symmetric(10, 8))
+        .stroke(Stroke::new(1.0, tokens.border))
+}
+
+/// Frame of the bottom status bar.
+pub(crate) fn status_frame(tokens: Tokens) -> Frame {
+    Frame::new()
+        .fill(tokens.bg)
+        .inner_margin(Margin::symmetric(12, 5))
+        .stroke(Stroke::new(1.0, tokens.border))
+}
+
+/// Frame of the explicit pre-scan banner.
+pub(crate) fn notice_frame(tokens: Tokens) -> Frame {
+    Frame::new()
+        .fill(tokens.accent_soft)
+        .inner_margin(Margin::symmetric(12, 8))
+        .stroke(Stroke::new(1.0, tokens.accent))
+        .corner_radius(CornerRadius::same(tokens.radius_small))
+}
+
+/// Caption above a group of controls.
+pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
+    let tokens = Tokens::of(ui.visuals());
+    ui.label(RichText::new(text).size(11.0).color(tokens.muted));
+}
+
+/// A small coloured status dot followed by `text`.
+pub(crate) fn status(ui: &mut egui::Ui, color: Color32, text: &str) {
+    let tokens = Tokens::of(ui.visuals());
+    ui.label(RichText::new("●").size(10.0).color(color));
+    ui.label(RichText::new(text).color(tokens.text));
+}
+
+/// A filled accent button for the primary action of a bar.
+pub(crate) fn primary_button(ui: &mut egui::Ui, enabled: bool, label: &str) -> Response {
+    let tokens = Tokens::of(ui.visuals());
+    let (fill, stroke, foreground) = if enabled {
+        (tokens.accent, tokens.accent, Color32::WHITE)
+    } else {
+        (tokens.raised, tokens.border, tokens.muted)
+    };
+    let button = egui::Button::new(RichText::new(label).strong().color(foreground))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(tokens.radius_small));
+    ui.add_enabled(enabled, button)
+}
+
+/// A quiet chip used for panel toggles and filter groups.
+///
+/// Returns the click response; the caller owns the state.
+pub(crate) fn chip(ui: &mut egui::Ui, active: bool, label: &str) -> Response {
+    let tokens = Tokens::of(ui.visuals());
+    let (fill, stroke, foreground) = if active {
+        (tokens.accent_soft, tokens.accent, tokens.text)
+    } else {
+        (tokens.raised, tokens.border, tokens.muted)
+    };
+    let button = egui::Button::new(RichText::new(label).color(foreground))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(tokens.radius_small))
+        .min_size(egui::vec2(0.0, 22.0));
+    ui.add(button)
+}
+
+/// Paints the pane-focus marker as a left accent strip.
+///
+/// The strip starts below `top_inset` so it never touches the pane title or
+/// the column header, which was the overlap reported in the review (T10.1,
+/// TREE-001).
+pub(crate) fn focus_strip(ui: &egui::Ui, rect: egui::Rect, top_inset: f32) {
+    let tokens = Tokens::of(ui.visuals());
+    let top = rect.top() + top_inset;
+    let bottom = rect.bottom() - 1.0;
+    if bottom <= top {
+        return;
+    }
+    let strip = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 1.0, top),
+        egui::pos2(rect.left() + 4.0, bottom),
+    );
+    ui.painter()
+        .rect_filled(strip, CornerRadius::same(1), tokens.accent);
+}

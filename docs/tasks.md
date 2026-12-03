@@ -100,7 +100,7 @@ from the developer's hands-on review. Rendering and input stay in `disk-gui`;
 anything that needs state or policy goes through `disk-app`.
 
 ### T10.1 Design foundation and shell
-Status: doing — branch work/T10.1, worktree .worktrees/T10.1
+Status: done — 2026-12-03: theme tokens, app/navigation/filter bars, explicit pre-scan banner and focus strip; `scripts/check.sh --quick` green
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app
