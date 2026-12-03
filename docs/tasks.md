@@ -112,7 +112,7 @@ chosen but no snapshot exists (#12). The pane focus indicator must not paint
 over headers or text (#13). (UX-001, TREE-001)
 
 ### T10.2 Non-blocking persistence dialogs
-Status: todo
+Status: done — 2026-12-03: async pickers polled per frame, controls disabled while pending, 250 ms post-dialog cooldown; `scripts/check.sh --quick` green
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app

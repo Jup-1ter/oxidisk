@@ -521,6 +521,8 @@ pub enum Msg {
     ScanNow,
     /// Treemap pane heading.
     Treemap,
+    /// App bar: a platform file dialog is open and the shell waits for it (T10.2).
+    DialogPending,
 }
 
 /// Returns the English text of `msg`.
@@ -692,6 +694,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ReadyToScanHint => "No data yet. Start a scan to build the tree and the treemap.",
         Msg::ScanNow => "Scan now",
         Msg::Treemap => "Treemap",
+        Msg::DialogPending => "Waiting for the file dialog…",
 
         Msg::NoMarks => "No items are marked for deletion.",
         Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",
