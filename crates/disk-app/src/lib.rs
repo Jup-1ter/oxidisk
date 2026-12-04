@@ -439,6 +439,8 @@ pub enum Command {
     SetMinSize(Option<u64>),
     /// Sets or clears the maximum-size filter, inclusive (FIND-002).
     SetMaxSize(Option<u64>),
+    /// Clears every toolbar filter, keeping the search text (FIND-002, T12.4).
+    ClearFilters,
     /// Sets or clears the exact-extension filter; the leading dot is optional
     /// (FIND-002).
     SetExtensionFilter(Option<String>),
@@ -1862,10 +1864,26 @@ impl App {
             }
             Command::SetMinSize(min_size) => {
                 self.state.filter.min_size = min_size;
+                if let (Some(min), Some(max)) =
+                    (self.state.filter.min_size, self.state.filter.max_size)
+                    && min > max
+                {
+                    self.state.filter.max_size = Some(min);
+                }
                 self.refresh_matches();
             }
             Command::SetMaxSize(max_size) => {
                 self.state.filter.max_size = max_size;
+                if let (Some(min), Some(max)) =
+                    (self.state.filter.min_size, self.state.filter.max_size)
+                    && min > max
+                {
+                    self.state.filter.min_size = Some(max);
+                }
+                self.refresh_matches();
+            }
+            Command::ClearFilters => {
+                self.state.filter = Filter::default();
                 self.refresh_matches();
             }
             Command::SetExtensionFilter(extension) => {

@@ -6,6 +6,7 @@
 
 pub mod bench;
 pub mod format;
+mod layout;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod platform;
@@ -191,6 +192,9 @@ fn header_width(ctx: &egui::Context, title: &str) -> f32 {
 /// keep a column that wants more room proportionally wider, and never go below
 /// its minimum. When even the minima do not fit, the minima win and the table
 /// overflows instead of squeezing a column into unreadable fragments.
+///
+/// This is the [`layout::distribute`] solver with an unlimited cap: a table
+/// column may always take the extra room of a wide pane (T12.1).
 fn column_widths(available: f32, spacing: f32, desired: &[f32], at_least: &[f32]) -> Vec<f32> {
     let count = desired.len().min(at_least.len());
     if count == 0 {
@@ -198,48 +202,10 @@ fn column_widths(available: f32, spacing: f32, desired: &[f32], at_least: &[f32]
     }
     let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
     let total = (available - gaps).max(0.0);
-    let mut widths = vec![0.0_f32; count];
-    let mut fixed = vec![false; count];
-    let mut remaining = total;
-    let mut free_desire: f32 = desired[..count]
-        .iter()
-        .copied()
-        .filter(|width| width.is_finite() && *width > 0.0)
-        .sum();
-    loop {
-        if free_desire <= 0.0 || remaining <= 0.0 {
-            break;
-        }
-        let ratio = remaining / free_desire;
-        let mut changed = false;
-        for index in 0..count {
-            if fixed[index] {
-                continue;
-            }
-            let want = desired[index] * ratio;
-            if want < at_least[index] {
-                widths[index] = at_least[index];
-                fixed[index] = true;
-                remaining -= at_least[index];
-                free_desire -= desired[index].max(0.0);
-                changed = true;
-            }
-        }
-        if !changed {
-            for index in 0..count {
-                if !fixed[index] {
-                    widths[index] = desired[index] * ratio;
-                }
-            }
-            break;
-        }
-    }
-    for index in 0..count {
-        if widths[index] <= 0.0 {
-            widths[index] = at_least[index];
-        }
-    }
-    widths
+    let items: Vec<layout::Demand> = (0..count)
+        .map(|index| layout::Demand::new(at_least[index], desired[index], f32::INFINITY))
+        .collect();
+    layout::round_to_pixels(&layout::distribute(&items, total))
 }
 
 /// Desired and minimum widths of the tree columns from a bounded row sample
@@ -412,10 +378,27 @@ fn details_panel_min_size(
     heading_width: f32,
     heading_height: f32,
 ) -> egui::Vec2 {
-    let row_width = label_width + spacing + value_width;
-    let width = row_width.max(heading_width) + inset.sum().x;
-    let height = inset.sum().y + heading_height + ROW_HEIGHT + spacing;
-    egui::vec2(width.max(0.0), height.max(0.0))
+    let heading = layout::Demand::new(heading_width, heading_width, heading_width);
+    let row = layout::main_axis(
+        &[
+            layout::Demand::new(label_width, label_width, label_width),
+            layout::Demand::new(value_width, value_width, value_width),
+        ],
+        spacing,
+    );
+    let width = layout::cross_axis(&[heading, row]).min;
+    let height = layout::main_axis(
+        &[
+            layout::Demand::new(heading_height, heading_height, heading_height),
+            layout::Demand::new(ROW_HEIGHT, ROW_HEIGHT, ROW_HEIGHT),
+        ],
+        spacing,
+    )
+    .min;
+    egui::vec2(
+        (width + inset.sum().x).max(0.0),
+        (height + inset.sum().y).max(0.0),
+    )
 }
 
 /// Widest fixed label of the details grid (M11 review #13).
@@ -461,16 +444,20 @@ fn section_heights(
 
 /// Height of one statistics table section: heading, header and `rows` rows
 /// (STAT-002).
-fn table_section_height(rows: usize) -> f32 {
+///
+/// `heading` is the measured height of the section heading plus the gap below
+/// it; leaving it out made the content taller than the window every frame and
+/// the window grew to the screen (T12.3, review #4).
+fn table_section_height(rows: usize, heading: f32) -> f32 {
     let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
-    ROW_HEIGHT.mul_add(rows, ROW_HEIGHT + HEADER_HEIGHT)
+    ROW_HEIGHT.mul_add(rows, heading + HEADER_HEIGHT)
 }
 
 /// Height of a statistics section that is not a table: `rows` lines of text
-/// (STAT-003, STAT-004).
-fn block_section_height(rows: usize) -> f32 {
+/// below its heading (STAT-003, STAT-004).
+fn block_section_height(rows: usize, heading: f32) -> f32 {
     let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
-    ROW_HEIGHT * rows
+    ROW_HEIGHT.mul_add(rows, heading)
 }
 
 /// Draws one tree-table cell (TREE-001, TREE-004).
@@ -1466,28 +1453,31 @@ impl Gui {
                     2
                 };
                 let unaccounted_rows = if unaccounted_available { 6 } else { 2 };
+                let heading_height =
+                    ui.text_style_height(&egui::TextStyle::Heading) + ui.spacing().item_spacing.y;
                 let desired = [
-                    table_section_height(extension_rows.len()),
-                    table_section_height(category_rows.len()),
-                    block_section_height(distribution_rows),
-                    block_section_height(age_rows),
-                    block_section_height(unaccounted_rows),
+                    table_section_height(extension_rows.len(), heading_height),
+                    table_section_height(category_rows.len(), heading_height),
+                    block_section_height(distribution_rows, heading_height),
+                    block_section_height(age_rows, heading_height),
+                    block_section_height(unaccounted_rows, heading_height),
                 ];
                 let at_least = [
-                    table_section_height(1),
-                    table_section_height(1),
-                    block_section_height(2),
-                    block_section_height(2),
-                    block_section_height(2),
+                    table_section_height(1, heading_height),
+                    table_section_height(1, heading_height),
+                    block_section_height(2, heading_height),
+                    block_section_height(2, heading_height),
+                    block_section_height(2, heading_height),
                 ];
                 // A separator costs its own spacing plus the item spacing
-                // around it, so reserve both between sections (M11 review #5).
+                // around it; the zero-height separator below makes this exact
+                // (M11 review #5, T12.3 review #4).
                 let spacing = ui.spacing().item_spacing.y * 2.0;
                 let (heights, overflow) =
                     section_heights(ui.available_height(), spacing, &desired, &at_least);
                 let mut sections = |ui: &mut egui::Ui| {
                     let body = |index: usize| {
-                        (heights[index] - ROW_HEIGHT - HEADER_HEIGHT).max(ROW_HEIGHT)
+                        (heights[index] - heading_height - HEADER_HEIGHT).max(ROW_HEIGHT)
                     };
                     statistics_table(
                         ui,
@@ -1498,7 +1488,7 @@ impl Gui {
                         body(0),
                         &mut commands,
                     );
-                    ui.separator();
+                    ui.add(egui::Separator::default().spacing(0.0));
                     statistics_table(
                         ui,
                         text::en(text::Msg::Categories),
@@ -1508,7 +1498,7 @@ impl Gui {
                         body(1),
                         &mut commands,
                     );
-                    ui.separator();
+                    ui.add(egui::Separator::default().spacing(0.0));
                     egui::ScrollArea::vertical()
                         .id_salt("statistics-size-distribution")
                         .max_height(heights[2].max(ROW_HEIGHT))
@@ -1524,7 +1514,7 @@ impl Gui {
                                 &mut commands,
                             );
                         });
-                    ui.separator();
+                    ui.add(egui::Separator::default().spacing(0.0));
                     egui::ScrollArea::vertical()
                         .id_salt("statistics-age")
                         .max_height(heights[3].max(ROW_HEIGHT))
@@ -1535,7 +1525,7 @@ impl Gui {
                         .show(ui, |ui| {
                             age_section(ui, &age_stats);
                         });
-                    ui.separator();
+                    ui.add(egui::Separator::default().spacing(0.0));
                     egui::ScrollArea::vertical()
                         .id_salt("statistics-unaccounted")
                         .max_height(heights[4].max(ROW_HEIGHT))
@@ -1883,7 +1873,7 @@ impl Gui {
                     let colour = state.map.colour;
                     let older_than = state.map.older_than;
                     let theme = state.theme;
-                    let min_size = state.filter.min_size;
+                    let filter = state.filter.clone();
                     let target = state.search.target;
                     let reference = state
                         .snapshot
@@ -1969,31 +1959,32 @@ impl Gui {
 
                     ui.separator();
                     theme::caption(ui, text::en(text::Msg::Filters));
-                    let mut min_size_bytes = min_size.unwrap_or(0);
+                    let mut min_size_value = format::size_f64(filter.min_size);
+                    let min_speed = (min_size_value / 64.0).max(1024.0);
                     let response = ui.add(
-                        egui::DragValue::new(&mut min_size_bytes)
-                            .speed(1024.0 * 1024.0)
-                            .range(0..=u64::MAX)
-                            .suffix(" B"),
+                        egui::DragValue::new(&mut min_size_value)
+                            .speed(min_speed)
+                            .range(0.0..=format::MAX_SIZE)
+                            .custom_formatter(format::size_edit)
+                            .custom_parser(format::parse_size),
                     );
                     if response.changed() {
-                        self.app.handle(Command::SetMinSize(
-                            (min_size_bytes > 0).then_some(min_size_bytes),
-                        ));
+                        self.app
+                            .handle(Command::SetMinSize(format::size_bound(min_size_value)));
                     }
-                    let filter = self.app.state().filter.clone();
                     ui.label(egui::RichText::new("≤").color(tokens.muted));
-                    let mut max_size_bytes = filter.max_size.unwrap_or(0);
+                    let mut max_size_value = format::size_f64(filter.max_size);
+                    let max_speed = (max_size_value / 64.0).max(1024.0);
                     let response = ui.add(
-                        egui::DragValue::new(&mut max_size_bytes)
-                            .speed(1024.0 * 1024.0)
-                            .range(0..=u64::MAX)
-                            .suffix(" B"),
+                        egui::DragValue::new(&mut max_size_value)
+                            .speed(max_speed)
+                            .range(0.0..=format::MAX_SIZE)
+                            .custom_formatter(format::size_edit)
+                            .custom_parser(format::parse_size),
                     );
                     if response.changed() {
-                        self.app.handle(Command::SetMaxSize(
-                            (max_size_bytes > 0).then_some(max_size_bytes),
-                        ));
+                        self.app
+                            .handle(Command::SetMaxSize(format::size_bound(max_size_value)));
                     }
                     let mut extension = filter.extension.clone().unwrap_or_default();
                     let response = ui.add(
@@ -2043,33 +2034,43 @@ impl Gui {
                         self.app.handle(Command::SetHiddenFilter(next_hidden));
                     }
                     if let Some(reference) = reference {
-                        let mut after_days = filter
-                            .mtime_after
-                            .map_or(0, |bound| days_ago(reference, bound));
+                        let mut after_days = format::days_f64(
+                            filter
+                                .mtime_after
+                                .map_or(0, |bound| days_ago(reference, bound)),
+                        );
                         ui.label(egui::RichText::new("≥").color(tokens.muted));
                         let after = ui.add(
                             egui::DragValue::new(&mut after_days)
                                 .speed(1.0)
-                                .range(0..=u64::MAX)
-                                .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                                .range(0.0..=format::MAX_SIZE)
+                                .custom_formatter(format::days_edit)
+                                .custom_parser(format::parse_days),
                         );
-                        let mut before_days = filter
-                            .mtime_before
-                            .map_or(0, |bound| days_ago(reference, bound));
+                        let mut before_days = format::days_f64(
+                            filter
+                                .mtime_before
+                                .map_or(0, |bound| days_ago(reference, bound)),
+                        );
                         ui.label(egui::RichText::new("≤").color(tokens.muted));
                         let before = ui.add(
                             egui::DragValue::new(&mut before_days)
                                 .speed(1.0)
-                                .range(0..=u64::MAX)
-                                .suffix(format!(" {}", text::en(text::Msg::DaysAgo))),
+                                .range(0.0..=format::MAX_SIZE)
+                                .custom_formatter(format::days_edit)
+                                .custom_parser(format::parse_days),
                         );
                         if after.changed() || before.changed() {
                             self.app.handle(Command::SetMtimeRange {
-                                after: (after_days > 0).then(|| days_before(reference, after_days)),
-                                before: (before_days > 0)
-                                    .then(|| days_before(reference, before_days)),
+                                after: format::days_bound(after_days)
+                                    .map(|days| days_before(reference, days)),
+                                before: format::days_bound(before_days)
+                                    .map(|days| days_before(reference, days)),
                             });
                         }
+                    }
+                    if theme::chip(ui, false, text::en(text::Msg::ClearFilters)).clicked() {
+                        self.app.handle(Command::ClearFilters);
                     }
 
                     ui.separator();
@@ -4750,9 +4751,9 @@ mod tests {
         assert_eq!(empty.len(), 0);
         assert_eq!(overflow, 0.0);
 
-        assert!(table_section_height(5) > table_section_height(1));
-        assert!(block_section_height(5) > block_section_height(2));
-        assert!(table_section_height(1) >= HEADER_HEIGHT + ROW_HEIGHT);
+        assert!(table_section_height(5, 20.0) > table_section_height(1, 20.0));
+        assert!(block_section_height(5, 20.0) > block_section_height(2, 20.0));
+        assert!(table_section_height(1, 20.0) >= HEADER_HEIGHT + ROW_HEIGHT);
     }
 
     // covers: UX-001, STAT-002, CAT-001

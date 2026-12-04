@@ -372,6 +372,155 @@ lower sections are pushed out of view. Give the window back a bounded layout:
 Tests cite STAT-002, STAT-003, UX-001. Stop if: nested scroll areas change the
 existing navigation behavior of a statistics row.
 
+## M12 — space distribution, docking and the third GUI review
+
+The developer's 2026-12-04 review (third) and the written space-distribution
+spec. The layout core comes first: the panel, table and window defects all
+reduce to it. Numbers in the cards are the finding numbers of that review.
+
+### T12.1 Space-distribution core
+Status: doing — solver, rounding, main-axis and independent cross aggregation are in `crates/disk-gui/src/layout.rs` and already drive `column_widths` and `details_panel_min_size`; the stretch-equal policy lands with T12.2, its first consumer
+Needs: -
+Gate: -
+Crates: disk-gui
+
+Implement the pure core of the space-distribution spec: `Demand`
+(min/desired/cap, `desired == 0` raised to ε), `distribute` in its four phases
+(all-min, linear min→desired, proportional with a cap found by bisection,
+slack when `Σcap < total`), largest-remainder pixel rounding, and aggregation
+for the main axis and the stretch-equal/independent cross policies. Unit tests
+cover monotonicity, `Σ size = clamp(total, Σmin, Σcap)`, continuity, `cap = ∞`,
+one and zero items, and `desired = 0`. Wire the existing `column_widths` and
+`section_heights` to it and keep their behavior where it already matches the
+spec. Stop if: a requirement needs state between frames.
+
+### T12.2 Dock panels
+Status: todo
+Needs: T12.1
+Gate: -
+Crates: disk-gui, disk-app
+
+Implement the IDE-style dock system deferred from M11 (#1): hide, show and move
+panes, at least Tree View and Details. A pane header gets a dock control
+(left/right/bottom/floating/closed), the shell renders panes in dock order, and
+split sizes use T12.1. Statistics, Catalog and Largest join only if the two
+main panes are stable. Persist nothing across sessions. Stop if: the requested
+move semantics need a port or an app-state change this card does not name; ask
+the developer instead of guessing.
+
+### T12.3 Panel and table sizing defects
+Status: doing — the Statistics height demand now includes headings and the exact separator spacing; the Tree View and Details split clamps are left
+Needs: T12.1
+Gate: -
+Crates: disk-gui
+
+Findings 2, 4, 10, 11, 12.
+
+- The Statistics window grows to its maximum height on its own (#4). Its height
+  demand must include each section heading and the exact separator spacing, so
+  the content sums to the window height and the window stays where it was
+  resized.
+- Dragging the Tree View's right edge left leaves a dark strip and snaps back
+  (#2). Give the table a real minimum and clamp the split to the minima of both
+  panes; reduce that minimum (#10).
+- The Details resize handle overlaps the status bar (#11) and Details cannot be
+  shrunk once it overlaps the Tree View (#12). Align the handle with the pane
+  edge and clamp the split so both minima fit.
+
+Tests cite UX-001, STAT-002, STAT-003, TREE-001, TREE-004. The drag itself is
+the developer's hands-on confirmation.
+
+### T12.4 Size and time filters with units
+Status: done — 2026-12-04: single-field `DragValue`s parse binary size units and day/week/month/year units in Latin and Cyrillic with a comma decimal separator while staying draggable; `ClearFilters` resets the filter but keeps the search text; `SetMinSize`/`SetMaxSize` clamp both bounds; unit and app tests added; clippy and `cargo test` green
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+Findings 3, 6, 9.
+
+- Size filters are byte-only. Accept a value plus a unit, case-insensitive,
+  with several spellings per unit (`B`, `K`/`KB`/`KiB`, `M`/`MB`/`MiB`,
+  `G`/`GB`, `T`/`TB`, and the Cyrillic `Б`/`К`/`М`/`Г`/`Т` forms). Keep the
+  value draggable, so a `DragValue` plus a unit control rather than a text
+  field is the expected shape. The time filters get the same treatment
+  (days/weeks/months/years).
+- `min > max` is currently possible (#9). Enforce `min ≤ max` in the app when
+  either bound changes, with a test for both directions.
+- Add a clear-filters control (#6) through a `ClearFilters` command that resets
+  every filter field but not the search text.
+
+Tests cite FIND-002, FIND-003, UX-001. Stop if: enforcing the range changes the
+filter semantics for unset bounds.
+
+### T12.5 Focus strip and toolbar polish
+Status: todo
+Needs: -
+Gate: -
+Crates: disk-gui
+
+Findings 5, 14, 15.
+
+- The pane focus strip overlaps the pane content (#5); move it into the frame
+  margin, outside the content rect.
+- When the toolbar wraps and a text label starts a new row, the gap between the
+  rows disappears (#14); keep the row spacing during wrapping.
+- The resize-side highlight ends abruptly before the corner (#15); remove it or
+  draw it to the corner.
+
+### T12.6 Keyboard shortcuts and help
+Status: todo
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+Finding 7. Add shortcuts for the main actions (choose/scan, search, back,
+forward, zoom in/out, panes, clear filters) and a help window that lists them.
+Discoverable from the app bar. Existing mouse behavior stays.
+
+### T12.7 Mount point navigation
+Status: todo
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+Finding 8. Offer the mounted filesystems in the GUI and switch the scan root or
+the view root to one of them. Use the existing mount table port; do not add a
+platform API. The status bar already names the current mount.
+
+### T12.8 Theme-aware treemap palette
+Status: todo
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+Finding 13. The treemap palette is tuned for the dark theme and unreadable in
+the light one. The palette (Type, Age, Depth, other, overlays) must come from
+the theme tokens, so switching the theme recolours the map without changing the
+layout or the scheme selection.
+
+### T12.9 Rename the application to oxidisk
+Status: todo
+Needs: -
+Gate: G5
+Crates: flake.nix, packaging/, disk-gui, docs/install.md, README.md
+
+Finding 16. The product is `oxidisk`. Rename the user-facing binary, package,
+desktop entry, icon, window title and documentation; keep the crate names
+(`disk-*`) and the internal identifiers. Update every script and test that
+invokes the binary. Prepare the flake change on a branch and let the developer
+approve the merge.
+
+### T12.10 Editable root path
+Status: todo
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+Finding 17. The location after the app name in the top-left is a read-only
+label. Make it an editable path field that accepts a typed path and starts a
+scan from it, as an alternative to the file dialog. Validate through the
+existing `ChooseRoot` path; do not add filesystem access to the GUI.
+
 ## Done
 
 Commit hashes are from the experiment card log (M1–M2) and the commit subjects (M4). Plan and measurements: `docs/plan.md`, `docs/measurements.md`.

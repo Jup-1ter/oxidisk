@@ -4,7 +4,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-04)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits the G4 verdict and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison), M10 (GUI redesign) and M11 (second GUI review) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. The current focus is M9 installation: NixOS and Home Manager modules, runtime file-dialog dependencies and installation docs (T9.4–T9.6); the next milestone after that is the developer's choice.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits the G4 verdict and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison), M9 (installation), M10 (GUI redesign) and M11 (second GUI review) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. The current focus is M12 (the third GUI review and the space-distribution system), starting with the pure layout core (T12.1).
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
@@ -272,12 +272,36 @@ establish PERF-002.
 **Waiting for the developer:** the drag/resize confirmation (T11.5, T11.6) and
 the visual confirmation of the painted glyphs (T11.1), on a real desktop.
 
-## Backlog (unscheduled)
+## M12 — space distribution, docking and the third GUI review
 
-IDE-style dock system: hide, show and move panes (at least Tree View and
-Details), as requested in the 2026-12-04 review (#7). Parallel-only work: it
-must never block another card, and it needs its own design discussion before a
-card is written.
+Status: started 2026-12-04. The developer's third review lists seventeen
+findings and a written specification of the space-distribution system that the
+panel, table and window defects share. The milestone starts with the pure
+layout core (T12.1), then fixes the sizing defects (T12.3), the filters
+(T12.4) and the smaller interaction issues; the dock system (T12.2) follows
+once the core is in use. The rename to `oxidisk` (T12.9) touches the flake and
+needs the developer's merge approval.
+
+- [~] Space-distribution core (`Demand`, `distribute`, rounding, aggregation) — T12.1 (stretch-equal lands with T12.2)
+- [ ] Dock panels: hide, show and move panes — T12.2
+- [~] Panel and table sizing defects — T12.3 (Statistics fixed; split clamps left)
+- [x] Size and time filters with units, range invariant and clear control — T12.4
+- [ ] Focus strip, toolbar wrapping and resize highlight — T12.5
+- [ ] Keyboard shortcuts and help — T12.6
+- [ ] Mount point navigation — T12.7
+- [ ] Theme-aware treemap palette — T12.8
+- [ ] Rename to `oxidisk` — T12.9
+- [ ] Editable root path — T12.10
+
+**Covers:** UX-001, UX-003, TREE-001/003/004, MAP-002/005/008, FIND-002/003,
+STAT-002/003, CAT-001, PERF-002/003.
+
+**Exit:** every finding of the 2026-12-04 review is fixed or explicitly
+deferred, the space-distribution core is used by the shell, the headless app's
+behavior is unchanged, `scripts/check.sh --quick` is green after the last card
+and the full `scripts/check.sh` is green before the milestone closes.
+
+## Backlog (unscheduled)
 
 Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · remote scan (REMOTE-001) · Empty Trash action (decide after M5 feedback) · Windows/FreeBSD backends · CI with a macOS runner · notarization · Nix-specific catalog entries (CAT-003).
 

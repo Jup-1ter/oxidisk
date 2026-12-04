@@ -305,3 +305,62 @@ fn full_filters_update_matches_without_mutating_the_snapshot() {
     };
     assert_eq!(before, after, "filters never mutate the snapshot");
 }
+
+#[test]
+fn size_bounds_stay_ordered_in_both_directions() {
+    // covers: FIND-002
+    let mut app = app_with(vec![first_fs()]);
+    scan(&mut app);
+
+    app.handle(Command::SetMaxSize(Some(1000)));
+    app.handle(Command::SetMinSize(Some(2000)));
+    assert_eq!(app.state().filter.min_size, Some(2000));
+    assert_eq!(
+        app.state().filter.max_size,
+        Some(2000),
+        "raising the minimum pushes the maximum up"
+    );
+
+    app.handle(Command::SetMaxSize(Some(500)));
+    assert_eq!(
+        app.state().filter.min_size,
+        Some(500),
+        "lowering the maximum pulls the minimum down"
+    );
+    assert_eq!(app.state().filter.max_size, Some(500));
+
+    app.handle(Command::SetMinSize(None));
+    assert_eq!(app.state().filter.min_size, None);
+    assert_eq!(
+        app.state().filter.max_size,
+        Some(500),
+        "an unset minimum does not constrain the maximum"
+    );
+}
+
+#[test]
+fn clear_filters_resets_every_filter_but_keeps_the_search_text() {
+    // covers: FIND-002
+    let mut app = app_with(vec![filter_fs()]);
+    scan(&mut app);
+    app.handle(Command::SetSearch("report".to_owned()));
+    app.handle(Command::SetMinSize(Some(100)));
+    app.handle(Command::SetMaxSize(Some(5000)));
+    app.handle(Command::SetExtensionFilter(Some("txt".to_owned())));
+    app.handle(Command::SetKind(Some(NodeKind::File)));
+    app.handle(Command::SetHiddenFilter(HiddenFilter::Hidden));
+    let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
+    app.handle(Command::SetMtimeRange {
+        after: Some(cutoff),
+        before: None,
+    });
+
+    app.handle(Command::ClearFilters);
+
+    assert_eq!(app.state().filter, disk_app::Filter::default());
+    assert_eq!(app.state().search.text, "report");
+    assert!(
+        app.state().search.is_active(),
+        "the search text survives clearing the filters"
+    );
+}

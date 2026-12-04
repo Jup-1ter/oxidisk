@@ -513,6 +513,8 @@ pub enum Msg {
     View,
     /// Filter bar: grouping caption for the filters.
     Filters,
+    /// Filter bar: reset every filter, keeping the search text (T12.4).
+    ClearFilters,
     /// Filter bar: grouping caption for the panel toggles.
     Panels,
     /// App bar: the snapshot file menu.
@@ -698,6 +700,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Incomplete => "incomplete",
         Msg::Location => "Location",
         Msg::Filters => "Filters",
+        Msg::ClearFilters => "Clear filters",
         Msg::Panels => "Panels",
         Msg::SnapshotMenu => "Snapshot",
         Msg::LargestFile => "Largest file",
