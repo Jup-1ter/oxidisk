@@ -63,6 +63,14 @@ The host was shared (load average 9–14 on 16 cores), so the tail is partly sch
 
 PERF-003 is structural, not a frame number: `crates/disk-app/tests/navigation.rs::selection_does_not_invalidate_the_layout` asserts that selecting, toggling, switching the focused pane and keyboard movement leave `AppState::layout_generation` unchanged; only a zoom, a new snapshot or a view-root change bumps it, so selection costs O(depth) and triggers no relayout.
 
+**G4 real-hardware run (2026-12-04).** The developer ran the release build on the real Linux desktop, 1 000 000 synthetic nodes, 600 timed frames after 10 warm-up frames; `/proc/loadavg` before the run was `0.23 0.27 0.18`:
+
+| Window | p50 | p95 | mean | p99 | max | cells | rows |
+|---|---|---|---|---|---|---|---|
+| 1278×706 | 10.0 ms | 10.2 ms | 10.2 ms | 11.8 ms | 63.6 ms | 1706 | 262 143 |
+
+PERF-002 (p95 ≤ 16 ms during hover, pan and zoom with a 1M-node snapshot) is met with a wide margin on real hardware. The viewport was 1278×706 rather than the 1600×1000 used for the Xvfb rows, so the numbers are not a like-for-like comparison with them; the smaller window is what the desktop's scale factor allows. The report's `renderer` field still says `wgpu (software under Xvfb)` because [`bench.rs`](../crates/disk-gui/src/bench.rs) hard-codes that string; this run used the real GPU. The feel, text-legibility and renderer verdict of gate G4 is still the developer's to record.
+
 ## M10 — GUI redesign benchmark
 
 T10.6 done 2026-12-03: `--bench` rerun after the redesign on the same protocol as the M4 baseline — `nix develop .#gui -c xvfb-run -s "-screen 0 1600x1000x24" cargo run --release -p disk-gui -- --bench`, 1600×1000 window, wgpu on Mesa **software rendering**, 1 000 000 synthetic nodes, 600 timed frames after 10 warm-up frames:

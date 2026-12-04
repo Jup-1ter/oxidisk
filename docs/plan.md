@@ -8,7 +8,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4 (run the GUI on real Linux hardware, record PERF-002 and pick the renderer; non-blocking), release decisions (0.1, 0.2, the later release at M8), and the decision to resume macOS for T9.2. The coordinator keeps this line current.
+**Waiting for the developer:** G4's feel, text-legibility and renderer verdict (the PERF-002 number is met: p95 10.2 ms on 2026-12-04); release decisions (0.1, 0.2, the later release at M8); and the decision to resume macOS for T9.2. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -124,12 +124,12 @@ Measurements (PERF-001 numbers, `du` comparisons, benchmarks) and the M4 impleme
 - [x] Settings storage, light/dark theme, HiDPI
 
 
-**Status:** complete on Linux (2026-12-03, T4.1–T4.10). Full `scripts/check.sh` green on Linux x86_64. PERF-003 is covered by a test; the Xvfb software-rendering bench numbers are in [measurements.md](measurements.md) and do not establish PERF-002, which gate G4 must confirm.
+**Status:** complete on Linux (2026-12-03, T4.1–T4.10). Full `scripts/check.sh` green on Linux x86_64. PERF-003 is covered by a test. The developer's real-hardware run on 2026-12-04 measured p95 10.2 ms at 1278×706 on a 1M-node snapshot, so PERF-002 is met; the Xvfb software-rendering numbers stay in [measurements.md](measurements.md) as a reproducibility baseline. Gate G4 still needs the feel, text-legibility and renderer verdict.
 
 **Gate G4 — request for the developer (2026-12-03).** On a real Linux desktop (Wayland or X11, real GPU, release build):
 
 1. `cargo run --release -p disk-gui`: scan a large tree (for example `/nix/store`), then use hover, pan, zoom, the tree view, search and the details panel; judge feel and text legibility, in both themes and at the display's real scale factor.
-2. `cargo run --release -p disk-gui -- --bench --out /tmp/disk-analyzer-bench.json`: record the interval numbers and `/proc/loadavg` in `measurements.md` M4, next to the Xvfb rows. PERF-002 is met when the p95 interval is ≤ 16 ms under this protocol.
+2. `cargo run --release -p disk-gui -- --bench --out /tmp/disk-analyzer-bench.json`: record the interval numbers and `/proc/loadavg` in `measurements.md` M4, next to the Xvfb rows. PERF-002 is met when the p95 interval is ≤ 16 ms under this protocol. **Done 2026-12-04:** p95 10.2 ms at 1278×706, load 0.23; recorded in `measurements.md`.
 3. Verdict: feel and text quality, and the renderer. `wgpu` is what is compiled in; `glow` did not start under Xvfb (no 8-bit alpha visual), so ADR-0008 leaves that choice to this run.
 
 Record the outcome in this section.
