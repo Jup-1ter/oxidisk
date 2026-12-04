@@ -284,10 +284,10 @@ needs the developer's merge approval.
 
 - [~] Space-distribution core (`Demand`, `distribute`, rounding, aggregation) — T12.1 (stretch-equal lands with T12.2)
 - [ ] Dock panels: hide, show and move panes — T12.2
-- [~] Panel and table sizing defects — T12.3 (Statistics fixed; split clamps left)
+- [x] Panel and table sizing defects — T12.3
 - [x] Size and time filters with units, range invariant and clear control — T12.4
-- [ ] Focus strip, toolbar wrapping and resize highlight — T12.5
-- [ ] Keyboard shortcuts and help — T12.6
+- [x] Focus strip, toolbar wrapping and resize highlight — T12.5
+- [x] Keyboard shortcuts and help — T12.6
 - [ ] Mount point navigation — T12.7
 - [ ] Theme-aware treemap palette — T12.8
 - [ ] Rename to `oxidisk` — T12.9

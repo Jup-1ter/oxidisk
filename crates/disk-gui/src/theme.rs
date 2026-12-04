@@ -259,9 +259,42 @@ pub(crate) fn notice_frame(tokens: Tokens) -> Frame {
 }
 
 /// Caption above a group of controls.
+///
+/// The caption allocates the full interaction height even though its text is
+/// smaller, so a wrapped toolbar row that starts with a caption keeps the same
+/// spacing as a row of buttons (T12.5, review #14).
 pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
     let tokens = Tokens::of(ui.visuals());
-    ui.label(RichText::new(text).size(11.0).color(tokens.muted));
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, tokens.muted);
+    let size = egui::vec2(
+        galley.size().x + 2.0,
+        ui.spacing().interact_size.y.max(galley.size().y),
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().galley(
+        rect.left_center() - egui::vec2(0.0, galley.size().y * 0.5),
+        galley,
+        tokens.muted,
+    );
+}
+
+/// A fixed-height vertical rule between toolbar groups.
+///
+/// Unlike [`egui::Ui::separator`] inside a wrapping horizontal layout, this
+/// rule never asks for the toolbar's whole height, so it cannot collapse the
+/// gap between wrapped rows (T12.5, review #14).
+pub(crate) fn divider(ui: &mut egui::Ui) {
+    let tokens = Tokens::of(ui.visuals());
+    let size = egui::vec2(7.0, ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.shrink2(egui::vec2(0.0, 5.0)).y_range(),
+        Stroke::new(1.0, tokens.border),
+    );
 }
 
 /// A small painted status dot.
@@ -316,20 +349,20 @@ pub(crate) fn chip(ui: &mut egui::Ui, active: bool, label: &str) -> Response {
 
 /// Paints the pane-focus marker as a left accent strip.
 ///
-/// The strip starts below `top_inset` so it never touches the pane title or
-/// the column header, which was the overlap reported in the review (T10.1,
-/// TREE-001).
+/// The strip lives in the pane frame's margin, to the left of the content
+/// rect, so it never covers a glyph or a table cell (T12.5, review #5). It
+/// starts below `top_inset` so it never touches the pane title or the column
+/// header either (T10.1, TREE-001).
 pub(crate) fn focus_strip(ui: &egui::Ui, rect: egui::Rect, top_inset: f32) {
     let tokens = Tokens::of(ui.visuals());
     let top = rect.top() + top_inset;
-    let bottom = rect.bottom() - 1.0;
+    let bottom = rect.bottom();
     if bottom <= top {
         return;
     }
-    let strip = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 1.0, top),
-        egui::pos2(rect.left() + 4.0, bottom),
-    );
+    let right = rect.left() - 3.0;
+    let left = right - 3.0;
+    let strip = egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom));
     ui.painter()
         .rect_filled(strip, CornerRadius::same(1), tokens.accent);
 }

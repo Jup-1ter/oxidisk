@@ -533,6 +533,32 @@ pub enum Msg {
     Treemap,
     /// App bar: a platform file dialog is open and the shell waits for it (T10.2).
     DialogPending,
+    /// App bar button and window title of the keyboard-shortcut help (T12.6).
+    Help,
+    /// Tooltip of the help button.
+    HelpHint,
+    /// Help window: heading over the shortcut table.
+    Shortcuts,
+    /// Help window: plain shortcuts yield to a focused text field.
+    ShortcutsHint,
+    /// Shortcut help: open the selected directory.
+    ShortcutOpen,
+    /// Shortcut help: go to the parent directory.
+    ShortcutUp,
+    /// Shortcut help: switch the focused pane.
+    ShortcutSwitchPane,
+    /// Shortcut help: give the tree view the focus.
+    ShortcutTree,
+    /// Shortcut help: give the treemap the focus.
+    ShortcutMap,
+    /// Shortcut help: start or cancel the scan.
+    ShortcutScan,
+    /// Shortcut help: mark or unmark the selection.
+    ShortcutMark,
+    /// Shortcut help: quit the application.
+    ShortcutQuit,
+    /// Shortcut help: show the shortcut list.
+    ShortcutHelp,
 }
 
 /// Returns the English text of `msg`.
@@ -710,6 +736,21 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ScanNow => "Scan now",
         Msg::Treemap => "Treemap",
         Msg::DialogPending => "Waiting for the file dialog…",
+        Msg::Help => "Help",
+        Msg::HelpHint => "Keyboard shortcuts (F1)",
+        Msg::Shortcuts => "Keyboard shortcuts",
+        Msg::ShortcutsHint => {
+            "Plain keys work while no text field has focus; Command shortcuts also work inside text fields."
+        }
+        Msg::ShortcutOpen => "Open the selected directory",
+        Msg::ShortcutUp => "Go to the parent directory",
+        Msg::ShortcutSwitchPane => "Switch the focused pane",
+        Msg::ShortcutTree => "Focus the Tree View",
+        Msg::ShortcutMap => "Focus the treemap",
+        Msg::ShortcutScan => "Start or cancel the scan",
+        Msg::ShortcutMark => "Mark or unmark the selection",
+        Msg::ShortcutQuit => "Quit",
+        Msg::ShortcutHelp => "Show this help",
 
         Msg::NoMarks => "No items are marked for deletion.",
         Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",

@@ -409,7 +409,7 @@ move semantics need a port or an app-state change this card does not name; ask
 the developer instead of guessing.
 
 ### T12.3 Panel and table sizing defects
-Status: doing — the Statistics height demand now includes headings and the exact separator spacing; the Tree View and Details split clamps are left
+Status: done — 2026-12-04: every Statistics section demand includes its heading and the exact separator spacing; the tree pane gets an exact `min_size` from the visible header minima, so the right-edge drag stops where the table fits; the tree minimum is 28 pt per column with elided headers; the details pane caps its width at `available − tree minimum`, so it can always shrink again; the status bar is laid out before the side panes, so the details handle stays above it. The visual result still needs the developer's hands-on check
 Needs: T12.1
 Gate: -
 Crates: disk-gui
@@ -453,7 +453,7 @@ Tests cite FIND-002, FIND-003, UX-001. Stop if: enforcing the range changes the
 filter semantics for unset bounds.
 
 ### T12.5 Focus strip and toolbar polish
-Status: todo
+Status: done — 2026-12-04: the focus strip is painted in the pane frame's left margin, outside the content rect; captions allocate the full interaction height and a fixed-height `divider` replaces `ui.separator()` in the wrapped filter bar; `quiet_panel` drops egui's transient hover/drag edge stroke, so no highlight ends short of the corner
 Needs: -
 Gate: -
 Crates: disk-gui
@@ -468,7 +468,7 @@ Findings 5, 14, 15.
   draw it to the corner.
 
 ### T12.6 Keyboard shortcuts and help
-Status: todo
+Status: done — 2026-12-04: one `SHORTCUTS` table drives both input handling and the help window; added scan/cancel (Command+Enter), clear filters (Command+Shift+F), pane focus (Command+1/2), panel toggles (Command+D, Command+Shift+S/L/C), help (F1) and an app-bar Help button; plain and Alt/Shift keys still yield to a focused text field, Command shortcuts stay global; a test rejects duplicate bindings
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app

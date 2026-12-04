@@ -136,6 +136,16 @@ fn column_meta(column: TreeColumn) -> (&'static str, f32) {
 /// Narrowest a table column may become in points (M11 review #4).
 const MIN_COLUMN_WIDTH: f32 = 40.0;
 
+/// Narrowest a tree column may become in points (T12.3, review #10).
+///
+/// Lower than [`MIN_COLUMN_WIDTH`] so the tree pane can shrink until almost
+/// every column is only a few characters wide; the headers elide and the cells
+/// keep their tooltips.
+const TREE_MIN_COLUMN_WIDTH: f32 = 28.0;
+
+/// Characters of a tree header kept at the minimum width before the ellipsis.
+const TREE_MIN_HEADER_CHARS: usize = 2;
+
 /// Gap between table columns, matching `theme`'s `item_spacing.x` (T11.4).
 const COLUMN_SPACING: f32 = 8.0;
 
@@ -186,6 +196,54 @@ fn header_width(ctx: &egui::Context, title: &str) -> f32 {
     text_width(ctx, title) + 16.0
 }
 
+/// Narrowest width a tree header keeps: the first characters plus an ellipsis.
+fn tree_header_min_width(ctx: &egui::Context, title: &str) -> f32 {
+    let mut elided: String = title.chars().take(TREE_MIN_HEADER_CHARS).collect();
+    elided.push('…');
+    cell_width(ctx, &elided).max(TREE_MIN_COLUMN_WIDTH)
+}
+
+/// Narrowest width the tree table needs for its visible columns.
+///
+/// It is the sum of the column minima, the gaps, one vertical scrollbar and the
+/// pane inset. Giving the pane this exact minimum stops the drag where the
+/// table still fits, instead of leaving a dark strip and snapping back (T12.3,
+/// review #2/#10).
+fn tree_min_width(ctx: &egui::Context, columns: &[(TreeColumn, &'static str, f32)]) -> f32 {
+    let gaps =
+        COLUMN_SPACING * u16::try_from(columns.len().saturating_sub(1)).map_or(f32::MAX, f32::from);
+    let widths: f32 = columns
+        .iter()
+        .map(|&(_, title, _)| tree_header_min_width(ctx, title))
+        .sum();
+    widths + gaps + SCROLLBAR_WIDTH + theme::pane_inset().sum().x + 2.0
+}
+
+/// Shows a resizable panel without egui's transient edge highlight.
+///
+/// egui paints the hover/drag edge from `widgets.active`/`hovered.fg_stroke`
+/// after the contents. The review saw that line stop short of the window
+/// corner, so it is removed; the panel keeps its dim idle separator and the
+/// resize cursor. The content UI gets the normal style back before it adds
+/// widgets (T12.5, review #15).
+fn quiet_panel<R>(
+    ui: &mut egui::Ui,
+    panel: Panel,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let original = ui.style().clone();
+    let mut quiet = original.as_ref().clone();
+    quiet.visuals.widgets.active.fg_stroke = Stroke::NONE;
+    quiet.visuals.widgets.hovered.fg_stroke = Stroke::NONE;
+    ui.set_style(quiet);
+    let response = panel.show(ui, |ui| {
+        ui.set_style(original.clone());
+        add_contents(ui)
+    });
+    ui.set_style(original);
+    response
+}
+
 /// Distributes `available` points across columns by desire (M11 review #3/#4).
 ///
 /// The widths fill the available width exactly when the minimums allow it,
@@ -222,7 +280,7 @@ fn tree_widths(
         .collect();
     let at_least: Vec<f32> = columns
         .iter()
-        .map(|&(_, title, _)| header_width(ctx, title).max(MIN_COLUMN_WIDTH))
+        .map(|&(_, title, _)| tree_header_min_width(ctx, title))
         .collect();
     let Some(snapshot) = state.snapshot.as_deref() else {
         return (desired, at_least);
@@ -580,6 +638,8 @@ pub struct Gui {
     show_statistics: bool,
     /// Whether the known-locations catalog panel is open (CAT-001).
     show_catalog: bool,
+    /// Whether the keyboard-shortcut help window is open (T12.6).
+    show_help: bool,
     /// Set by the search shortcut and consumed by the toolbar.
     focus_search: bool,
     /// Node whose details were last requested.
@@ -726,6 +786,7 @@ impl Gui {
             show_largest: false,
             show_statistics: false,
             show_catalog: false,
+            show_help: false,
             focus_search: false,
             last_details: None,
             last_tree_scroll: None,
@@ -782,6 +843,7 @@ impl eframe::App for Gui {
         self.comparison_window(&ctx);
         self.catalog_window(&ctx);
         self.handoff_window(&ctx);
+        self.help_window(&ctx);
         self.status_bar(ui);
         if self.show_details {
             self.details_panel(ui);
@@ -795,34 +857,166 @@ impl eframe::App for Gui {
     }
 }
 
+/// One keyboard action offered by the help window (T12.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShortcutAction {
+    ChooseDirectory,
+    Scan,
+    Search,
+    Back,
+    Forward,
+    ZoomIn,
+    ZoomOut,
+    SwitchPane,
+    FocusTree,
+    FocusMap,
+    ToggleDetails,
+    ToggleStatistics,
+    ToggleLargest,
+    ToggleCatalog,
+    ClearFilters,
+    ToggleMark,
+    RevealTree,
+    Quit,
+    Help,
+}
+
+/// Every shortcut, its action and the help-row text.
+///
+/// One table drives both the keyboard handling and the help window, so a new
+/// binding cannot appear in one and be missing from the other (T12.6). The
+/// order is the order the keys are consumed in.
+const SHORTCUTS: [(egui::KeyboardShortcut, ShortcutAction, text::Msg); 20] = shortcut_table();
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one literal table; splitting it would hide a binding from the help"
+)]
+const fn shortcut_table() -> [(egui::KeyboardShortcut, ShortcutAction, text::Msg); 20] {
+    let cmd = egui::Modifiers::COMMAND;
+    let cmd_shift = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
+    let shortcut = egui::KeyboardShortcut::new;
+    [
+        (
+            shortcut(cmd, egui::Key::O),
+            ShortcutAction::ChooseDirectory,
+            text::Msg::ChooseDirectory,
+        ),
+        (
+            shortcut(cmd, egui::Key::Enter),
+            ShortcutAction::Scan,
+            text::Msg::ShortcutScan,
+        ),
+        (
+            shortcut(cmd, egui::Key::F),
+            ShortcutAction::Search,
+            text::Msg::Search,
+        ),
+        (
+            shortcut(cmd_shift, egui::Key::F),
+            ShortcutAction::ClearFilters,
+            text::Msg::ClearFilters,
+        ),
+        (
+            shortcut(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+            ShortcutAction::Back,
+            text::Msg::BackHint,
+        ),
+        (
+            shortcut(egui::Modifiers::ALT, egui::Key::ArrowRight),
+            ShortcutAction::Forward,
+            text::Msg::ForwardHint,
+        ),
+        (
+            shortcut(egui::Modifiers::NONE, egui::Key::Enter),
+            ShortcutAction::ZoomIn,
+            text::Msg::ShortcutOpen,
+        ),
+        (
+            shortcut(egui::Modifiers::NONE, egui::Key::Backspace),
+            ShortcutAction::ZoomOut,
+            text::Msg::ShortcutUp,
+        ),
+        (
+            shortcut(egui::Modifiers::NONE, egui::Key::Tab),
+            ShortcutAction::SwitchPane,
+            text::Msg::ShortcutSwitchPane,
+        ),
+        (
+            shortcut(egui::Modifiers::SHIFT, egui::Key::Tab),
+            ShortcutAction::SwitchPane,
+            text::Msg::ShortcutSwitchPane,
+        ),
+        (
+            shortcut(cmd, egui::Key::Num1),
+            ShortcutAction::FocusTree,
+            text::Msg::ShortcutTree,
+        ),
+        (
+            shortcut(cmd, egui::Key::Num2),
+            ShortcutAction::FocusMap,
+            text::Msg::ShortcutMap,
+        ),
+        (
+            shortcut(cmd, egui::Key::D),
+            ShortcutAction::ToggleDetails,
+            text::Msg::Details,
+        ),
+        (
+            shortcut(cmd_shift, egui::Key::S),
+            ShortcutAction::ToggleStatistics,
+            text::Msg::Statistics,
+        ),
+        (
+            shortcut(cmd_shift, egui::Key::L),
+            ShortcutAction::ToggleLargest,
+            text::Msg::Largest,
+        ),
+        (
+            shortcut(cmd_shift, egui::Key::C),
+            ShortcutAction::ToggleCatalog,
+            text::Msg::Catalog,
+        ),
+        (
+            shortcut(egui::Modifiers::NONE, egui::Key::Space),
+            ShortcutAction::ToggleMark,
+            text::Msg::ShortcutMark,
+        ),
+        (
+            shortcut(cmd_shift, egui::Key::T),
+            ShortcutAction::RevealTree,
+            text::Msg::RevealInTree,
+        ),
+        (
+            shortcut(cmd, egui::Key::Q),
+            ShortcutAction::Quit,
+            text::Msg::ShortcutQuit,
+        ),
+        (
+            shortcut(egui::Modifiers::NONE, egui::Key::F1),
+            ShortcutAction::Help,
+            text::Msg::ShortcutHelp,
+        ),
+    ]
+}
+
 impl Gui {
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
-        if ctx.input_mut(|input| input.consume_shortcut(&open)) {
-            self.choose_directory();
-        }
-        let find = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F);
-        if ctx.input_mut(|input| input.consume_shortcut(&find)) {
-            self.focus_search = true;
-        }
-        let quit = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Q);
-        if ctx.input_mut(|input| input.consume_shortcut(&quit)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        // Reveal the primary selection in the tree view (MAP-006, MAP-007).
-        let reveal_tree = egui::KeyboardShortcut::new(
-            egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-            egui::Key::T,
-        );
-        if ctx.input_mut(|input| input.consume_shortcut(&reveal_tree))
-            && let Some(id) = self.app.state().selection.primary()
-        {
-            self.last_tree_scroll = None;
-            self.app.handle(Command::RevealInTree(id));
+        // A focused text field owns plain, Alt and Shift keys (cursor movement,
+        // reverse focus). Command shortcuts stay global, and Help works
+        // everywhere (T12.6).
+        let text_edit = ctx.text_edit_focused();
+        for (shortcut, action, _) in SHORTCUTS {
+            if text_edit && !shortcut.modifiers.command && action != ShortcutAction::Help {
+                continue;
+            }
+            if ctx.input_mut(|input| input.consume_shortcut(&shortcut)) {
+                self.run_shortcut(ctx, action);
+            }
         }
         // Only a text field owns the navigation keys; a focused table row or
         // button must not stop the keyboard from driving the panes.
-        if ctx.text_edit_focused() {
+        if text_edit {
             return;
         }
         // Mouse side buttons (MAP-006): Extra1 is Back, Extra2 is Forward.
@@ -831,24 +1025,6 @@ impl Gui {
         }
         if ctx.input(|input| input.pointer.button_pressed(egui::PointerButton::Extra2)) {
             self.app.handle(Command::Forward);
-        }
-        // Navigation history (MAP-006).
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) {
-            self.app.handle(Command::Back);
-        }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight)) {
-            self.app.handle(Command::Forward);
-        }
-        // Pane focus (MAP-007).
-        if ctx.input_mut(|input| {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-                | input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)
-        }) {
-            let next = match self.app.state().focus {
-                Pane::Tree => Pane::Map,
-                Pane::Map => Pane::Tree,
-            };
-            self.app.handle(Command::SetFocus(next));
         }
         for (key, direction) in [
             (egui::Key::ArrowUp, Direction::Up),
@@ -860,15 +1036,90 @@ impl Gui {
                 self.app.handle(Command::MoveSelection(direction));
             }
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-            self.zoom_to_selection();
+    }
+
+    /// Runs one keyboard action from [`shortcut_table`] (T12.6).
+    fn run_shortcut(&mut self, ctx: &egui::Context, action: ShortcutAction) {
+        match action {
+            ShortcutAction::ChooseDirectory => self.choose_directory(),
+            ShortcutAction::Scan => {
+                if matches!(self.app.state().scan, ScanStatus::Running { .. }) {
+                    self.app.handle(Command::CancelScan);
+                } else {
+                    self.app.handle(Command::StartScan);
+                }
+            }
+            ShortcutAction::Search => self.focus_search = true,
+            ShortcutAction::Back => self.app.handle(Command::Back),
+            ShortcutAction::Forward => self.app.handle(Command::Forward),
+            ShortcutAction::ZoomIn => self.zoom_to_selection(),
+            ShortcutAction::ZoomOut => self.app.handle(Command::ZoomOut),
+            ShortcutAction::SwitchPane => {
+                let next = match self.app.state().focus {
+                    Pane::Tree => Pane::Map,
+                    Pane::Map => Pane::Tree,
+                };
+                self.app.handle(Command::SetFocus(next));
+            }
+            ShortcutAction::FocusTree => self.app.handle(Command::SetFocus(Pane::Tree)),
+            ShortcutAction::FocusMap => self.app.handle(Command::SetFocus(Pane::Map)),
+            ShortcutAction::ToggleDetails => {
+                self.show_details = !self.show_details;
+                if self.show_details {
+                    self.last_details = None;
+                }
+            }
+            ShortcutAction::ToggleStatistics => {
+                if self.app.state().snapshot.is_some() {
+                    self.show_statistics = !self.show_statistics;
+                }
+            }
+            ShortcutAction::ToggleLargest => {
+                if self.app.state().snapshot.is_some() {
+                    self.show_largest = !self.show_largest;
+                }
+            }
+            ShortcutAction::ToggleCatalog => self.show_catalog = !self.show_catalog,
+            ShortcutAction::ClearFilters => self.app.handle(Command::ClearFilters),
+            ShortcutAction::ToggleMark => self.toggle_primary_mark(),
+            ShortcutAction::RevealTree => {
+                if let Some(id) = self.app.state().selection.primary() {
+                    self.last_tree_scroll = None;
+                    self.app.handle(Command::RevealInTree(id));
+                }
+            }
+            ShortcutAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            ShortcutAction::Help => self.show_help = true,
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
-            self.toggle_primary_mark();
+    }
+
+    /// Shows the shortcut list (T12.6).
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_help {
+            return;
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)) {
-            self.app.handle(Command::ZoomOut);
-        }
+        let mut open = self.show_help;
+        egui::Window::new(text::en(text::Msg::Shortcuts))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label(text::en(text::Msg::ShortcutsHint));
+                ui.add_space(6.0);
+                egui::Grid::new("shortcut-help")
+                    .num_columns(2)
+                    .spacing([24.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for (shortcut, _, label) in SHORTCUTS {
+                            ui.monospace(ctx.format_shortcut(&shortcut));
+                            ui.label(text::en(label));
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.show_help = open;
     }
 
     /// Marks or unmarks the primary selection (CLEAN-010).
@@ -1838,6 +2089,14 @@ impl Gui {
                             if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {
                                 self.app.handle(Command::Back);
                             }
+                            ui.separator();
+                            if ui
+                                .button(text::en(text::Msg::Help))
+                                .on_hover_text(text::en(text::Msg::HelpHint))
+                                .clicked()
+                            {
+                                self.show_help = true;
+                            }
                         },
                     );
                 });
@@ -1925,7 +2184,7 @@ impl Gui {
                         self.app.handle(Command::SetColourScheme(next_colour));
                     }
 
-                    ui.separator();
+                    theme::divider(ui);
                     theme::caption(ui, text::en(text::Msg::Search));
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.search)
@@ -1957,7 +2216,7 @@ impl Gui {
                         self.app.handle(Command::SetSearchTarget(next_target));
                     }
 
-                    ui.separator();
+                    theme::divider(ui);
                     theme::caption(ui, text::en(text::Msg::Filters));
                     let mut min_size_value = format::size_f64(filter.min_size);
                     let min_speed = (min_size_value / 64.0).max(1024.0);
@@ -2073,7 +2332,7 @@ impl Gui {
                         self.app.handle(Command::ClearFilters);
                     }
 
-                    ui.separator();
+                    theme::divider(ui);
                     theme::caption(ui, text::en(text::Msg::Panels));
                     if theme::chip(ui, self.show_details, text::en(text::Msg::Details)).clicked() {
                         self.show_details = !self.show_details;
@@ -2098,7 +2357,7 @@ impl Gui {
                         self.show_catalog = !self.show_catalog;
                     }
 
-                    ui.separator();
+                    theme::divider(ui);
                     theme::caption(ui, text::en(text::Msg::Theme));
                     let mut next_theme = theme;
                     egui::ComboBox::from_id_salt("theme")
@@ -2263,12 +2522,23 @@ impl Gui {
             text_width(&ctx, heading) + COLUMN_SPACING + TITLE_BAR_HEIGHT,
             TITLE_BAR_HEIGHT,
         );
-        Panel::right("details")
-            .resizable(true)
-            .frame(theme::pane_frame(tokens))
-            .default_size(320.0)
-            .min_size(min_size.x)
-            .show(ui, |ui| {
+        // Leave room for the tree pane's own minimum, so the two minima always
+        // fit and the details pane can still be shrunk after it grew over the
+        // tree (T12.3, review #12).
+        let tree_min = tree_min_width(
+            &ctx,
+            &table_columns(&self.app.state().settings.tree_columns),
+        );
+        let max_width = (ui.available_width() - tree_min).max(min_size.x);
+        quiet_panel(
+            ui,
+            Panel::right("details")
+                .resizable(true)
+                .frame(theme::pane_frame(tokens))
+                .default_size(320.0)
+                .min_size(min_size.x)
+                .max_size(max_width),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(heading);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2355,7 +2625,8 @@ impl Gui {
                             }
                         });
                 }
-            });
+            },
+        );
         self.show_details = open;
     }
 
@@ -2373,11 +2644,17 @@ impl Gui {
     fn tree_panel(&mut self, ui: &mut egui::Ui) {
         let mut commands = Vec::new();
         let tokens = theme::Tokens::of(ui.visuals());
-        Panel::left("tree")
-            .resizable(true)
-            .default_size(420.0)
-            .frame(theme::pane_frame(tokens))
-            .show(ui, |ui| {
+        let ctx = ui.ctx().clone();
+        let tree_columns = table_columns(&self.app.state().settings.tree_columns);
+        let min_width = tree_min_width(&ctx, &tree_columns);
+        quiet_panel(
+            ui,
+            Panel::left("tree")
+                .resizable(true)
+                .default_size(420.0)
+                .min_size(min_width)
+                .frame(theme::pane_frame(tokens)),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(text::en(text::Msg::TreeView));
                     if let Some(root) = self.app.state().view_root
@@ -2428,7 +2705,8 @@ impl Gui {
                     return;
                 }
                 self.tree_table(ui, &mut commands);
-            });
+            },
+        );
         for command in commands {
             self.app.handle(command);
         }
@@ -2502,7 +2780,7 @@ impl Gui {
                 for &(column, title, _) in &columns {
                     header.col(|ui| {
                         let active = column == sort_column;
-                        let response = ui.add(egui::Button::new(title).frame(false));
+                        let response = ui.add(egui::Button::new(title).frame(false).truncate());
                         if active {
                             let (rect, _) =
                                 ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
@@ -4823,6 +5101,17 @@ mod tests {
             .iter()
             .position(|column| *column == TreeColumn::Directories);
         assert!(modified < directories, "{visible:?}");
+    }
+
+    // covers: UX-001, MAP-007
+    #[test]
+    fn shortcut_table_binds_each_key_once_and_labels_every_row() {
+        for (index, (shortcut, _, label)) in SHORTCUTS.iter().enumerate() {
+            assert_ne!(text::en(*label), "");
+            for (other, _, _) in &SHORTCUTS[index + 1..] {
+                assert_ne!(shortcut, other, "{shortcut:?} is bound twice");
+            }
+        }
     }
 
     // covers: TREE-004
