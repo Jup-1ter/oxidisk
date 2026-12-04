@@ -288,10 +288,10 @@ needs the developer's merge approval.
 - [x] Size and time filters with units, range invariant and clear control — T12.4
 - [x] Focus strip, toolbar wrapping and resize highlight — T12.5
 - [x] Keyboard shortcuts and help — T12.6
-- [ ] Mount point navigation — T12.7
-- [ ] Theme-aware treemap palette — T12.8
+- [x] Mount point navigation — T12.7
+- [x] Theme-aware treemap palette — T12.8
 - [ ] Rename to `oxidisk` — T12.9
-- [ ] Editable root path — T12.10
+- [x] Editable root path — T12.10
 
 **Covers:** UX-001, UX-003, TREE-001/003/004, MAP-002/005/008, FIND-002/003,
 STAT-002/003, CAT-001, PERF-002/003.

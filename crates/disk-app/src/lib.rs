@@ -47,7 +47,8 @@ use disk_core::find::{self, MatchSet, Query};
 use disk_core::managed::ManagedRegions;
 use disk_core::ports::{
     AccessHint, ConfigDirs, Details, EntryErrorKind, ExpectedIdentity, FsSpace, FsStats,
-    MetadataReader, Opener, RemoveError, RemoveErrorKind, Remover, TrashBackend,
+    MetadataReader, MountClass, MountInfo, MountTable, Opener, RemoveError, RemoveErrorKind,
+    Remover, TrashBackend,
 };
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{self, Largest};
@@ -182,6 +183,8 @@ pub struct Platform {
     pub metadata: Box<dyn MetadataReader + Send + Sync>,
     /// Filesystem statistics for the selected object (FS-001).
     pub fs_stats: Box<dyn FsStats + Send + Sync>,
+    /// Mount table for the mount-point menu (T12.7).
+    pub mounts: Option<Box<dyn MountTable + Send + Sync>>,
     /// Reveals items in the platform file manager (MAC-007), if available.
     pub opener: Option<Box<dyn Opener + Send + Sync>>,
     /// Standard configuration directories (CFG-001).
@@ -211,6 +214,7 @@ impl Platform {
     /// The composition root replaces them with
     /// [`with_metadata`](Self::with_metadata),
     /// [`with_fs_stats`](Self::with_fs_stats),
+    /// [`with_mounts`](Self::with_mounts),
     /// [`with_opener`](Self::with_opener),
     /// [`with_config`](Self::with_config) and
     /// [`with_managed_regions`](Self::with_managed_regions).
@@ -220,6 +224,7 @@ impl Platform {
             scan,
             metadata: Box::new(UnavailableMetadata),
             fs_stats: Box::new(UnavailableFsStats),
+            mounts: None,
             opener: None,
             config: Box::new(UnavailableConfig),
             managed_regions: ManagedRegions::new(),
@@ -241,6 +246,13 @@ impl Platform {
     #[must_use]
     pub fn with_fs_stats(mut self, fs_stats: Box<dyn FsStats + Send + Sync>) -> Self {
         self.fs_stats = fs_stats;
+        self
+    }
+
+    /// Replaces the mount table used by the mount-point menu (T12.7).
+    #[must_use]
+    pub fn with_mounts(mut self, mounts: Box<dyn MountTable + Send + Sync>) -> Self {
+        self.mounts = Some(mounts);
         self
     }
 
@@ -1483,6 +1495,28 @@ impl App {
         &self.state
     }
 
+    /// Mounted local and network filesystems offered for navigation (T12.7).
+    ///
+    /// Pseudo filesystems and automount triggers are omitted, and duplicate
+    /// mount points (bind mounts, stacked mounts on one path) collapse to the
+    /// first entry, so the menu lists places a user can actually scan.
+    ///
+    /// # Errors
+    /// Returns the platform error when the mount table cannot be read.
+    pub fn filesystems(&self) -> io::Result<Vec<MountInfo>> {
+        let Some(mounts) = &self.platform.mounts else {
+            return Ok(Vec::new());
+        };
+        let mut entries: Vec<MountInfo> = mounts
+            .mounts()?
+            .into_iter()
+            .filter(|mount| matches!(mount.class, MountClass::Regular | MountClass::Network))
+            .collect();
+        entries.sort_by(|left, right| left.mount_point.cmp(&right.mount_point));
+        entries.dedup_by(|left, right| left.mount_point == right.mount_point);
+        Ok(entries)
+    }
+
     /// The effective known-locations catalog in matching order (CAT-001,
     /// CAT-002).
     ///
@@ -1716,14 +1750,30 @@ impl App {
     /// layout.
     #[must_use]
     pub fn cell_style(&self, cell: &Cell<NodeId>) -> CellStyle {
+        self.cell_style_with(map::MapPalette::dark(), cell)
+    }
+
+    /// Style of one treemap cell in an explicit palette (T12.8).
+    ///
+    /// The overlay is theme-independent; only the base fill comes from the
+    /// palette, so switching the theme recolours the cells without changing
+    /// the layout or the scheme (MAP-002).
+    #[must_use]
+    pub fn cell_style_with(&self, palette: map::MapPalette, cell: &Cell<NodeId>) -> CellStyle {
         let Some(snapshot) = self.state.snapshot.as_deref() else {
             return CellStyle {
-                fill: map::OTHER_CELL_COLOUR,
+                fill: palette.other,
                 overlay: Overlay::None,
             };
         };
         CellStyle {
-            fill: map::fill(self.state.map.colour, &self.categories, snapshot, cell),
+            fill: map::fill_with(
+                palette,
+                self.state.map.colour,
+                &self.categories,
+                snapshot,
+                cell,
+            ),
             overlay: map::overlay(
                 snapshot,
                 self.state.selection.ids(),
@@ -4111,7 +4161,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use disk_core::ports::MountInfo;
+    use disk_core::ports::{FsToken, MountClass, MountInfo, MountTable, MountToken};
     use disk_scan::fake::{FakeFs, FakeFsBuilder};
 
     use super::*;
@@ -4215,5 +4265,70 @@ mod tests {
         assert_eq!(app.state().tree.rows(), before.as_slice());
         assert!(app.state().selection.primary().is_none());
         assert_eq!(app.state().focus, before_focus);
+    }
+
+    struct FakeMounts(Vec<MountInfo>);
+
+    impl MountTable for FakeMounts {
+        fn mounts(&self) -> io::Result<Vec<MountInfo>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn mount_info(point: &str, class: MountClass) -> MountInfo {
+        MountInfo {
+            token: MountToken::new(1),
+            filesystem: FsToken::new(1),
+            mount_point: PathBuf::from(point),
+            fs_type: OsString::from("ext4"),
+            class,
+        }
+    }
+
+    // covers: T12.7
+    #[test]
+    fn filesystems_skip_pseudo_and_collapse_duplicate_mount_points() {
+        let mounts = vec![
+            mount_info("/home", MountClass::Regular),
+            mount_info("/", MountClass::Regular),
+            mount_info("/proc", MountClass::Pseudo),
+            mount_info("/boot", MountClass::Regular),
+            mount_info("/", MountClass::Regular),
+            mount_info("/run/media/u", MountClass::Automount),
+            mount_info("/mnt/nas", MountClass::Network),
+        ];
+        let app = App::new(
+            Platform::new(Box::new(FakeBackend {
+                fs: FakeFsBuilder::new().build().unwrap(),
+                mounts: Vec::new(),
+            }))
+            .with_mounts(Box::new(FakeMounts(mounts))),
+            Arc::new(|| {}),
+        );
+
+        let points: Vec<PathBuf> = app
+            .filesystems()
+            .unwrap()
+            .into_iter()
+            .map(|mount| mount.mount_point)
+            .collect();
+
+        assert_eq!(
+            points,
+            [
+                PathBuf::from("/"),
+                PathBuf::from("/boot"),
+                PathBuf::from("/home"),
+                PathBuf::from("/mnt/nas"),
+            ]
+        );
+    }
+
+    // covers: T12.7
+    #[test]
+    fn filesystems_are_empty_without_a_mount_table() {
+        let app = app_with(sample_fs());
+        let filesystems = app.filesystems().unwrap();
+        assert_eq!(filesystems, []);
     }
 }

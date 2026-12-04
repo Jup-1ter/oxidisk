@@ -259,6 +259,28 @@ fn type_and_depth_schemes_colour_cells() {
 }
 
 #[test]
+fn an_explicit_palette_recolours_cells_without_a_new_layout() {
+    let mut builder = FakeFsBuilder::new();
+    builder.dir("/d");
+    builder.file("/d/photo.jpg", 10, Some(10));
+    let mut app = app_with(builder.build().unwrap());
+    scan(&mut app);
+    let layout = app.map_layout(bounds()).unwrap();
+    let photo = id(&app, &["d", "photo.jpg"]);
+    let photo_cell = cell_of(&layout, photo);
+
+    let palette = disk_app::map::MapPalette::light();
+    assert_eq!(
+        app.cell_style_with(palette, &photo_cell).fill,
+        palette.category(Category::Images)
+    );
+    assert_ne!(
+        palette.category(Category::Images),
+        disk_app::map::category_colour(Category::Images)
+    );
+}
+
+#[test]
 fn selection_and_incompleteness_are_overlays() {
     let mut builder = FakeFsBuilder::new();
     builder.dir("/locked");

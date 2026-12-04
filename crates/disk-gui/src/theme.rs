@@ -18,6 +18,8 @@ use eframe::egui::{
 };
 use std::collections::BTreeMap;
 
+use disk_app::map::MapPalette;
+
 /// Colours, spacing and radii of one surface family.
 ///
 /// `System` uses the palette that matches the theme egui actually resolved,
@@ -104,6 +106,19 @@ impl Tokens {
             Self::dark()
         } else {
             Self::light()
+        }
+    }
+
+    /// Treemap palette of this family (T12.8).
+    ///
+    /// The map keeps its scheme and layout; only these colours follow the
+    /// theme, so the light theme no longer gets the dark palette.
+    #[must_use]
+    pub(crate) const fn map_palette(self) -> MapPalette {
+        if self.dark {
+            MapPalette::dark()
+        } else {
+            MapPalette::light()
         }
     }
 

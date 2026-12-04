@@ -478,7 +478,7 @@ forward, zoom in/out, panes, clear filters) and a help window that lists them.
 Discoverable from the app bar. Existing mouse behavior stays.
 
 ### T12.7 Mount point navigation
-Status: todo
+Status: done — 2026-12-04: `Platform` exposes the existing `MountTable` port to headless `App::filesystems`, which drops pseudo filesystems and automounts, sorts by path and collapses duplicate mount points; the app bar has a Mounts menu that refreshes on open and starts a scan from the chosen mount point
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app
@@ -488,7 +488,7 @@ the view root to one of them. Use the existing mount table port; do not add a
 platform API. The status bar already names the current mount.
 
 ### T12.8 Theme-aware treemap palette
-Status: todo
+Status: done — 2026-12-04: `MapPalette` holds Type, Age, Depth, other, unknown-age, marked, incomplete and hover colours; the GUI picks it from `Tokens::map_palette`, the mesh cache keys on it, and the light family uses pale fills for the dark light-theme label text
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app
@@ -511,7 +511,7 @@ invokes the binary. Prepare the flake change on a branch and let the developer
 approve the merge.
 
 ### T12.10 Editable root path
-Status: todo
+Status: done — 2026-12-04: the app bar location is a single-line path field; Enter trims it, sends `ChooseRoot` and starts the scan, and the field resynchronises when the root changes through the file dialog, so the GUI never touches the filesystem itself
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app

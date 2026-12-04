@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, Wake, Waker as TaskWaker};
 use std::time::{Duration, Instant, SystemTime};
 
+use disk_app::map::MapPalette;
 use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
@@ -30,6 +31,7 @@ use disk_app::{
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::diff::{DiffEntry, DiffEntryValues, DiffTotals, DirectoryDelta};
+use disk_core::ports::MountInfo;
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{LargestEntry, SizeDistribution, Stats};
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
@@ -66,6 +68,9 @@ const HIDDEN: [HiddenFilter; 3] = [
 const DAY_SECS: u64 = 24 * 60 * 60;
 /// How long search typing waits before the matches are recomputed (FIND-001).
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Width of the editable root path in the app bar (T12.10).
+const ROOT_EDIT_WIDTH: f32 = 260.0;
 
 /// Row height of the tree and catalog tables in points (TREE-003).
 ///
@@ -642,6 +647,14 @@ pub struct Gui {
     show_help: bool,
     /// Set by the search shortcut and consumed by the toolbar.
     focus_search: bool,
+    /// Text of the editable root path in the app bar (T12.10).
+    root_edit: String,
+    /// Root the editable path was last synchronised with.
+    root_edit_root: Option<PathBuf>,
+    /// Filesystems listed by the mount menu, refreshed when it opens (T12.7).
+    mounts: Vec<MountInfo>,
+    /// Whether the last mount-table read failed.
+    mounts_failed: bool,
     /// Node whose details were last requested.
     last_details: Option<NodeId>,
     /// Primary selection the tree last scrolled to.
@@ -678,6 +691,8 @@ struct MeshCache {
     layout: Arc<Layout<NodeId>>,
     origin: Pos2,
     colour: ColourScheme,
+    /// Theme palette the fills and overlays were built for (T12.8).
+    palette: MapPalette,
     /// The mark set the fills were built for; marks change without a layout.
     marks: Marks,
     /// Label colour the galleys were laid out with (UX-001).
@@ -788,6 +803,13 @@ impl Gui {
             show_catalog: false,
             show_help: false,
             focus_search: false,
+            root_edit: state
+                .root
+                .as_ref()
+                .map_or_else(String::new, |path| path.display().to_string()),
+            root_edit_root: state.root.clone(),
+            mounts: Vec::new(),
+            mounts_failed: false,
             last_details: None,
             last_tree_scroll: None,
             mesh: None,
@@ -1143,6 +1165,29 @@ impl Gui {
 
     fn choose_directory(&mut self) {
         self.open_dialog(DialogPurpose::ChooseDirectory);
+    }
+
+    /// Selects `path` as the scan root and starts a scan (T12.7, T12.10).
+    ///
+    /// A typed path and a mount point go through the same [`Command::ChooseRoot`]
+    /// as the file dialog, so the GUI never touches the filesystem itself and
+    /// an unreadable or missing path fails the scan with the usual notice.
+    fn start_root(&mut self, path: PathBuf) {
+        self.root_edit = path.display().to_string();
+        self.root_edit_root = Some(path.clone());
+        self.app.handle(Command::ChooseRoot(path));
+        self.app.handle(Command::StartScan);
+    }
+
+    /// Refreshes the mount menu from the platform's mount table (T12.7).
+    fn refresh_mounts(&mut self) {
+        if let Ok(mounts) = self.app.filesystems() {
+            self.mounts = mounts;
+            self.mounts_failed = false;
+        } else {
+            self.mounts.clear();
+            self.mounts_failed = true;
+        }
     }
 
     /// Asks for a `.dascan` path and starts saving the snapshot (SAVE-001).
@@ -1920,6 +1965,12 @@ impl Gui {
                     )
                 };
                 let dialog_pending = self.dialog_pending();
+                if self.root_edit_root != root {
+                    self.root_edit = root
+                        .as_ref()
+                        .map_or_else(String::new, |path| path.display().to_string());
+                    self.root_edit_root = root;
+                }
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(text::APP_NAME)
@@ -1928,14 +1979,22 @@ impl Gui {
                             .color(tokens.text),
                     );
                     ui.label(egui::RichText::new("›").size(12.0).color(tokens.muted));
-                    let location = root.as_ref().map_or_else(
-                        || text::en(text::Msg::NoDirectorySelected).to_owned(),
-                        |path| path.display().to_string(),
-                    );
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(location).color(tokens.muted))
-                            .truncate(),
-                    );
+                    let response = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.root_edit)
+                                .id_salt("root-path")
+                                .hint_text(text::en(text::Msg::RootPathHint))
+                                .desired_width(ROOT_EDIT_WIDTH),
+                        )
+                        .on_hover_text(text::en(text::Msg::RootPathHint));
+                    if response.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        let path = self.root_edit.trim();
+                        if !path.is_empty() {
+                            self.start_root(PathBuf::from(path));
+                        }
+                    }
                     ui.add_space(6.0);
                     ui.separator();
 
@@ -2074,6 +2133,36 @@ impl Gui {
                                 {
                                     self.export_snapshot_csv();
                                     ui.close();
+                                }
+                            });
+                            ui.menu_button(text::en(text::Msg::Mounts), |ui| {
+                                self.refresh_mounts();
+                                if self.mounts_failed {
+                                    ui.label(text::en(text::Msg::MountsUnavailable));
+                                    return;
+                                }
+                                if self.mounts.is_empty() {
+                                    ui.label(text::en(text::Msg::NoMounts));
+                                    return;
+                                }
+                                let mut chosen = None;
+                                for mount in &self.mounts {
+                                    let label = format!(
+                                        "{}  ({})",
+                                        mount.mount_point.display(),
+                                        mount.fs_type.to_string_lossy()
+                                    );
+                                    if ui
+                                        .button(label)
+                                        .on_hover_text(mount.mount_point.display().to_string())
+                                        .clicked()
+                                    {
+                                        chosen = Some(mount.mount_point.clone());
+                                        ui.close();
+                                    }
+                                }
+                                if let Some(path) = chosen {
+                                    self.start_root(path);
                                 }
                             });
                             if ui
@@ -2937,11 +3026,13 @@ impl Gui {
         let hovered = hovered_point.and_then(|p| layout.hit_test_index(p));
 
         let colour = self.app.state().map.colour;
+        let palette = theme::Tokens::of(ui.visuals()).map_palette();
         let marks = self.app.marks().clone();
         let label_colour = ui.visuals().text_color();
         let pixels_per_point = ui.ctx().pixels_per_point();
         let stale = self.mesh.as_ref().is_none_or(|cache| {
             cache.colour != colour
+                || cache.palette != palette
                 || cache.origin != rect.min
                 || cache.marks != marks
                 || cache.label_colour != label_colour
@@ -2949,11 +3040,19 @@ impl Gui {
                 || !Arc::ptr_eq(&cache.layout, &layout)
         });
         if stale {
-            let (mesh, labels) = build_mesh(&self.app, &layout, rect.min, &painter, label_colour);
+            let (mesh, labels) = build_mesh(
+                &self.app,
+                &layout,
+                rect.min,
+                &painter,
+                label_colour,
+                palette,
+            );
             self.mesh = Some(MeshCache {
                 layout: Arc::clone(&layout),
                 origin: rect.min,
                 colour,
+                palette,
                 marks,
                 label_colour,
                 pixels_per_point,
@@ -3033,7 +3132,7 @@ impl Gui {
             painter.rect_stroke(
                 to_rect(rect.min, cell.rect).shrink(0.5),
                 0.0,
-                Stroke::new(1.5, Color32::from_rgb(240, 240, 240)),
+                Stroke::new(1.5, color32(palette.hover)),
                 StrokeKind::Inside,
             );
         }
@@ -4498,19 +4597,20 @@ fn build_mesh(
     origin: Pos2,
     painter: &egui::Painter,
     label_colour: Color32,
+    palette: MapPalette,
 ) -> (Arc<egui::Mesh>, Vec<Shape>) {
     let mut mesh = egui::Mesh::default();
     mesh.reserve_vertices(layout.cells().len() * 4);
     mesh.reserve_triangles(layout.cells().len() * 2);
     for cell in layout.cells() {
-        let style = app.cell_style(cell);
+        let style = app.cell_style_with(palette, cell);
         let base = cell
             .node
             .map_or(style.fill, |id| disk_app::map::tint(style.fill, id));
-        let mut fill = Color32::from_rgb(base.r, base.g, base.b);
+        let mut fill = color32(base);
         match style.overlay {
-            Overlay::Marked => fill = blend(fill, Color32::from_rgb(220, 80, 80)),
-            Overlay::Incomplete => fill = blend(fill, Color32::from_rgb(255, 170, 60)),
+            Overlay::Marked => fill = blend(fill, color32(palette.marked)),
+            Overlay::Incomplete => fill = blend(fill, color32(palette.incomplete)),
             Overlay::None | Overlay::Selection => {}
         }
         // Every level is inset, so a branch's fill shows between its children
@@ -4608,6 +4708,10 @@ fn search_highlight(
         }
     }
     shapes
+}
+
+const fn color32(rgb: disk_app::map::Rgb) -> Color32 {
+    Color32::from_rgb(rgb.r, rgb.g, rgb.b)
 }
 
 fn blend(from: Color32, to: Color32) -> Color32 {

@@ -33,6 +33,7 @@ pub fn platform() -> Option<Platform> {
     let platform = Platform::new(Box::new(HostScan))
         .with_metadata(Box::new(HostMetadata))
         .with_fs_stats(Box::new(HostFsStats))
+        .with_mounts(Box::new(HostMountTable))
         .with_opener(Box::new(HostOpener))
         .with_config(Box::new(HostConfigDirs));
     // Linux has built-in regions and a guarded remover; macOS keeps the empty

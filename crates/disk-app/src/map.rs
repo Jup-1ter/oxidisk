@@ -276,6 +276,23 @@ impl Category {
             Self::Other => "Other",
         }
     }
+
+    /// Position in [`Category::ALL`], used to index palettes.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Archives => 0,
+            Self::Images => 1,
+            Self::Video => 2,
+            Self::Audio => 3,
+            Self::Documents => 4,
+            Self::Source => 5,
+            Self::Executables => 6,
+            Self::Libraries => 7,
+            Self::Cache => 8,
+            Self::Other => 9,
+        }
+    }
 }
 
 /// Built-in extension table (MAP-008), extendable from settings.
@@ -504,21 +521,24 @@ const DEFAULTS: &[(Category, &[&str])] = &[
     ),
 ];
 
+/// Colours of the type categories in [`Category::ALL`] order, dark theme.
+pub const CATEGORY_COLOURS: [Rgb; Category::ALL.len()] = [
+    Rgb::new(0x8d, 0x6e, 0x63),
+    Rgb::new(0x42, 0xa5, 0xf5),
+    Rgb::new(0x7e, 0x57, 0xc2),
+    Rgb::new(0x26, 0xa6, 0x9a),
+    Rgb::new(0xff, 0xb3, 0x00),
+    Rgb::new(0x66, 0xbb, 0x6a),
+    Rgb::new(0xef, 0x53, 0x50),
+    Rgb::new(0xab, 0x47, 0xbc),
+    Rgb::new(0x9e, 0x9e, 0x9e),
+    Rgb::new(0xbd, 0xbd, 0xbd),
+];
+
 /// Colour of a type category.
 #[must_use]
 pub const fn category_colour(category: Category) -> Rgb {
-    match category {
-        Category::Archives => Rgb::new(0x8d, 0x6e, 0x63),
-        Category::Images => Rgb::new(0x42, 0xa5, 0xf5),
-        Category::Video => Rgb::new(0x7e, 0x57, 0xc2),
-        Category::Audio => Rgb::new(0x26, 0xa6, 0x9a),
-        Category::Documents => Rgb::new(0xff, 0xb3, 0x00),
-        Category::Source => Rgb::new(0x66, 0xbb, 0x6a),
-        Category::Executables => Rgb::new(0xef, 0x53, 0x50),
-        Category::Libraries => Rgb::new(0xab, 0x47, 0xbc),
-        Category::Cache => Rgb::new(0x9e, 0x9e, 0x9e),
-        Category::Other => Rgb::new(0xbd, 0xbd, 0xbd),
-    }
+    CATEGORY_COLOURS[category.index()]
 }
 
 /// Colour of a directory cell in the Type scheme.
@@ -555,13 +575,124 @@ pub const DEPTH_COLOURS: [Rgb; 8] = [
     Rgb::new(0x6d, 0x4c, 0x41),
 ];
 
+/// Treemap colours of one theme (T12.8).
+///
+/// The cell scheme never changes with the theme: only these colours do, so a
+/// theme switch recolours the map without a new layout (MAP-002). The GUI
+/// takes the palette from its theme tokens, and the dark palette is the
+/// historical one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MapPalette {
+    /// Directories in the Type scheme.
+    pub directory: Rgb,
+    /// Synthetic merged cells and unknown nodes.
+    pub other: Rgb,
+    /// Age scheme when the age is unknown.
+    pub unknown_age: Rgb,
+    /// Type scheme categories, in [`Category::ALL`] order.
+    pub categories: [Rgb; Category::ALL.len()],
+    /// Age scheme buckets, newest first.
+    pub age: [Rgb; BUCKET_COUNT],
+    /// Depth scheme, cycled by depth.
+    pub depth: [Rgb; DEPTH_COLOURS.len()],
+    /// Overlay tint of marked cells.
+    pub marked: Rgb,
+    /// Overlay tint of partly unreadable subtrees.
+    pub incomplete: Rgb,
+    /// Hover outline.
+    pub hover: Rgb,
+}
+
+impl MapPalette {
+    /// The dark family.
+    #[must_use]
+    pub const fn dark() -> Self {
+        Self {
+            directory: DIRECTORY_COLOUR,
+            other: OTHER_CELL_COLOUR,
+            unknown_age: AGE_UNKNOWN_COLOUR,
+            categories: CATEGORY_COLOURS,
+            age: AGE_COLOURS,
+            depth: DEPTH_COLOURS,
+            marked: Rgb::new(0xdc, 0x50, 0x50),
+            incomplete: Rgb::new(0xff, 0xaa, 0x3c),
+            hover: Rgb::new(0xf0, 0xf0, 0xf0),
+        }
+    }
+
+    /// The light family: pale, high-contrast hues for dark label text.
+    #[must_use]
+    pub const fn light() -> Self {
+        Self {
+            directory: Rgb::new(0x9f, 0xb8, 0xc4),
+            other: Rgb::new(0x9e, 0x9e, 0x9e),
+            unknown_age: Rgb::new(0xb0, 0xb0, 0xb0),
+            categories: [
+                Rgb::new(0xd7, 0xcc, 0xb8),
+                Rgb::new(0x90, 0xca, 0xf9),
+                Rgb::new(0xb3, 0x9d, 0xdb),
+                Rgb::new(0x80, 0xcb, 0xc4),
+                Rgb::new(0xff, 0xe0, 0x82),
+                Rgb::new(0xa5, 0xd6, 0xa7),
+                Rgb::new(0xef, 0x9a, 0x9a),
+                Rgb::new(0xce, 0x93, 0xd8),
+                Rgb::new(0xb0, 0xb0, 0xb0),
+                Rgb::new(0xc8, 0xc8, 0xc8),
+            ],
+            age: [
+                Rgb::new(0xa5, 0xd6, 0xa7),
+                Rgb::new(0xc5, 0xe1, 0xa5),
+                Rgb::new(0xe6, 0xee, 0x9c),
+                Rgb::new(0xff, 0xcc, 0x80),
+                Rgb::new(0xff, 0xab, 0x91),
+                Rgb::new(0xff, 0x8a, 0x80),
+                Rgb::new(0xe5, 0x73, 0x73),
+                Rgb::new(0xef, 0x9a, 0x9a),
+                Rgb::new(0xd6, 0x8a, 0x8a),
+            ],
+            depth: [
+                Rgb::new(0x90, 0xca, 0xf9),
+                Rgb::new(0xa5, 0xd6, 0xa7),
+                Rgb::new(0xff, 0xe0, 0x82),
+                Rgb::new(0xff, 0xcc, 0x80),
+                Rgb::new(0xef, 0x9a, 0x9a),
+                Rgb::new(0xce, 0x93, 0xd8),
+                Rgb::new(0x80, 0xde, 0xea),
+                Rgb::new(0xbc, 0xaa, 0xa4),
+            ],
+            marked: Rgb::new(0xc6, 0x28, 0x28),
+            incomplete: Rgb::new(0xb2, 0x6a, 0x00),
+            hover: Rgb::new(0x1c, 0x24, 0x30),
+        }
+    }
+
+    /// Palette of a category in the Type scheme.
+    #[must_use]
+    pub const fn category(self, category: Category) -> Rgb {
+        self.categories[category.index()]
+    }
+
+    /// Palette colour of an age bucket; unknown buckets get `unknown_age`.
+    #[must_use]
+    pub const fn age_colour(self, bucket: usize) -> Rgb {
+        if bucket < self.age.len() {
+            self.age[bucket]
+        } else {
+            self.unknown_age
+        }
+    }
+
+    /// Palette colour of the Depth scheme, cycled by depth.
+    #[must_use]
+    pub fn depth_colour(self, depth: u16) -> Rgb {
+        self.depth[usize::from(depth) % self.depth.len()]
+    }
+}
+
 /// Colour of an age bucket; unknown buckets get [`AGE_UNKNOWN_COLOUR`].
 #[must_use]
-pub fn age_colour(bucket: usize) -> Rgb {
-    AGE_COLOURS
-        .get(bucket)
-        .copied()
-        .unwrap_or(AGE_UNKNOWN_COLOUR)
+pub const fn age_colour(bucket: usize) -> Rgb {
+    MapPalette::dark().age_colour(bucket)
 }
 
 /// Median bucket of a directory histogram, or `None` without known bytes.
@@ -575,47 +706,88 @@ pub fn median_bucket(histogram: &AgeHist) -> Option<usize> {
     })
 }
 
-/// Fill of a node under the Type scheme.
+/// Fill of a node under the Type scheme with an explicit palette.
 #[must_use]
-pub fn type_colour(table: &CategoryTable, snapshot: &Snapshot, id: NodeId) -> Rgb {
+pub fn type_fill(
+    palette: MapPalette,
+    table: &CategoryTable,
+    snapshot: &Snapshot,
+    id: NodeId,
+) -> Rgb {
     match snapshot.node(id).map(|node| node.kind()) {
-        Some(NodeKind::Dir) => DIRECTORY_COLOUR,
+        Some(NodeKind::Dir) => palette.directory,
         Some(_) => snapshot.name_bytes(id).map_or_else(
-            || category_colour(Category::Other),
-            |name| category_colour(table.category_of(name)),
+            || palette.category(Category::Other),
+            |name| palette.category(table.category_of(name)),
         ),
-        None => OTHER_CELL_COLOUR,
+        None => palette.other,
     }
 }
 
-/// Fill of a node under the Age scheme (ADR-0007 §7).
+/// Fill of a node under the Type scheme.
 #[must_use]
-pub fn age_fill(snapshot: &Snapshot, id: NodeId) -> Rgb {
+pub fn type_colour(table: &CategoryTable, snapshot: &Snapshot, id: NodeId) -> Rgb {
+    type_fill(MapPalette::dark(), table, snapshot, id)
+}
+
+/// Fill of a node under the Age scheme with an explicit palette (ADR-0007 §7).
+#[must_use]
+pub fn age_fill_with(palette: MapPalette, snapshot: &Snapshot, id: NodeId) -> Rgb {
     let Some(node) = snapshot.node(id) else {
-        return OTHER_CELL_COLOUR;
+        return palette.other;
     };
     if node.kind() == NodeKind::Dir {
         return snapshot
             .dir_age(id)
             .and_then(median_bucket)
-            .map_or(AGE_UNKNOWN_COLOUR, age_colour);
+            .map_or(palette.unknown_age, |bucket| palette.age_colour(bucket));
     }
-    node.mtime().map_or(AGE_UNKNOWN_COLOUR, |mtime| {
-        age_colour(age::bucket_of(age::age_seconds(
+    node.mtime().map_or(palette.unknown_age, |mtime| {
+        palette.age_colour(age::bucket_of(age::age_seconds(
             snapshot.reference_time(),
             mtime,
         )))
     })
 }
 
+/// Fill of a node under the Age scheme (ADR-0007 §7).
+#[must_use]
+pub fn age_fill(snapshot: &Snapshot, id: NodeId) -> Rgb {
+    age_fill_with(MapPalette::dark(), snapshot, id)
+}
+
+/// Fill of a cell under the Depth scheme with an explicit palette.
+#[must_use]
+pub fn depth_fill(palette: MapPalette, depth: u16) -> Rgb {
+    palette.depth_colour(depth)
+}
+
 /// Fill of a cell under the Depth scheme.
 #[must_use]
 pub fn depth_colour(depth: u16) -> Rgb {
-    let index = usize::from(depth) % DEPTH_COLOURS.len();
-    DEPTH_COLOURS
-        .get(index)
-        .copied()
-        .unwrap_or(OTHER_CELL_COLOUR)
+    depth_fill(MapPalette::dark(), depth)
+}
+
+/// Fill of a cell under `scheme` with an explicit palette.
+#[must_use]
+pub fn fill_with(
+    palette: MapPalette,
+    scheme: ColourScheme,
+    table: &CategoryTable,
+    snapshot: &Snapshot,
+    cell: &Cell<NodeId>,
+) -> Rgb {
+    if cell.kind == CellKind::Other || cell.node.is_none() {
+        return palette.other;
+    }
+    let Some(id) = cell.node else {
+        return palette.other;
+    };
+    match scheme {
+        ColourScheme::Type => type_fill(palette, table, snapshot, id),
+        ColourScheme::Age => age_fill_with(palette, snapshot, id),
+        ColourScheme::Depth => depth_fill(palette, cell.depth),
+    }
 }
 
 /// Fill of a cell under `scheme`.
@@ -626,17 +798,7 @@ pub fn fill(
     snapshot: &Snapshot,
     cell: &Cell<NodeId>,
 ) -> Rgb {
-    if cell.kind == CellKind::Other || cell.node.is_none() {
-        return OTHER_CELL_COLOUR;
-    }
-    let Some(id) = cell.node else {
-        return OTHER_CELL_COLOUR;
-    };
-    match scheme {
-        ColourScheme::Type => type_colour(table, snapshot, id),
-        ColourScheme::Age => age_fill(snapshot, id),
-        ColourScheme::Depth => depth_colour(cell.depth),
-    }
+    fill_with(MapPalette::dark(), scheme, table, snapshot, cell)
 }
 
 /// Tone shifts applied on top of a scheme fill (MAP-002).
@@ -1190,6 +1352,34 @@ mod tests {
                     "channel {got} strays from {base} for id {index}"
                 );
             }
+        }
+    }
+
+    // covers: MAP-002
+    #[test]
+    fn the_light_palette_differs_from_the_dark_one_in_every_scheme() {
+        let dark = MapPalette::dark();
+        let light = MapPalette::light();
+
+        assert_ne!(dark.directory, light.directory);
+        assert_ne!(dark.other, light.other);
+        assert_ne!(dark.unknown_age, light.unknown_age);
+        assert_ne!(dark.marked, light.marked);
+        assert_ne!(dark.incomplete, light.incomplete);
+        assert_ne!(dark.hover, light.hover);
+        for category in Category::ALL {
+            assert_ne!(
+                dark.category(category),
+                light.category(category),
+                "{} keeps the dark colour",
+                category.label()
+            );
+        }
+        for bucket in 0..BUCKET_COUNT {
+            assert_ne!(dark.age_colour(bucket), light.age_colour(bucket));
+        }
+        for depth in 0..8 {
+            assert_ne!(dark.depth_colour(depth), light.depth_colour(depth));
         }
     }
 }

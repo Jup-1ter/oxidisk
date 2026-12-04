@@ -559,6 +559,14 @@ pub enum Msg {
     ShortcutQuit,
     /// Shortcut help: show the shortcut list.
     ShortcutHelp,
+    /// App bar: the mounted-filesystem menu (T12.7).
+    Mounts,
+    /// Mount menu: the mount table could not be read.
+    MountsUnavailable,
+    /// Mount menu: the platform reports no usable mounts.
+    NoMounts,
+    /// Editable root path: type a path and press Enter to scan (T12.10).
+    RootPathHint,
 }
 
 /// Returns the English text of `msg`.
@@ -751,6 +759,10 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ShortcutMark => "Mark or unmark the selection",
         Msg::ShortcutQuit => "Quit",
         Msg::ShortcutHelp => "Show this help",
+        Msg::Mounts => "Mounts",
+        Msg::MountsUnavailable => "Could not read the mount table.",
+        Msg::NoMounts => "No mounted filesystems are available.",
+        Msg::RootPathHint => "Type a directory and press Enter to scan it",
 
         Msg::NoMarks => "No items are marked for deletion.",
         Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",
