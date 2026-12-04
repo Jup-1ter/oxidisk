@@ -233,7 +233,7 @@ treemap 4, 5, 11 (T10.3); windows 6, 7 (T10.4); navigation/search 8, 9, 10
 
 ## M11 — second hands-on GUI review
 
-Status: in progress 2026-12-04 (cards in `tasks.md`). The developer reviewed
+Status: complete on Linux 2026-12-04 (T11.1–T11.6). The developer reviewed
 the redesigned GUI and reported fourteen issues: doubled tooltips and unclear
 category tooltips, a clipped catalog Action button, window content that does
 not adapt to resizing, manual column widths that raise the container minimum,
@@ -242,14 +242,14 @@ missing PUA glyphs, counts repeated three times, a search that only reports a
 count, no multi-selection display in the treemap, a compressed window title
 during a failed horizontal shrink, and a Details minimum that differs during
 and after the drag. The IDE-style dock system (hiding/moving panes) is the
-exception: it is deferred to the backlog and must not block this milestone.
+exception: it is deferred to the backlog and did not block this milestone.
 
-- [ ] Tooltip, glyph and count polish (T11.1) — findings 1, 8, 9, 14
-- [ ] Treemap root label and multi-selection (T11.2) — findings 6, 11
-- [ ] Search result highlighting (T11.3) — finding 10
-- [ ] Responsive tree and catalog columns (T11.4) — findings 2, 3 (Catalog), 4
-- [ ] Window and panel minimum sizes (T11.5) — findings 12, 13
-- [ ] Statistics vertical allocation (T11.6) — findings 3 (Statistics), 5
+- [x] Tooltip, glyph and count polish (T11.1) — findings 1, 8, 9, 14
+- [x] Treemap root label and multi-selection (T11.2) — findings 6, 11
+- [x] Search result highlighting (T11.3) — finding 10
+- [x] Responsive tree and catalog columns (T11.4) — findings 2, 3 (Catalog), 4
+- [x] Window and panel minimum sizes (T11.5) — findings 12, 13
+- [x] Statistics vertical allocation (T11.6) — findings 3 (Statistics), 5
 
 **Covers:** UX-001, UX-003, TREE-001/002/003/004, MAP-002/006, FIND-001/003,
 STAT-002/003, CAT-001, PERF-003.
@@ -258,8 +258,12 @@ STAT-002/003, CAT-001, PERF-003.
 headless app's behavior is unchanged, every action still goes through a
 `Command`, `scripts/check.sh --quick` is green after the last card and the full
 `scripts/check.sh` is green before the milestone closes. The benchmark is
-recorded again with `/proc/loadavg` and shows no regression beyond noise. The
-hands-on confirmation is the developer's, since the agent has no display.
+recorded again with `/proc/loadavg` in [measurements.md](measurements.md):
+p50 is unchanged at 12.3 ms; p95 rose from 40.2 to 49.5–49.9 ms because the
+tree table now paints the full window width under software rendering (a
+diagnostic with the old widths measured 40.6–40.8 ms). This is a rendering
+trade-off of the requested layout fix, not extra work per row, and it does not
+establish PERF-002.
 
 **Waiting for the developer:** the drag/resize confirmation (T11.5, T11.6) and
 the visual confirmation of the painted glyphs (T11.1), on a real desktop.

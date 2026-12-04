@@ -73,6 +73,18 @@ T10.6 done 2026-12-03: `--bench` rerun after the redesign on the same protocol a
 
 No regression: the M4 runs were p50 12.8–13.1 ms and p95 41.9–45.2 ms, and this run landed slightly below them. The taller tree rows (24 pt, T10.6) do not change the cell count or the visible-row count, because the table stays virtualized. Software rendering still cannot meet 16 ms; PERF-002 still needs the G4 real-hardware run.
 
+## M11 — second hands-on GUI review benchmark
+
+T11.6 done 2026-12-04: `--bench` rerun after the review fixes on the M4/M10 protocol — `nix develop .#gui -c xvfb-run -s "-screen 0 1600x1000x24" cargo run --release -p disk-gui -- --bench`, 1600×1000 window, wgpu on Mesa **software rendering**, 1 000 000 synthetic nodes, 600 timed frames after 10 warm-up frames:
+
+| `/proc/loadavg` before → after | p50 | p95 | mean | p99 | max | cells | rows |
+|---|---|---|---|---|---|---|---|
+| 12.99 7.98 5.95 → 7.05 7.76 6.26 | 12.3 ms | 49.9 ms | 19.0 ms | 53.3 ms | 86.1 ms | 1706 | 262 143 |
+| 6.89 7.71 6.25 → 7.56 7.82 6.31 | 12.3 ms | 49.5 ms | 18.7 ms | 53.1 ms | 90.0 ms | 1706 | 262 143 |
+| 7.56 7.82 6.31 → 6.70 7.62 6.27 | 12.2 ms | 49.9 ms | 18.7 ms | 53.7 ms | 83.5 ms | 1706 | 262 143 |
+
+The median is unchanged against M10 (12.3 ms), but p95 rose from 40.2 to 49.5–49.9 ms. This is the tree table now filling the window width (T11.4, finding #4): the old fixed columns painted about 786 points of rows, the exact allocator paints the full 1 592, and software rasterisation of the additional text dominates the tail. A diagnostic build at T11.4 with the old 786-point widths restored measured p50 11.8–12.0, p95 40.6–40.8, mean 16.4, so the increase comes from the wider painted area, not from the width cache (`tree_widths` runs three times in a whole run, 0.9–6.8 ms each). On real hardware the layout fix is not expected to show this cost; PERF-002 still needs the G4 real-hardware run and these software-rendering numbers do not establish it.
+
 ## M9 — Packaging with the zstd system library (T9.3)
 
 T9.3 done 2026-12-03 (G5 approved): nixpkgs' Rust setup hook exports `ZSTD_SYS_USE_PKG_CONFIG=1`, so `zstd-sys` linked the system `libzstd` instead of its bundled copy. The package derivation now has `pkg-config` in `nativeBuildInputs`, `zstd.dev` in `buildInputs`, and `zstd` in the wrapper's runtime library path. `nix build .#default` succeeded (41 s check phase), the produced binary lists `libzstd.so.1` in `NEEDED`, and `nix flake check` plus the full `scripts/check.sh` are green on Linux x86_64.
