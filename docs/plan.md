@@ -282,8 +282,8 @@ layout core (T12.1), then fixes the sizing defects (T12.3), the filters
 once the core is in use. The rename to `oxidisk` (T12.9) touches the flake and
 needs the developer's merge approval.
 
-- [~] Space-distribution core (`Demand`, `distribute`, rounding, aggregation) — T12.1 (stretch-equal lands with T12.2)
-- [ ] Dock panels: hide, show and move panes — T12.2
+- [x] Space-distribution core (`Demand`, `distribute`, rounding, aggregation) — T12.1
+- [x] Dock panels: hide, show and move panes — T12.2
 - [x] Panel and table sizing defects — T12.3
 - [x] Size and time filters with units, range invariant and clear control — T12.4
 - [x] Focus strip, toolbar wrapping and resize highlight — T12.5

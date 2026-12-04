@@ -567,6 +567,18 @@ pub enum Msg {
     NoMounts,
     /// Editable root path: type a path and press Enter to scan (T12.10).
     RootPathHint,
+    /// Pane header: dock control (T12.2).
+    Dock,
+    /// Dock control: attach the pane to the left side.
+    DockLeft,
+    /// Dock control: attach the pane to the right side.
+    DockRight,
+    /// Dock control: attach the pane to the bottom.
+    DockBottom,
+    /// Dock control: show the pane in its own floating window.
+    DockFloating,
+    /// Dock control: close the pane.
+    DockClose,
 }
 
 /// Returns the English text of `msg`.
@@ -763,6 +775,12 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::MountsUnavailable => "Could not read the mount table.",
         Msg::NoMounts => "No mounted filesystems are available.",
         Msg::RootPathHint => "Type a directory and press Enter to scan it",
+        Msg::Dock => "Dock",
+        Msg::DockLeft => "Left edge",
+        Msg::DockRight => "Right edge",
+        Msg::DockBottom => "Bottom",
+        Msg::DockFloating => "Floating window",
+        Msg::DockClose => "Close pane",
 
         Msg::NoMarks => "No items are marked for deletion.",
         Msg::CannotReview => "The review cannot be opened while a scan or refresh is running.",

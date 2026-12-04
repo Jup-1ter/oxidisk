@@ -638,7 +638,10 @@ pub struct Gui {
     search: String,
     /// When the pending search text is sent to the app (FIND-001).
     search_deadline: Option<Instant>,
-    show_details: bool,
+    /// Dock position of the Tree View pane (T12.2).
+    tree: DockSlot,
+    /// Dock position of the Details pane (T12.2).
+    details: DockSlot,
     show_largest: bool,
     show_statistics: bool,
     /// Whether the known-locations catalog panel is open (CAT-001).
@@ -756,6 +759,125 @@ struct DialogState {
     future: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>,
 }
 
+/// Where a movable pane sits in the shell (T12.2).
+///
+/// The GUI owns this state and never writes it to the settings, so a restart
+/// starts from the default layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    /// The pane is closed; its last position is remembered for re-opening.
+    Hidden,
+    /// A column at the left edge.
+    Left,
+    /// A column at the right edge.
+    Right,
+    /// A row above the status bar, between the side columns.
+    Bottom,
+    /// A separate floating window.
+    Floating,
+}
+
+/// A dockable main pane (T12.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockPane {
+    Tree,
+    Details,
+}
+
+/// The two movable panes, in the fixed order they share a side (T12.2).
+const DOCK_PANES: [DockPane; 2] = [DockPane::Tree, DockPane::Details];
+
+/// Height of a pane docked at the bottom, in points (T12.2).
+const DOCK_BOTTOM_HEIGHT: f32 = 240.0;
+
+/// Smallest height of a pane docked at the bottom, in points (T12.2).
+const DOCK_MIN_HEIGHT: f32 = 96.0;
+
+/// Position and remembered position of one movable pane (T12.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DockSlot {
+    /// Current position.
+    dock: Dock,
+    /// Last position that was not [`Dock::Hidden`], used when re-opening.
+    last: Dock,
+}
+
+impl DockSlot {
+    /// A visible pane at `dock`.
+    const fn new(dock: Dock) -> Self {
+        Self { dock, last: dock }
+    }
+
+    /// A closed pane that re-opens at `last`.
+    const fn hidden(last: Dock) -> Self {
+        Self {
+            dock: Dock::Hidden,
+            last,
+        }
+    }
+
+    /// Whether the pane is rendered.
+    const fn shown(self) -> bool {
+        !matches!(self.dock, Dock::Hidden)
+    }
+
+    /// Moves the pane, remembering a position that can be restored.
+    const fn set(&mut self, dock: Dock) {
+        if !matches!(dock, Dock::Hidden) {
+            self.last = dock;
+        }
+        self.dock = dock;
+    }
+
+    /// Shows a hidden pane at its last position, or hides a visible one.
+    const fn toggle(&mut self) {
+        if self.shown() {
+            self.dock = Dock::Hidden;
+        } else {
+            self.dock = self.last;
+        }
+    }
+}
+
+/// The panes docked on `side`, in render order (T12.2).
+///
+/// Both panes on one side stack as two strips with the Tree View outermost;
+/// the order is fixed so a move never depends on the previous layout.
+fn docked_on(tree: Dock, details: Dock, side: Dock) -> impl Iterator<Item = DockPane> {
+    DOCK_PANES.into_iter().filter(move |pane| {
+        let dock = match pane {
+            DockPane::Tree => tree,
+            DockPane::Details => details,
+        };
+        dock == side
+    })
+}
+
+/// Pane-header dock control; returns the requested position (T12.2).
+fn dock_menu(ui: &mut egui::Ui, current: Dock) -> Option<Dock> {
+    let mut next = None;
+    let response = ui.menu_button("⋮", |ui| {
+        for (dock, label) in [
+            (Dock::Left, text::Msg::DockLeft),
+            (Dock::Right, text::Msg::DockRight),
+            (Dock::Bottom, text::Msg::DockBottom),
+            (Dock::Floating, text::Msg::DockFloating),
+        ] {
+            if ui.radio(current == dock, text::en(label)).clicked() {
+                next = Some(dock);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button(text::en(text::Msg::DockClose)).clicked() {
+            next = Some(Dock::Hidden);
+            ui.close();
+        }
+    });
+    response.response.on_hover_text(text::en(text::Msg::Dock));
+    next
+}
+
 /// Erases the distinct opaque types of the platform dialog futures (T10.2).
 fn dialog_future(
     future: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
@@ -797,7 +919,12 @@ impl Gui {
         let mut gui = Self {
             search: state.search.text.clone(),
             search_deadline: None,
-            show_details: !bench_mode,
+            tree: DockSlot::new(Dock::Left),
+            details: if bench_mode {
+                DockSlot::hidden(Dock::Right)
+            } else {
+                DockSlot::new(Dock::Right)
+            },
             show_largest: false,
             show_statistics: false,
             show_catalog: false,
@@ -867,12 +994,7 @@ impl eframe::App for Gui {
         self.handoff_window(&ctx);
         self.help_window(&ctx);
         self.status_bar(ui);
-        if self.show_details {
-            self.details_panel(ui);
-            self.request_details();
-        }
-        self.tree_panel(ui);
-        self.map_panel(ui);
+        self.dock_panels(ui, &ctx);
         if self.bench.is_some() {
             ctx.request_repaint();
         }
@@ -1086,8 +1208,9 @@ impl Gui {
             ShortcutAction::FocusTree => self.app.handle(Command::SetFocus(Pane::Tree)),
             ShortcutAction::FocusMap => self.app.handle(Command::SetFocus(Pane::Map)),
             ShortcutAction::ToggleDetails => {
-                self.show_details = !self.show_details;
-                if self.show_details {
+                let was_shown = self.details.shown();
+                self.details.toggle();
+                if !was_shown {
                     self.last_details = None;
                 }
             }
@@ -2423,9 +2546,14 @@ impl Gui {
 
                     theme::divider(ui);
                     theme::caption(ui, text::en(text::Msg::Panels));
-                    if theme::chip(ui, self.show_details, text::en(text::Msg::Details)).clicked() {
-                        self.show_details = !self.show_details;
-                        if self.show_details {
+                    if theme::chip(ui, self.tree.shown(), text::en(text::Msg::TreeView)).clicked() {
+                        self.tree.toggle();
+                    }
+                    if theme::chip(ui, self.details.shown(), text::en(text::Msg::Details)).clicked()
+                    {
+                        let was_shown = self.details.shown();
+                        self.details.toggle();
+                        if !was_shown {
                             self.last_details = None;
                         }
                     }
@@ -2594,12 +2722,8 @@ impl Gui {
             });
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one details panel: the header, path, notices and grid share its state"
-    )]
-    fn details_panel(&mut self, ui: &mut egui::Ui) {
-        let mut open = self.show_details;
+    /// Renders the Details pane docked at `side` (T12.2).
+    fn details_panel(&mut self, ui: &mut egui::Ui, side: Dock) {
         let tokens = theme::Tokens::of(ui.visuals());
         let ctx = ui.ctx().clone();
         let heading = text::en(text::Msg::Details);
@@ -2611,112 +2735,165 @@ impl Gui {
             text_width(&ctx, heading) + COLUMN_SPACING + TITLE_BAR_HEIGHT,
             TITLE_BAR_HEIGHT,
         );
-        // Leave room for the tree pane's own minimum, so the two minima always
-        // fit and the details pane can still be shrunk after it grew over the
-        // tree (T12.3, review #12).
+        // Leave room for the tree pane's own minimum when it is the left
+        // column and the details pane is docked right, so the two minima
+        // always fit and the details pane can still be shrunk after it grew
+        // over the tree (T12.3, review #12). Any other tree position either
+        // was rendered first or does not share the row.
         let tree_min = tree_min_width(
             &ctx,
             &table_columns(&self.app.state().settings.tree_columns),
         );
-        let max_width = (ui.available_width() - tree_min).max(min_size.x);
-        quiet_panel(
-            ui,
-            Panel::right("details")
+        let tree_reserves =
+            self.tree.shown() && self.details.dock == Dock::Right && self.tree.dock == Dock::Left;
+        let max_width = if tree_reserves {
+            (ui.available_width() - tree_min).max(min_size.x)
+        } else {
+            ui.available_width().max(min_size.x)
+        };
+        let mut next = None;
+        let panel = match side {
+            Dock::Left => Panel::left("details"),
+            Dock::Right => Panel::right("details"),
+            Dock::Bottom => Panel::bottom("details"),
+            Dock::Hidden | Dock::Floating => return,
+        };
+        let panel = match side {
+            Dock::Bottom => panel
                 .resizable(true)
-                .frame(theme::pane_frame(tokens))
+                .default_size(DOCK_BOTTOM_HEIGHT)
+                .min_size(DOCK_MIN_HEIGHT),
+            _ => panel
+                .resizable(true)
                 .default_size(320.0)
                 .min_size(min_size.x)
                 .max_size(max_width),
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(heading);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                let state = self.app.state();
-                let Some(node) = state.details.node else {
-                    ui.label(text::en(text::Msg::NoSelectionDetails));
-                    return;
-                };
-                if let Some(snapshot) = &state.snapshot
-                    && let Some(path) = snapshot.path(node)
+        };
+        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
+            next = self.details_contents(ui, true);
+        });
+        if let Some(dock) = next {
+            self.details.set(dock);
+        }
+    }
+
+    /// Renders the floating Details window (T12.2).
+    fn details_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut next = None;
+        egui::Window::new(text::en(text::Msg::Details))
+            .open(&mut open)
+            .resizable(true)
+            .default_size([320.0, 360.0])
+            .min_size([200.0, 120.0])
+            .show(ctx, |ui| {
+                next = self.details_contents(ui, false);
+            });
+        if let Some(dock) = next {
+            self.details.set(dock);
+        } else if !open {
+            self.details.set(Dock::Hidden);
+        }
+    }
+
+    fn details_contents(&self, ui: &mut egui::Ui, show_heading: bool) -> Option<Dock> {
+        let mut next = None;
+        ui.horizontal(|ui| {
+            if show_heading {
+                ui.heading(text::en(text::Msg::Details));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(dock) = dock_menu(ui, self.details.dock) {
+                    next = Some(dock);
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text(text::en(text::Msg::DockClose))
+                    .clicked()
                 {
-                    let path = path.display().to_string();
-                    ui.add_sized(
-                        [ui.available_width(), ui.spacing().interact_size.y],
-                        egui::Label::new(path.as_str())
-                            .truncate()
-                            .show_tooltip_when_elided(false),
-                    )
-                    .on_hover_text(path.as_str());
+                    next = Some(Dock::Hidden);
                 }
-                if state.details.loading {
-                    ui.spinner();
-                }
-                if state.details.stale {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        text::en(text::Msg::StaleDetails),
+            });
+        });
+        let state = self.app.state();
+        let Some(node) = state.details.node else {
+            ui.label(text::en(text::Msg::NoSelectionDetails));
+            return next;
+        };
+        if let Some(snapshot) = &state.snapshot
+            && let Some(path) = snapshot.path(node)
+        {
+            let path = path.display().to_string();
+            ui.add_sized(
+                [ui.available_width(), ui.spacing().interact_size.y],
+                egui::Label::new(path.as_str())
+                    .truncate()
+                    .show_tooltip_when_elided(false),
+            )
+            .on_hover_text(path.as_str());
+        }
+        if state.details.loading {
+            ui.spinner();
+        }
+        if state.details.stale {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                text::en(text::Msg::StaleDetails),
+            );
+        }
+        if let Some(error) = &state.details.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if let Some(details) = &state.details.details {
+            egui::Grid::new("details-grid")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    row(
+                        ui,
+                        text::en(text::Msg::Kind),
+                        text::entry_kind(details.kind).to_owned(),
                     );
-                }
-                if let Some(error) = &state.details.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                if let Some(details) = &state.details.details {
-                    egui::Grid::new("details-grid")
-                        .num_columns(2)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            row(
-                                ui,
-                                text::en(text::Msg::Kind),
-                                text::entry_kind(details.kind).to_owned(),
-                            );
-                            if self.app.is_package(node) {
-                                row(
-                                    ui,
-                                    text::en(text::Msg::Package),
-                                    text::en(text::Msg::Yes).to_owned(),
-                                );
-                            }
-                            row(
-                                ui,
-                                text::en(text::Msg::Apparent),
-                                format::bytes(details.apparent),
-                            );
-                            if let Some(allocated) = details.allocated {
-                                row(ui, text::en(text::Msg::Allocated), format::bytes(allocated));
-                            }
-                            if let Some(mode) = details.mode {
-                                row(ui, text::en(text::Msg::Mode), format!("{mode:o}"));
-                            }
-                            if let (Some(uid), Some(gid)) = (details.uid, details.gid) {
-                                row(ui, text::en(text::Msg::Owner), format!("{uid}:{gid}"));
-                            }
-                            if let Some(count) = details.link_count {
-                                row(ui, text::en(text::Msg::Links), count.to_string());
-                            }
-                            row_time(ui, text::Msg::Modified, details.mtime);
-                            row_time(ui, text::Msg::Created, details.birth);
-                            row_time(ui, text::Msg::Changed, details.ctime);
-                            if let Some(file_id) = details.file_id {
-                                row(ui, text::en(text::Msg::Identity), format!("{file_id:?}"));
-                            }
-                            if let Some(target) = &details.symlink_target {
-                                row(
-                                    ui,
-                                    text::en(text::Msg::Target),
-                                    target.display().to_string(),
-                                );
-                            }
-                        });
-                }
-            },
-        );
-        self.show_details = open;
+                    if self.app.is_package(node) {
+                        row(
+                            ui,
+                            text::en(text::Msg::Package),
+                            text::en(text::Msg::Yes).to_owned(),
+                        );
+                    }
+                    row(
+                        ui,
+                        text::en(text::Msg::Apparent),
+                        format::bytes(details.apparent),
+                    );
+                    if let Some(allocated) = details.allocated {
+                        row(ui, text::en(text::Msg::Allocated), format::bytes(allocated));
+                    }
+                    if let Some(mode) = details.mode {
+                        row(ui, text::en(text::Msg::Mode), format!("{mode:o}"));
+                    }
+                    if let (Some(uid), Some(gid)) = (details.uid, details.gid) {
+                        row(ui, text::en(text::Msg::Owner), format!("{uid}:{gid}"));
+                    }
+                    if let Some(count) = details.link_count {
+                        row(ui, text::en(text::Msg::Links), count.to_string());
+                    }
+                    row_time(ui, text::Msg::Modified, details.mtime);
+                    row_time(ui, text::Msg::Created, details.birth);
+                    row_time(ui, text::Msg::Changed, details.ctime);
+                    if let Some(file_id) = details.file_id {
+                        row(ui, text::en(text::Msg::Identity), format!("{file_id:?}"));
+                    }
+                    if let Some(target) = &details.symlink_target {
+                        row(
+                            ui,
+                            text::en(text::Msg::Target),
+                            target.display().to_string(),
+                        );
+                    }
+                });
+        }
+        next
     }
 
     fn request_details(&mut self) {
@@ -2730,75 +2907,175 @@ impl Gui {
         }
     }
 
-    fn tree_panel(&mut self, ui: &mut egui::Ui) {
+    /// Renders the movable panes in dock order around the central treemap
+    /// (T12.2).
+    ///
+    /// Right docks come first so a left or right tree reserves its minimum
+    /// before the details pane caps its own width (T12.3). Bottom panes then
+    /// sit between the columns and above the status bar.
+    fn dock_panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Right) {
+            self.docked_pane(pane, ui, Dock::Right);
+        }
+        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Left) {
+            self.docked_pane(pane, ui, Dock::Left);
+        }
+        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Bottom) {
+            self.docked_pane(pane, ui, Dock::Bottom);
+        }
+        self.map_panel(ui);
+        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Floating) {
+            self.floating_pane(pane, ctx);
+        }
+        if self.details.shown() {
+            self.request_details();
+        }
+    }
+
+    fn docked_pane(&mut self, pane: DockPane, ui: &mut egui::Ui, side: Dock) {
+        match pane {
+            DockPane::Tree => self.tree_panel(ui, side),
+            DockPane::Details => self.details_panel(ui, side),
+        }
+    }
+
+    fn floating_pane(&mut self, pane: DockPane, ctx: &egui::Context) {
+        match pane {
+            DockPane::Tree => self.tree_window(ctx),
+            DockPane::Details => self.details_window(ctx),
+        }
+    }
+
+    /// Renders the Tree View pane docked at `side` (T12.2).
+    fn tree_panel(&mut self, ui: &mut egui::Ui, side: Dock) {
         let mut commands = Vec::new();
         let tokens = theme::Tokens::of(ui.visuals());
         let ctx = ui.ctx().clone();
         let tree_columns = table_columns(&self.app.state().settings.tree_columns);
         let min_width = tree_min_width(&ctx, &tree_columns);
-        quiet_panel(
-            ui,
-            Panel::left("tree")
+        let mut next = None;
+        let panel = match side {
+            Dock::Left => Panel::left("tree"),
+            Dock::Right => Panel::right("tree"),
+            Dock::Bottom => Panel::bottom("tree"),
+            Dock::Hidden | Dock::Floating => return,
+        };
+        let panel = match side {
+            Dock::Bottom => panel
+                .resizable(true)
+                .default_size(DOCK_BOTTOM_HEIGHT)
+                .min_size(DOCK_MIN_HEIGHT),
+            _ => panel
                 .resizable(true)
                 .default_size(420.0)
-                .min_size(min_width)
-                .frame(theme::pane_frame(tokens)),
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(text::en(text::Msg::TreeView));
-                    if let Some(root) = self.app.state().view_root
-                        && ui
-                            .button(text::en(text::Msg::ExpandAll))
-                            .on_hover_text(text::en(text::Msg::ExpandAllHint))
-                            .clicked()
-                    {
-                        commands.push(Command::ExpandAll(root));
-                    }
-                    let columns = self.app.state().settings.tree_columns.clone();
-                    let order = columns.order();
-                    ui.menu_button(text::en(text::Msg::Columns), |ui| {
-                        for (index, &column) in order.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let mut visible = columns.is_visible(column);
-                                if ui.checkbox(&mut visible, column_meta(column).0).changed() {
-                                    commands.push(Command::SetColumnVisible { column, visible });
-                                }
-                                if ui
-                                    .add_enabled(
-                                        index > 0,
-                                        egui::Button::new(text::en(text::Msg::MoveColumnLeft)),
-                                    )
-                                    .clicked()
-                                {
-                                    commands.push(Command::MoveColumn { column, left: true });
-                                }
-                                if ui
-                                    .add_enabled(
-                                        index + 1 < order.len(),
-                                        egui::Button::new(text::en(text::Msg::MoveColumnRight)),
-                                    )
-                                    .clicked()
-                                {
-                                    commands.push(Command::MoveColumn {
-                                        column,
-                                        left: false,
-                                    });
-                                }
-                            });
-                        }
-                    });
-                    ui.label(text::rows(self.app.state().tree.rows().len()));
-                });
-                if self.app.state().snapshot.is_none() {
-                    ui.label(text::en(text::Msg::NoSnapshotHint));
-                    return;
-                }
-                self.tree_table(ui, &mut commands);
-            },
-        );
+                .min_size(min_width),
+        };
+        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
+            next = self.tree_contents(ui, &mut commands, true);
+        });
+        if let Some(dock) = next {
+            self.tree.set(dock);
+        }
         for command in commands {
             self.app.handle(command);
         }
+    }
+
+    /// Renders the floating Tree View window (T12.2).
+    fn tree_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut commands = Vec::new();
+        let mut next = None;
+        egui::Window::new(text::en(text::Msg::TreeView))
+            .open(&mut open)
+            .resizable(true)
+            .default_size([420.0, 420.0])
+            .min_size([160.0, 120.0])
+            .show(ctx, |ui| {
+                next = self.tree_contents(ui, &mut commands, false);
+            });
+        if let Some(dock) = next {
+            self.tree.set(dock);
+        } else if !open {
+            self.tree.set(Dock::Hidden);
+        }
+        for command in commands {
+            self.app.handle(command);
+        }
+    }
+
+    fn tree_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        commands: &mut Vec<Command>,
+        show_heading: bool,
+    ) -> Option<Dock> {
+        let mut next = None;
+        ui.horizontal(|ui| {
+            if show_heading {
+                ui.heading(text::en(text::Msg::TreeView));
+            }
+            if let Some(root) = self.app.state().view_root
+                && ui
+                    .button(text::en(text::Msg::ExpandAll))
+                    .on_hover_text(text::en(text::Msg::ExpandAllHint))
+                    .clicked()
+            {
+                commands.push(Command::ExpandAll(root));
+            }
+            let columns = self.app.state().settings.tree_columns.clone();
+            let order = columns.order();
+            ui.menu_button(text::en(text::Msg::Columns), |ui| {
+                for (index, &column) in order.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut visible = columns.is_visible(column);
+                        if ui.checkbox(&mut visible, column_meta(column).0).changed() {
+                            commands.push(Command::SetColumnVisible { column, visible });
+                        }
+                        if ui
+                            .add_enabled(
+                                index > 0,
+                                egui::Button::new(text::en(text::Msg::MoveColumnLeft)),
+                            )
+                            .clicked()
+                        {
+                            commands.push(Command::MoveColumn { column, left: true });
+                        }
+                        if ui
+                            .add_enabled(
+                                index + 1 < order.len(),
+                                egui::Button::new(text::en(text::Msg::MoveColumnRight)),
+                            )
+                            .clicked()
+                        {
+                            commands.push(Command::MoveColumn {
+                                column,
+                                left: false,
+                            });
+                        }
+                    });
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(dock) = dock_menu(ui, self.tree.dock) {
+                    next = Some(dock);
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text(text::en(text::Msg::DockClose))
+                    .clicked()
+                {
+                    next = Some(Dock::Hidden);
+                }
+                ui.label(text::rows(self.app.state().tree.rows().len()));
+            });
+        });
+        if self.app.state().snapshot.is_none() {
+            ui.label(text::en(text::Msg::NoSnapshotHint));
+            return next;
+        }
+        self.tree_table(ui, commands);
+        next
     }
 
     #[expect(
@@ -5231,5 +5508,47 @@ mod tests {
         let shown = table_columns(&columns);
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].0, TreeColumn::Name);
+    }
+
+    // covers: UX-001
+    #[test]
+    fn a_hidden_pane_reopens_where_it_was_docked() {
+        let mut slot = DockSlot::new(Dock::Right);
+        slot.set(Dock::Bottom);
+        slot.toggle();
+        assert!(!slot.shown());
+        slot.toggle();
+        assert_eq!(slot.dock, Dock::Bottom);
+        assert!(slot.shown());
+    }
+
+    // covers: UX-001
+    #[test]
+    fn closing_keeps_the_last_visible_position() {
+        let mut slot = DockSlot::new(Dock::Left);
+        slot.set(Dock::Floating);
+        slot.set(Dock::Hidden);
+        assert!(!slot.shown());
+        assert_eq!(slot.last, Dock::Floating);
+        slot.toggle();
+        assert_eq!(slot.dock, Dock::Floating);
+    }
+
+    // covers: UX-001
+    #[test]
+    fn panes_share_a_side_in_a_fixed_order() {
+        assert_eq!(
+            docked_on(Dock::Left, Dock::Left, Dock::Left).collect::<Vec<_>>(),
+            [DockPane::Tree, DockPane::Details]
+        );
+        assert_eq!(
+            docked_on(Dock::Bottom, Dock::Right, Dock::Right).collect::<Vec<_>>(),
+            [DockPane::Details]
+        );
+        assert_eq!(
+            docked_on(Dock::Floating, Dock::Right, Dock::Floating).collect::<Vec<_>>(),
+            [DockPane::Tree]
+        );
+        assert_eq!(docked_on(Dock::Hidden, Dock::Hidden, Dock::Left).count(), 0);
     }
 }

@@ -379,7 +379,7 @@ spec. The layout core comes first: the panel, table and window defects all
 reduce to it. Numbers in the cards are the finding numbers of that review.
 
 ### T12.1 Space-distribution core
-Status: doing — solver, rounding, main-axis and independent cross aggregation are in `crates/disk-gui/src/layout.rs` and already drive `column_widths` and `details_panel_min_size`; the stretch-equal policy lands with T12.2, its first consumer
+Status: done — 2026-12-04: `Demand`, the four-phase `distribute`, largest-remainder rounding and main/cross aggregation are in `crates/disk-gui/src/layout.rs` and drive `column_widths`, `details_panel_min_size` and the Statistics section heights. The docked panes are independent cross-axis columns, so the shell uses the independent cross policy; no shared stretch size is imposed, and a stretch-equal variant stays out until a container needs one.
 Needs: -
 Gate: -
 Crates: disk-gui
@@ -395,7 +395,7 @@ one and zero items, and `desired = 0`. Wire the existing `column_widths` and
 spec. Stop if: a requirement needs state between frames.
 
 ### T12.2 Dock panels
-Status: todo
+Status: done — 2026-12-04: Tree View and Details dock to the left edge, right edge, bottom or a floating window; every pane header has a dock menu and a close button, and the Panels chips reopen the last visible position. The shell renders right, left and bottom docks in a fixed order with the Tree View outermost when both share a side, then the treemap, then floating windows. Dock state lives only in the GUI and is never persisted. Statistics, Catalog and Largest remain windows.
 Needs: T12.1
 Gate: -
 Crates: disk-gui, disk-app

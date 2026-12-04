@@ -148,8 +148,9 @@ pub(crate) fn main_axis(items: &[Demand], gap: f32) -> Demand {
 
 /// Aggregates the demands of a container along its cross axis (spec §3).
 ///
-/// The container must fit the widest child. The stretch-equal policy of the
-/// spec arrives with the dock system, which is its first consumer.
+/// The container must fit the widest child; each child keeps its own cross
+/// size. That is the independent policy, which the dock panes use: every pane
+/// is its own resizable column, so no common stretch size is imposed.
 #[must_use]
 pub(crate) fn cross_axis(items: &[Demand]) -> Demand {
     let min = items.iter().map(|item| item.min).fold(0.0, f32::max);
