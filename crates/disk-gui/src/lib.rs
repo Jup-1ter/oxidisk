@@ -11,6 +11,7 @@ mod macos;
 pub mod platform;
 mod theme;
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -23,8 +24,8 @@ use disk_app::tree::percent_of_parent;
 use disk_app::{
     Action, AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HandoffConfirmation,
     HandoffOutcome, HiddenFilter, MAX_OLDER_THAN, Marks, Method, Metric, Order, Outcome, Pane,
-    Plan, PlanItem, Platform, Report, Review, Risk, Row, RuleMatch, ScanStatus, SearchTarget,
-    SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
+    Plan, PlanItem, Platform, Report, Review, Risk, Row, RuleMatch, ScanStatus, SearchState,
+    SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::diff::{DiffEntry, DiffEntryValues, DiffTotals, DirectoryDelta};
@@ -142,8 +143,12 @@ fn tree_cell(
     row: Row,
     is_package: bool,
     column: TreeColumn,
+    highlight: Option<Color32>,
     commands: &mut Vec<Command>,
 ) -> bool {
+    if let Some(fill) = highlight {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
+    }
     let id = row.id;
     let Some(node) = snapshot.node(id) else {
         return false;
@@ -251,6 +256,8 @@ pub struct Gui {
     last_tree_scroll: Option<NodeId>,
     /// Cached treemap mesh and header labels for one layout.
     mesh: Option<MeshCache>,
+    /// Cached search highlight for one layout and match set (FIND-003).
+    search_cache: Option<SearchCache>,
     /// Catalog rows of the installed snapshot, reused across frames (T10.4).
     catalog_cache: Option<CatalogCache>,
     /// Bounds of the last treemap layout, for the benchmark report.
@@ -283,6 +290,18 @@ struct MeshCache {
     pixels_per_point: f32,
     mesh: Arc<egui::Mesh>,
     labels: Vec<Shape>,
+}
+
+/// Cached search highlight of one layout and one match set (FIND-003).
+///
+/// Classifying every cell costs O(cells), so the shapes are built once per
+/// match set instead of once per frame; a frame only copies them.
+struct SearchCache {
+    layout: Arc<Layout<NodeId>>,
+    origin: Pos2,
+    accent: Color32,
+    matches: Vec<NodeId>,
+    shapes: Vec<Shape>,
 }
 
 /// Catalog rows of one snapshot, reused across frames (T10.4, CAT-001).
@@ -375,6 +394,7 @@ impl Gui {
             last_details: None,
             last_tree_scroll: None,
             mesh: None,
+            search_cache: None,
             catalog_cache: None,
             last_map_bounds: None,
             scripted_hover: None,
@@ -1924,6 +1944,7 @@ impl Gui {
         let (sort_column, sort_order) = state.tree.sort();
         let row_count = state.tree.rows().len();
         let primary = state.selection.primary();
+        let accent = ui.visuals().selection.bg_fill;
         let cleanup = self.app.cleanup_available();
         let scroll_to = primary
             .filter(|id| Some(*id) != self.last_tree_scroll)
@@ -2005,6 +2026,13 @@ impl Gui {
                     let is_dir = node.kind() == NodeKind::Dir;
                     let is_package = is_dir && self.app.is_package(id);
                     row.set_selected(state.selection.contains(id));
+                    let highlight = if state.search.is_match(id) {
+                        Some(with_alpha(accent, 60))
+                    } else if state.search.is_ancestor_of_match(id) {
+                        Some(with_alpha(accent, 22))
+                    } else {
+                        None
+                    };
                     let mut toggled = false;
                     for &(column, _, _) in &columns {
                         row.col(|ui| {
@@ -2015,6 +2043,7 @@ impl Gui {
                                 row_data,
                                 is_package,
                                 column,
+                                highlight,
                                 commands,
                             );
                         });
@@ -2134,17 +2163,65 @@ impl Gui {
         }
 
         let accent = ui.visuals().selection.bg_fill;
+        // Matched cells and the path to them are highlighted while a search
+        // is active (M11 review #10). Rebuilding the shapes costs O(cells) and
+        // happens only when the layout or the match set changes; copying them
+        // costs O(matches) per frame (PERF-003).
+        let matched = self
+            .app
+            .state()
+            .search
+            .matches
+            .as_ref()
+            .map(|set| set.nodes().to_vec())
+            .unwrap_or_default();
+        let stale_search = self.search_cache.as_ref().is_none_or(|cache| {
+            !Arc::ptr_eq(&cache.layout, &layout)
+                || cache.origin != rect.min
+                || cache.accent != accent
+                || cache.matches != matched
+        });
+        if stale_search {
+            let shapes = {
+                let search = &self.app.state().search;
+                search_highlight(&layout, rect.min, search, accent)
+            };
+            self.search_cache = Some(SearchCache {
+                layout: Arc::clone(&layout),
+                origin: rect.min,
+                accent,
+                matches: matched,
+                shapes,
+            });
+        }
+        if let Some(cache) = &self.search_cache {
+            painter.extend(cache.shapes.iter().cloned());
+        }
+
+        // Every selected node is visible in the treemap, not only the primary
+        // one (M11 review #11). The selection is painted over the cached mesh
+        // so a selection change never rebuilds it (PERF-003).
+        let selection = self.app.state().selection.ids();
         let primary = self.app.state().selection.primary();
-        if let Some(index) = primary.and_then(|id| layout.index_of(id)) {
-            draw_parent_highlight(&painter, &layout, rect.min, index, accent);
-            if let Some(cell) = layout.cell(index) {
+        let selected_fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 45);
+        for &id in selection {
+            if let Some(cell) = layout.index_of(id).and_then(|index| layout.cell(index)) {
+                painter.rect_filled(to_rect(rect.min, cell.rect).shrink(0.5), 0.0, selected_fill);
+            }
+        }
+        for &id in selection {
+            if let Some(cell) = layout.index_of(id).and_then(|index| layout.cell(index)) {
+                let width = if Some(id) == primary { 2.5 } else { 1.5 };
                 painter.rect_stroke(
                     to_rect(rect.min, cell.rect).shrink(0.5),
                     0.0,
-                    Stroke::new(2.5, accent),
+                    Stroke::new(width, accent),
                     StrokeKind::Inside,
                 );
             }
+        }
+        if let Some(index) = primary.and_then(|id| layout.index_of(id)) {
+            draw_parent_highlight(&painter, &layout, rect.min, index, accent);
         }
         if let Some(index) = hovered
             && Some(index) != primary.and_then(|id| layout.index_of(id))
@@ -3617,10 +3694,10 @@ fn build_mesh(
         if width < 40.0 {
             continue;
         }
-        let Some(name) = snapshot.name(id) else {
+        let Some(name) = cell_label(snapshot, id) else {
             continue;
         };
-        let name = name.to_string_lossy();
+        let name = name.as_ref();
         let max_chars = ((width - 4.0) / 6.0).max(1.0) as usize;
         let text: String = name.chars().take(max_chars).collect();
         let galley = painter.layout_no_wrap(text, FontId::proportional(10.0), label_colour);
@@ -3631,6 +3708,64 @@ fn build_mesh(
         ));
     }
     (Arc::new(mesh), labels)
+}
+
+/// The label of one treemap cell: the node name, with `/` for a scan root
+/// whose name is empty (M11 review #6).
+fn cell_label(snapshot: &Snapshot, id: NodeId) -> Option<Cow<'_, str>> {
+    match snapshot.name(id) {
+        Some(name) if !name.is_empty() => Some(name.to_string_lossy()),
+        _ if id == snapshot.root() => Some(Cow::Borrowed("/")),
+        _ => None,
+    }
+}
+
+/// A colour with the alpha of `color` replaced by `alpha`.
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+/// Highlight shapes for the active search: filled matches and faint outlines
+/// on their ancestors (FIND-001, FIND-003).
+///
+/// Returns an empty vector when no search is active. Callers cache the result
+/// because one call walks every cell.
+fn search_highlight(
+    layout: &Layout<NodeId>,
+    origin: Pos2,
+    search: &SearchState,
+    accent: Color32,
+) -> Vec<Shape> {
+    if !search.is_active() {
+        return Vec::new();
+    }
+    let fill = with_alpha(accent, 32);
+    let match_stroke = Stroke::new(1.5, accent);
+    let ancestor_stroke = Stroke::new(1.0, with_alpha(accent, 100));
+    let mut shapes = Vec::new();
+    for cell in layout.cells() {
+        let Some(id) = cell.node else {
+            continue;
+        };
+        let rect = to_rect(origin, cell.rect).shrink(0.5);
+        if search.is_match(id) {
+            shapes.push(Shape::rect_filled(rect, 0.0, fill));
+            shapes.push(Shape::rect_stroke(
+                rect,
+                0.0,
+                match_stroke,
+                StrokeKind::Inside,
+            ));
+        } else if search.is_ancestor_of_match(id) {
+            shapes.push(Shape::rect_stroke(
+                rect,
+                0.0,
+                ancestor_stroke,
+                StrokeKind::Inside,
+            ));
+        }
+    }
+    shapes
 }
 
 fn blend(from: Color32, to: Color32) -> Color32 {
@@ -3948,6 +4083,58 @@ mod tests {
             text::handoff(handoff.owner(), &handoff.argv(&row.path)),
             "Hand-off to npm: \"npm\" \"cache\" \"/scan/b/node_modules\""
         );
+    }
+
+    // covers: MAP-002, MAP-006
+    #[test]
+    fn an_unnamed_scan_root_is_labelled_with_a_slash() {
+        let mut builder =
+            SnapshotBuilder::new(PathBuf::from("/"), UNIX_EPOCH, Capabilities::default());
+        let root = push(
+            &mut builder,
+            None,
+            "",
+            NodeSpec {
+                subtree_len: 1,
+                kind: NodeKind::Dir,
+                ..NodeSpec::dir()
+            },
+        );
+        set_file_ids(&mut builder, &[root]);
+        let snapshot = builder.build().unwrap();
+        assert_eq!(cell_label(&snapshot, root).as_deref(), Some("/"));
+    }
+
+    // covers: FIND-001, FIND-003
+    #[test]
+    fn search_highlight_marks_matches_and_their_ancestors() {
+        let snapshot = catalog_snapshot();
+        let query = disk_core::find::Query {
+            name_substring: Some("Cargo".to_owned()),
+            ..disk_core::find::Query::default()
+        };
+        let set = disk_core::find::matches(&snapshot, &query);
+        assert_eq!(set.len(), 1);
+        let tree = disk_app::map::SnapshotTree::with_older_than(
+            &snapshot,
+            Metric::Allocated,
+            MAX_OLDER_THAN,
+        );
+        let layout = disk_treemap::layout(
+            &tree,
+            snapshot.root(),
+            LayoutRect::from_xywh(0.0, 0.0, 400.0, 300.0),
+            &disk_treemap::Lod::default(),
+        );
+        let mut search = SearchState {
+            text: "Cargo".to_owned(),
+            target: SearchTarget::Name,
+            matches: Some(set),
+        };
+        let shapes = search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE);
+        assert!(!shapes.is_empty());
+        search.matches = None;
+        assert!(search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE).is_empty());
     }
 
     // covers: STAT-003, UX-001

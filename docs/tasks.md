@@ -204,7 +204,7 @@ Tests cite UX-001, UX-003, STAT-002, TREE-001. Stop if: painting the dot
 inside `theme::status` would need a new dependency (it must not).
 
 ### T11.2 Treemap root label and multi-selection
-Status: todo
+Status: done — 2026-12-04: unnamed root labelled `/`, all selected cells painted over the cached mesh with a stronger primary stroke; `scripts/check.sh --quick` green
 Needs: T10.3
 Gate: -
 Crates: disk-gui, disk-app
@@ -226,7 +226,7 @@ selection change does not invalidate the layout. Stop if: showing all selected
 cells requires relayout or an O(cells) pass per frame.
 
 ### T11.3 Search results are highlighted
-Status: todo
+Status: done — 2026-12-04: matched rows and treemap cells get an accent fill/stroke and ancestor cells a faint outline, cached per match set so a frame costs O(matches); debounce/count kept; `scripts/check.sh --quick` green
 Needs: T10.5
 Gate: -
 Crates: disk-gui, disk-app
