@@ -132,10 +132,248 @@ fn column_meta(column: TreeColumn) -> (&'static str, f32) {
         .map_or(("", 50.0), |&(_, title, width)| (title, width))
 }
 
+/// Narrowest a table column may become in points (M11 review #4).
+const MIN_COLUMN_WIDTH: f32 = 40.0;
+
+/// Bounded number of rows sampled for a column's desired width.
+///
+/// The sample keeps the per-frame cost independent of the row count
+/// (TREE-003); it is only walked when the cached widths go stale.
+const WIDTH_SAMPLE: usize = 256;
+
+/// Cached desired and minimum widths of one table (M11 review #3/#4).
+struct WidthCache {
+    snapshot: Arc<Snapshot>,
+    row_count: usize,
+    columns: Vec<TreeColumn>,
+    desired: Vec<f32>,
+    at_least: Vec<f32>,
+}
+
+/// Width of `text` in the body font, in points.
+fn text_width(ctx: &egui::Context, text: &str) -> f32 {
+    let font = FontId::proportional(13.5);
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// Room a cell needs for `text`, including its horizontal padding.
+fn cell_width(ctx: &egui::Context, text: &str) -> f32 {
+    text_width(ctx, text) + 12.0
+}
+
+/// Room a header needs for `title`, including button padding.
+fn header_width(ctx: &egui::Context, title: &str) -> f32 {
+    text_width(ctx, title) + 16.0
+}
+
+/// Distributes `available` points across columns by desire (M11 review #3/#4).
+///
+/// The widths fill the available width exactly when the minimums allow it,
+/// keep a column that wants more room proportionally wider, and never go below
+/// its minimum. When even the minima do not fit, the minima win and the table
+/// overflows instead of squeezing a column into unreadable fragments.
+fn column_widths(available: f32, spacing: f32, desired: &[f32], at_least: &[f32]) -> Vec<f32> {
+    let count = desired.len().min(at_least.len());
+    if count == 0 {
+        return Vec::new();
+    }
+    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
+    let total = (available - gaps).max(0.0);
+    let mut widths = vec![0.0_f32; count];
+    let mut fixed = vec![false; count];
+    let mut remaining = total;
+    let mut free_desire: f32 = desired[..count]
+        .iter()
+        .copied()
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .sum();
+    loop {
+        if free_desire <= 0.0 || remaining <= 0.0 {
+            break;
+        }
+        let ratio = remaining / free_desire;
+        let mut changed = false;
+        for index in 0..count {
+            if fixed[index] {
+                continue;
+            }
+            let want = desired[index] * ratio;
+            if want < at_least[index] {
+                widths[index] = at_least[index];
+                fixed[index] = true;
+                remaining -= at_least[index];
+                free_desire -= desired[index].max(0.0);
+                changed = true;
+            }
+        }
+        if !changed {
+            for index in 0..count {
+                if !fixed[index] {
+                    widths[index] = desired[index] * ratio;
+                }
+            }
+            break;
+        }
+    }
+    for index in 0..count {
+        if widths[index] <= 0.0 {
+            widths[index] = at_least[index];
+        }
+    }
+    widths
+}
+
+/// Desired and minimum widths of the tree columns from a bounded row sample
+/// (TREE-001, TREE-003).
+fn tree_widths(
+    ctx: &egui::Context,
+    app: &App,
+    columns: &[(TreeColumn, &'static str, f32)],
+) -> (Vec<f32>, Vec<f32>) {
+    let state = app.state();
+    let mut desired: Vec<f32> = columns
+        .iter()
+        .map(|&(_, title, _)| header_width(ctx, title))
+        .collect();
+    let at_least: Vec<f32> = columns
+        .iter()
+        .map(|&(_, title, _)| header_width(ctx, title).max(MIN_COLUMN_WIDTH))
+        .collect();
+    let Some(snapshot) = state.snapshot.as_deref() else {
+        return (desired, at_least);
+    };
+    let row_count = state.tree.rows().len();
+    let stride = row_count.div_ceil(WIDTH_SAMPLE).max(1);
+    let mut index = 0;
+    let mut sampled = 0;
+    while index < row_count && sampled < WIDTH_SAMPLE {
+        let Some(row) = state.tree.rows_in(index..index + 1).first().copied() else {
+            break;
+        };
+        let Some(node) = snapshot.node(row.id) else {
+            index += stride;
+            continue;
+        };
+        let is_package = node.kind() == NodeKind::Dir && app.is_package(row.id);
+        for (slot, &(column, _, _)) in desired.iter_mut().zip(columns) {
+            let content = match column {
+                TreeColumn::Name => {
+                    let depth =
+                        u16::try_from(row.depth).map_or_else(|_| f32::from(u16::MAX), f32::from);
+                    let name = snapshot
+                        .name(row.id)
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    depth.mul_add(INDENT, text_width(ctx, &name))
+                }
+                TreeColumn::Type => text_width(
+                    ctx,
+                    if is_package {
+                        text::en(text::Msg::Package)
+                    } else {
+                        text::node_kind(node.kind())
+                    },
+                ),
+                TreeColumn::Allocated => text_width(ctx, &format::bytes(node.alloc_total())),
+                TreeColumn::Apparent => text_width(ctx, &format::bytes(node.apparent_total())),
+                TreeColumn::Percentage => {
+                    let percent = percent_of_parent(snapshot, row.id)
+                        .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%"));
+                    text_width(ctx, &percent)
+                }
+                TreeColumn::Files => text_width(ctx, &node.files().to_string()),
+                TreeColumn::Directories => text_width(ctx, &node.dirs().to_string()),
+                TreeColumn::Modified => {
+                    let modified = node
+                        .mtime()
+                        .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
+                    text_width(ctx, &modified)
+                }
+            };
+            *slot = slot.max(content + 12.0);
+        }
+        index += stride;
+        sampled += 1;
+    }
+    for (desired, at_least) in desired.iter_mut().zip(&at_least) {
+        *desired = desired.max(*at_least);
+    }
+    (desired, at_least)
+}
+
+/// Catalog table columns: title and minimum width (CAT-001).
+const fn catalog_columns() -> [(&'static str, f32); 7] {
+    [
+        (text::en(text::Msg::Rule), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::Path), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::Allocated), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::Apparent), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::ColumnPercentage), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::Risk), MIN_COLUMN_WIDTH),
+        (text::en(text::Msg::Action), MIN_COLUMN_WIDTH),
+    ]
+}
+
+/// The widest label the action cell may draw for `row` (CAT-001).
+fn catalog_action_label(row: &CatalogRow) -> String {
+    match &row.action {
+        Action::Mark => text::en(text::Msg::Unmark).to_owned(),
+        Action::Handoff(handoff) => {
+            format!("{} {}", text::en(text::Msg::HandOff), handoff.owner())
+        }
+    }
+}
+
+/// Desired and minimum widths of the catalog columns from a bounded sample
+/// (CAT-001).
+fn catalog_widths(ctx: &egui::Context, rows: &[CatalogRow], total: u64) -> (Vec<f32>, Vec<f32>) {
+    let columns = catalog_columns();
+    let mut desired: Vec<f32> = columns
+        .iter()
+        .map(|&(title, _)| header_width(ctx, title))
+        .collect();
+    let at_least: Vec<f32> = columns
+        .iter()
+        .map(|&(title, minimum)| header_width(ctx, title).max(minimum))
+        .collect();
+    let stride = rows.len().div_ceil(WIDTH_SAMPLE).max(1);
+    let mut index = 0;
+    let mut sampled = 0;
+    while index < rows.len() && sampled < WIDTH_SAMPLE {
+        let row = &rows[index];
+        let values = [
+            text::rule(&row.rule, &row.description),
+            row.path.display().to_string(),
+            format::bytes(row.allocated),
+            format::bytes(row.apparent),
+            format::percentage(Stats::percentage(row.allocated, total)),
+            text::risk(row.risk).to_owned(),
+            catalog_action_label(row),
+        ];
+        for (slot, value) in desired.iter_mut().zip(&values) {
+            *slot = slot.max(cell_width(ctx, value));
+        }
+        index += stride;
+        sampled += 1;
+    }
+    for (desired, at_least) in desired.iter_mut().zip(&at_least) {
+        *desired = desired.max(*at_least);
+    }
+    (desired, at_least)
+}
+
 /// Draws one tree-table cell (TREE-001, TREE-004).
 ///
 /// Returns whether the expand triangle was clicked; the row then skips its own
 /// selection handling.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row cell needs its model, snapshot, row, column and command sink"
+)]
 fn tree_cell(
     ui: &mut egui::Ui,
     tree: &TreeModel,
@@ -258,6 +496,10 @@ pub struct Gui {
     mesh: Option<MeshCache>,
     /// Cached search highlight for one layout and match set (FIND-003).
     search_cache: Option<SearchCache>,
+    /// Cached desired column widths of the tree table (M11 review #4).
+    tree_widths: Option<WidthCache>,
+    /// Cached desired column widths of the catalog table (M11 review #4).
+    catalog_widths: Option<WidthCache>,
     /// Catalog rows of the installed snapshot, reused across frames (T10.4).
     catalog_cache: Option<CatalogCache>,
     /// Bounds of the last treemap layout, for the benchmark report.
@@ -395,6 +637,8 @@ impl Gui {
             last_tree_scroll: None,
             mesh: None,
             search_cache: None,
+            tree_widths: None,
+            catalog_widths: None,
             catalog_cache: None,
             last_map_bounds: None,
             scripted_hover: None,
@@ -859,6 +1103,7 @@ impl Gui {
             return;
         }
         self.refresh_catalog_cache();
+        let widths = self.catalog_table_widths(ctx);
         let cleanup_available = self.app.cleanup_available();
         let marks = self.app.marks().clone();
         let mut commands = Vec::new();
@@ -871,7 +1116,7 @@ impl Gui {
             .default_width(820.0)
             .default_height(420.0)
             .show(ctx, |ui| {
-                let Some(cache) = cache else {
+                let (Some(cache), Some((desired, at_least))) = (cache, &widths) else {
                     ui.label(text::en(text::Msg::CatalogNoSnapshot));
                     return;
                 };
@@ -883,6 +1128,8 @@ impl Gui {
                     ui,
                     &cache.rows,
                     cache.total,
+                    desired,
+                    at_least,
                     cleanup_available,
                     &marks,
                     &mut commands,
@@ -920,6 +1167,31 @@ impl Gui {
             rows,
             total,
         });
+    }
+
+    /// Desired and minimum widths of the catalog columns, cached per snapshot
+    /// (M11 review #3/#4).
+    ///
+    /// The rows come from [`Self::catalog_cache`], so the sample only runs when
+    /// the snapshot or the row count changes, never per frame.
+    fn catalog_table_widths(&mut self, ctx: &egui::Context) -> Option<(Vec<f32>, Vec<f32>)> {
+        let cache = self.catalog_cache.as_ref()?;
+        let stale = self.catalog_widths.as_ref().is_none_or(|widths| {
+            !Arc::ptr_eq(&widths.snapshot, &cache.snapshot) || widths.row_count != cache.rows.len()
+        });
+        if stale {
+            let (desired, at_least) = catalog_widths(ctx, &cache.rows, cache.total);
+            self.catalog_widths = Some(WidthCache {
+                snapshot: Arc::clone(&cache.snapshot),
+                row_count: cache.rows.len(),
+                columns: Vec::new(),
+                desired,
+                at_least,
+            });
+        }
+        self.catalog_widths
+            .as_ref()
+            .map(|widths| (widths.desired.clone(), widths.at_least.clone()))
     }
 
     /// Shows the pending hand-off confirmation and its result (PKG-002).
@@ -1951,6 +2223,34 @@ impl Gui {
             .and_then(|id| state.tree.row_of(id));
 
         let columns = table_columns(&state.settings.tree_columns);
+        let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let spacing = ui.spacing().item_spacing.x;
+        let ctx = ui.ctx().clone();
+        let order: Vec<TreeColumn> = columns.iter().map(|&(column, _, _)| column).collect();
+        let snapshot = state.snapshot.clone();
+        let widths = if let Some(snapshot) = &snapshot {
+            let widths_stale = self.tree_widths.as_ref().is_none_or(|cache| {
+                !Arc::ptr_eq(&cache.snapshot, snapshot)
+                    || cache.row_count != row_count
+                    || cache.columns != order
+            });
+            if widths_stale {
+                let (desired, at_least) = tree_widths(&ctx, &self.app, &columns);
+                self.tree_widths = Some(WidthCache {
+                    snapshot: Arc::clone(snapshot),
+                    row_count,
+                    columns: order,
+                    desired,
+                    at_least,
+                });
+            }
+            self.tree_widths.as_ref().map_or_else(
+                || columns.iter().map(|&(_, _, width)| width).collect(),
+                |cache| column_widths(available_width, spacing, &cache.desired, &cache.at_least),
+            )
+        } else {
+            columns.iter().map(|&(_, _, width)| width).collect()
+        };
         let available_height = ui.available_height();
         let pane_rect = ui.max_rect();
         // The focus strip starts below the table header, so it can never draw
@@ -1959,12 +2259,11 @@ impl Gui {
         let modifiers = ui.input(|input| input.modifiers);
         let mut table = TableBuilder::new(ui)
             .id_salt("tree-table")
-            .resizable(true)
             .sense(Sense::click())
             .animate_scrolling(false)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for &(_, _, width) in &columns {
-            table = table.column(ExtraColumn::initial(width).at_least(40.0).clip(true));
+        for width in widths {
+            table = table.column(ExtraColumn::exact(width).clip(true));
         }
         let mut table = table.max_scroll_height(available_height);
         if let Some(row) = scroll_to {
@@ -2173,8 +2472,7 @@ impl Gui {
             .search
             .matches
             .as_ref()
-            .map(|set| set.nodes().to_vec())
-            .unwrap_or_default();
+            .map_or_default(|set| set.nodes().to_vec());
         let stale_search = self.search_cache.as_ref().is_none_or(|cache| {
             !Arc::ptr_eq(&cache.layout, &layout)
                 || cache.origin != rect.min
@@ -2989,41 +3287,37 @@ fn handoff_command(ui: &mut egui::Ui, confirmation: &HandoffConfirmation) {
 ///
 /// [`egui_extras::TableBuilder`] lays out only the visible rows, so scrolling a
 /// large match set does not rebuild the whole grid every frame (T10.4).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one catalog table needs its rows, totals, widths, marks and command sink"
+)]
 fn catalog_table(
     ui: &mut egui::Ui,
     rows: &[CatalogRow],
     total: u64,
+    desired: &[f32],
+    at_least: &[f32],
     cleanup_available: bool,
     marks: &Marks,
     commands: &mut Vec<Command>,
 ) {
+    let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let widths = column_widths(available_width, spacing, desired, at_least);
     let available_height = ui.available_height();
-    let table = TableBuilder::new(ui)
+    let mut table = TableBuilder::new(ui)
         .id_salt("catalog-table")
-        .resizable(true)
         .striped(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(ExtraColumn::initial(150.0).at_least(60.0).clip(true))
-        .column(ExtraColumn::remainder().clip(true))
-        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
-        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
-        .column(ExtraColumn::initial(80.0).at_least(50.0).clip(true))
-        .column(ExtraColumn::initial(90.0).at_least(60.0).clip(true))
-        .column(ExtraColumn::initial(150.0).at_least(80.0).clip(true))
-        .max_scroll_height(available_height);
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+    for width in widths {
+        table = table.column(ExtraColumn::exact(width).clip(true));
+    }
+    let table = table.max_scroll_height(available_height);
     table
         .header(HEADER_HEIGHT, |mut header| {
-            for title in [
-                text::Msg::Rule,
-                text::Msg::Path,
-                text::Msg::Allocated,
-                text::Msg::Apparent,
-                text::Msg::ColumnPercentage,
-                text::Msg::Risk,
-                text::Msg::Action,
-            ] {
+            for (title, _) in catalog_columns() {
                 header.col(|ui| {
-                    ui.strong(text::en(title));
+                    ui.strong(title);
                 });
             }
         })
@@ -3096,7 +3390,11 @@ fn catalog_action_cell(
                     Command::Mark(row.relative.clone()),
                 )
             };
-            if ui.button(label).on_hover_text(hint).clicked() {
+            if ui
+                .add(egui::Button::new(label).small())
+                .on_hover_text(hint)
+                .clicked()
+            {
                 commands.push(command);
             }
         }
@@ -3106,7 +3404,11 @@ fn catalog_action_cell(
         Action::Handoff(handoff) => {
             let label = format!("{} {}", text::en(text::Msg::HandOff), handoff.owner());
             let hint = text::handoff(handoff.owner(), &handoff.argv(&row.path));
-            if ui.button(label).on_hover_text(hint).clicked() {
+            if ui
+                .add(egui::Button::new(label).small())
+                .on_hover_text(hint)
+                .clicked()
+            {
                 // The app looks the rule up and derives the argv; the UI never
                 // passes a command (PKG-002).
                 commands.push(Command::RequestHandoff {
@@ -4132,9 +4434,30 @@ mod tests {
             matches: Some(set),
         };
         let shapes = search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE);
-        assert!(!shapes.is_empty());
+        assert_ne!(shapes.len(), 0);
         search.matches = None;
-        assert!(search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE).is_empty());
+        assert_eq!(
+            search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE).len(),
+            0
+        );
+    }
+
+    // covers: TREE-004, UX-001
+    #[test]
+    fn column_widths_fill_the_space_and_keep_wide_columns_wide() {
+        let widths = column_widths(400.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
+        let used: f32 = widths.iter().sum::<f32>() + 8.0;
+        assert!((used - 400.0).abs() < 0.5, "{widths:?} uses {used}");
+        assert!(widths[0] > widths[1], "{widths:?}");
+
+        let shrunk = column_widths(200.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
+        assert!(shrunk[0] > shrunk[1], "{shrunk:?}");
+
+        let floored = column_widths(100.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
+        assert!(floored.iter().all(|width| *width >= 40.0), "{floored:?}");
+
+        assert_eq!(column_widths(400.0, 0.0, &[], &[]).len(), 0);
+        assert!(column_widths(0.0, 8.0, &[10.0], &[40.0])[0] >= 40.0);
     }
 
     // covers: STAT-003, UX-001

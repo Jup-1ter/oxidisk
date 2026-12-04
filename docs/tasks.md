@@ -250,7 +250,7 @@ Tests cite FIND-001, FIND-003, TREE-002, MAP-006, PERF-003. Stop if: the
 matching ids cannot be reached from the GUI without new state in `disk-app`.
 
 ### T11.4 Responsive tree and catalog columns
-Status: todo
+Status: done — 2026-12-04: pure `column_widths` allocator (exact sum, minimum clamp, wide-stays-wide), desired widths sampled from 256 rows and cached per snapshot/order/theme/DPI, `.exact(width)` in the tree and catalog tables with manual resizing removed, compact Action button; `scripts/check.sh --quick` green
 Needs: T10.4
 Gate: -
 Crates: disk-gui, disk-app
