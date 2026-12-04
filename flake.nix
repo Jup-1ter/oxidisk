@@ -1,5 +1,5 @@
 {
-  description = "Disk Analyzer: explore disk usage and clean up safely";
+  description = "oxidisk: explore disk usage and clean up safely";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -75,7 +75,7 @@
         in
         {
           default = rustPlatform.buildRustPackage {
-            pname = "disk-analyzer";
+            pname = "oxidisk";
             version = "0.0.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -102,11 +102,11 @@
             # libraries are not recorded as ELF dependencies; the wrapper makes
             # them resolvable outside a dev shell (only Linux needs this).
             postInstall = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              install -Dm644 ${./packaging/disk-analyzer.desktop} \
-                $out/share/applications/disk-analyzer.desktop
-              install -Dm644 ${./packaging/disk-analyzer.svg} \
-                $out/share/icons/hicolor/scalable/apps/disk-analyzer.svg
-              wrapProgram $out/bin/disk-analyzer \
+              install -Dm644 ${./packaging/oxidisk.desktop} \
+                $out/share/applications/oxidisk.desktop
+              install -Dm644 ${./packaging/oxidisk.svg} \
+                $out/share/icons/hicolor/scalable/apps/oxidisk.svg
+              wrapProgram $out/bin/oxidisk \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (guiRuntimeLibs pkgs)} \
                 --prefix PATH : ${pkgs.lib.makeBinPath (guiRuntimeBins pkgs)}
             '';
@@ -116,7 +116,7 @@
                 mit
                 asl20
               ];
-              mainProgram = "disk-analyzer";
+              mainProgram = "oxidisk";
             };
           };
         }
@@ -128,7 +128,7 @@
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/disk-analyzer";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/oxidisk";
         };
       });
 

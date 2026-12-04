@@ -499,7 +499,7 @@ the theme tokens, so switching the theme recolours the map without changing the
 layout or the scheme selection.
 
 ### T12.9 Rename the application to oxidisk
-Status: todo
+Status: done — 2026-12-04: the user-facing binary, Nix package, desktop entry, icon, window title, snapshot filter, benchmark report name, README and install guide are `oxidisk`; `programs.disk-analyzer` became `programs.oxidisk` in both modules. Crate names, `APP_DIR` and other internal identifiers stay unchanged. Prepared on `work/T12.9` for the G5 merge approval.
 Needs: -
 Gate: G5
 Crates: flake.nix, packaging/, disk-gui, docs/install.md, README.md

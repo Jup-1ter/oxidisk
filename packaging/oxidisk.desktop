@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Disk Analyzer
+Name=oxidisk
 GenericName=Disk Usage Analyzer
 Comment=Explore disk usage and clean up safely
-Exec=disk-analyzer
-Icon=disk-analyzer
+Exec=oxidisk
+Icon=oxidisk
 Terminal=false
 Categories=System;FileTools;Utility;
 Keywords=disk;usage;space;cleanup;treemap;

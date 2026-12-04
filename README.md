@@ -1,8 +1,8 @@
-# Disk Analyzer
+# oxidisk
 
 A desktop application to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. Target: Linux (FHS and NixOS); macOS is suspended (ADR-0016).
 
-Status: Linux MVP in progress. The scanner, the CLI, the read-only explorer GUI (`disk-analyzer`) and the cleanup flow work on Linux; packaging and desktop integration are in progress.
+Status: Linux MVP in progress. The scanner, the CLI, the read-only explorer GUI (`oxidisk`) and the cleanup flow work on Linux; packaging and desktop integration are in progress.
 
 - Installation: [docs/install.md](docs/install.md)
 - Requirements: [docs/spec.md](docs/spec.md)

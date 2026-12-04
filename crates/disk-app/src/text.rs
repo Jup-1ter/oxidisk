@@ -19,7 +19,7 @@ use crate::theme::Theme;
 use crate::{HiddenFilter, Risk, SearchTarget};
 
 /// Product name: the window title and the macOS application menu.
-pub const APP_NAME: &str = "Disk Analyzer";
+pub const APP_NAME: &str = "oxidisk";
 
 /// A fixed user-facing message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -654,7 +654,7 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ExportSnapshotJsonHint => "Export the current snapshot to a JSON file",
         Msg::ExportSnapshotCsv => "Export CSV…",
         Msg::ExportSnapshotCsvHint => "Export the current snapshot to a CSV file",
-        Msg::SnapshotFileFilter => "Disk Analyzer snapshot",
+        Msg::SnapshotFileFilter => "oxidisk snapshot",
         Msg::SnapshotFileName => "scan.dascan",
         Msg::JsonFileFilter => "JSON",
         Msg::JsonFileName => "scan.json",

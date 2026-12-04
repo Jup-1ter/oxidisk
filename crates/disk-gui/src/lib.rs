@@ -3477,7 +3477,7 @@ impl Gui {
                 run.observe(cells, self.app.state().tree.rows().len());
                 let size = ctx.content_rect().size();
                 if let Err(error) = run.write_report([size.x, size.y]) {
-                    eprintln!("disk-analyzer: cannot write the benchmark report: {error}");
+                    eprintln!("oxidisk: cannot write the benchmark report: {error}");
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {

@@ -290,7 +290,7 @@ needs the developer's merge approval.
 - [x] Keyboard shortcuts and help — T12.6
 - [x] Mount point navigation — T12.7
 - [x] Theme-aware treemap palette — T12.8
-- [ ] Rename to `oxidisk` — T12.9
+- [x] Rename to `oxidisk` — T12.9
 - [x] Editable root path — T12.10
 
 **Covers:** UX-001, UX-003, TREE-001/003/004, MAP-002/005/008, FIND-002/003,
