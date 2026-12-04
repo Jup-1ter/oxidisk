@@ -2,9 +2,9 @@
 
 The roadmap: goals, exit criteria and the focus of the moment. Requirements live in [spec.md](spec.md), design in [architecture.md](architecture.md), task state in [tasks.md](tasks.md), numbers in [measurements.md](measurements.md).
 
-## Current focus (2026-12-03)
+## Current focus (2026-12-04)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off) and M8 (persistence, export, comparison) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. M10 (GUI redesign from the developer's hands-on review) is the current focus. The order of cards is the order in `tasks.md`; the coordinator picks the next one with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison) and M10 (GUI redesign) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. M11 (the second hands-on GUI review) is the current focus; its cards are in `tasks.md` and the order there is the order the coordinator picks with `scripts/status.sh`.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
@@ -231,7 +231,45 @@ M10). Findings and cards: design/shell 1, 12 (T10.1); dialogs 2, 3 (T10.2);
 treemap 4, 5, 11 (T10.3); windows 6, 7 (T10.4); navigation/search 8, 9, 10
 (T10.5); tree rendering 11, 13 (T10.6).
 
+## M11 — second hands-on GUI review
+
+Status: in progress 2026-12-04 (cards in `tasks.md`). The developer reviewed
+the redesigned GUI and reported fourteen issues: doubled tooltips and unclear
+category tooltips, a clipped catalog Action button, window content that does
+not adapt to resizing, manual column widths that raise the container minimum,
+statistics tables without their own vertical scroll, an unnamed treemap root,
+missing PUA glyphs, counts repeated three times, a search that only reports a
+count, no multi-selection display in the treemap, a compressed window title
+during a failed horizontal shrink, and a Details minimum that differs during
+and after the drag. The IDE-style dock system (hiding/moving panes) is the
+exception: it is deferred to the backlog and must not block this milestone.
+
+- [ ] Tooltip, glyph and count polish (T11.1) — findings 1, 8, 9, 14
+- [ ] Treemap root label and multi-selection (T11.2) — findings 6, 11
+- [ ] Search result highlighting (T11.3) — finding 10
+- [ ] Responsive tree and catalog columns (T11.4) — findings 2, 3 (Catalog), 4
+- [ ] Window and panel minimum sizes (T11.5) — findings 12, 13
+- [ ] Statistics vertical allocation (T11.6) — findings 3 (Statistics), 5
+
+**Covers:** UX-001, UX-003, TREE-001/002/003/004, MAP-002/006, FIND-001/003,
+STAT-002/003, CAT-001, PERF-003.
+
+**Exit:** findings 1–6 and 8–14 of the 2026-12-04 review are gone, the
+headless app's behavior is unchanged, every action still goes through a
+`Command`, `scripts/check.sh --quick` is green after the last card and the full
+`scripts/check.sh` is green before the milestone closes. The benchmark is
+recorded again with `/proc/loadavg` and shows no regression beyond noise. The
+hands-on confirmation is the developer's, since the agent has no display.
+
+**Waiting for the developer:** the drag/resize confirmation (T11.5, T11.6) and
+the visual confirmation of the painted glyphs (T11.1), on a real desktop.
+
 ## Backlog (unscheduled)
+
+IDE-style dock system: hide, show and move panes (at least Tree View and
+Details), as requested in the 2026-12-04 review (#7). Parallel-only work: it
+must never block another card, and it needs its own design discussion before a
+card is written.
 
 Duplicate finder (DUP-001) · custom actions (ACT-001) · bookmarks (BM-001) · remote scan (REMOTE-001) · Empty Trash action (decide after M5 feedback) · Windows/FreeBSD backends · CI with a macOS runner · notarization · Nix-specific catalog entries (CAT-003).
 

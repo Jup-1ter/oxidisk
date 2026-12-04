@@ -167,6 +167,170 @@ Stable row and header metrics; no clipped glyphs or fragments while scrolling
 a fully expanded tree (#11), and no focus outline overlapping column titles
 (#13). Keep the table virtualized. (TREE-001/003)
 
+## M11 — second hands-on GUI review
+
+The developer's second review of the redesigned GUI (2026-12-04) found
+fourteen issues. Every card here is a defect fix or a small, explicitly
+requested interaction change; the headless `disk-app` behavior stays the same.
+Finding numbers below refer to that review; the IDE-style dock system (#7) is
+not a card, it is in the `plan.md` backlog and must never block these cards.
+
+### T11.1 Tooltip, glyph and count polish
+Status: todo
+Needs: T10.1
+Gate: -
+Crates: disk-gui, disk-app
+
+Findings #1, #8, #9, #14.
+
+- Catalog Rule and Path cells and the Largest list show two hover tooltips:
+  `Label::truncate()` already adds the full elided text, and we add a second
+  one. Use `.show_tooltip_when_elided(false)` wherever a different tooltip is
+  wanted. In the Largest list keep exactly one tooltip that carries both the
+  size and the full path; in the catalog keep the rule description and the
+  full path respectively.
+- The Categories/Extensions rows show a tooltip in the Statistics window that
+  only repeats the path (or, for Executables, a second tooltip that repeats the
+  label). It must say what it is — the largest file of that row — with one
+  tooltip: `Largest file: <path>`.
+- Files/directories/errors are printed three times: navigation bar, treemap
+  pane heading and status bar. Keep only the status bar.
+- `●` (U+25CF), `▾` (U+25BE) and `█` (U+2588) are absent from every bundled
+  face (probe in `docs/measurements.md`, M10). Paint the status dot and the
+  histogram bar; drop `▾` from the Snapshot menu label. Tests assert that no
+  user-facing string uses those code points.
+
+Tests cite UX-001, UX-003, STAT-002, TREE-001. Stop if: painting the dot
+inside `theme::status` would need a new dependency (it must not).
+
+### T11.2 Treemap root label and multi-selection
+Status: todo
+Needs: T10.3
+Gate: -
+Crates: disk-gui, disk-app
+
+Findings #6, #11.
+
+- The root cell has no label when the snapshot root has no name; label it `/`
+  (the snapshot path of the root is always `/`).
+- Only the primary cell is stroked; secondary selected cells show nothing even
+  though multi-selection works elsewhere. Paint every selected id.
+- `build_mesh` deliberately skips `Overlay::Selection` because the cached mesh
+  must not depend on the selection (PERF-003). Keep it that way: paint the
+  selection in a separate pass from `map_contents` over the selected ids,
+  O(selected) per frame, and keep the primary cell distinguishable from the
+  rest with a stronger stroke. Do not add the selection to the `MeshCache` key.
+
+Tests cite MAP-002, MAP-006, PERF-003; keep the existing assertion that a
+selection change does not invalidate the layout. Stop if: showing all selected
+cells requires relayout or an O(cells) pass per frame.
+
+### T11.3 Search results are highlighted
+Status: todo
+Needs: T10.5
+Gate: -
+Crates: disk-gui, disk-app
+
+Finding #10.
+
+Search currently only reports a count. Highlight what matched:
+
+- Tree view: matched rows get the accent background; rows that are ancestors
+  of a match get a subtler marker so the path to the match is visible. Use the
+  existing `SearchState::is_match` / `is_ancestor_of_match` instead of testing
+  paths again per row.
+- Treemap: matched leaves and containers are visibly marked. Reuse the overlay
+  paint pass (an accent stroke or tint on the selected/marked cells) and do not
+  rebuild the layout.
+- Keep the 250 ms debounce, the spinner and the count; search and filters must
+  not mutate the snapshot (FIND-003). Cost per frame must be O(matches), not
+  O(nodes).
+
+Tests cite FIND-001, FIND-003, TREE-002, MAP-006, PERF-003. Stop if: the
+matching ids cannot be reached from the GUI without new state in `disk-app`.
+
+### T11.4 Responsive tree and catalog columns
+Status: todo
+Needs: T10.4
+Gate: -
+Crates: disk-gui, disk-app
+
+Findings #2, #3 (Catalog part), #4.
+
+The fixed `ExtraColumn::initial` widths add up to the table's minimum width, so
+the container (window or panel) can only shrink by shrinking every column by
+hand. Pin the table to its container instead:
+
+- Add a pure allocator in `disk-gui`: given the available width, the item
+  spacing, each column's desired width and its minimum, return widths that fill
+  the available width exactly, never go below a minimum, and keep a column that
+  needs more space proportionally wider than one that does not. Unit-test the
+  exact sum, the minimum clamp, wide-stays-wide and degenerate/zero widths.
+- Desired width comes from the rendered content, sampled with a bounded cap
+  (for example 256 rows) and cached per snapshot generation in `Gui`, so the
+  per-frame cost stays independent of the row count (TREE-003). Recompute on
+  snapshot, column order/visibility, theme and DPI changes.
+- Use `.exact(width)` in the tree and catalog tables. Manual column resizing is
+  removed (it was the source of the minimum); column order and visibility stay
+  (TREE-004).
+- Make the catalog Action button compact enough to fit the row height (#2) and
+  truncate long cell text instead of letting it raise the minimum.
+
+Tests cite TREE-001, TREE-003, TREE-004, CAT-001, UX-001. Stop if: egui_extras
+0.37 cannot express exact widths that add up to the available width without a
+scrollbar (the allocator must then include the scrollbar width).
+
+### T11.5 Window and panel minimum sizes
+Status: todo
+Needs: T11.4
+Gate: -
+Crates: disk-gui
+
+Findings #12, #13.
+
+- The Statistics and Catalog windows and the Details side panel have no
+  minimum size. Dragging the left/top edge or a corner below the content makes
+  the title bar compress, and on release the window snaps back (#12); the
+  Details drag can go well below the size it settles at (#13).
+- Compute each minimum from its content (chrome plus the column minima for a
+  table, the details block's own minimum otherwise) and enforce exactly that
+  minimum with `Window::min_size` / `SidePanel::min_size`, so the size reached
+  during the drag equals the size after release.
+- Long details paths and labels must truncate or wrap instead of silently
+  raising the minimum when a file is selected; the minimum must not depend on
+  which node is shown.
+
+Test the pure minimum-size computation; the drag itself is the developer's
+hands-on confirmation (the agent has no display). Cite UX-001, STAT-002,
+CAT-001.
+
+### T11.6 Statistics vertical allocation
+Status: todo
+Needs: T11.4
+Gate: -
+Crates: disk-gui
+
+Finding #5.
+
+T10.4 wrapped the whole Statistics window in one scroll area: the tables lost
+their own vertical scrollbars and stretch to the full window width, so the
+lower sections are pushed out of view. Give the window back a bounded layout:
+
+- Add a pure allocator that distributes the window's free height across the
+  statistics sections by desired height (header plus rows × row height), with a
+  per-section minimum of header plus one row, and returns any overflow that
+  must be handled by the outer fallback.
+- Each table gets its own `ScrollArea::max_height(allocated)` with a visible
+  vertical scrollbar; its header stays in view while the rows scroll, and a
+  table with more rows gets more height than one with few.
+- Use the full window width for the tables (the T11.4 allocator also applies to
+  the statistics columns) and drop the single outer scroll area, or keep it
+  only as the fallback when even the minima do not fit the window minimum.
+  Resizing the window vertically must redistribute the tables, not clip them.
+
+Tests cite STAT-002, STAT-003, UX-001. Stop if: nested scroll areas change the
+existing navigation behavior of a statistics row.
+
 ## Done
 
 Commit hashes are from the experiment card log (M1–M2) and the commit subjects (M4). Plan and measurements: `docs/plan.md`, `docs/measurements.md`.
