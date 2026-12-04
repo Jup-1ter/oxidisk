@@ -39,23 +39,29 @@
       # directly) on Linux.
       guiRuntimeLibs =
         pkgs:
-        pkgs.lib.optionals pkgs.stdenv.isLinux (
+        pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
           with pkgs;
           [
             wayland
             libxkbcommon
             vulkan-loader
             libGL
-            xorg.libX11
-            xorg.libXcursor
-            xorg.libXi
-            xorg.libXrandr
-            xorg.libxcb
+            libx11
+            libxcursor
+            libxi
+            libxrandr
+            libxcb
             fontconfig
             freetype
             zstd
+            # rfd loads libdbus with dlopen for the XDG desktop portal (T9.5).
+            dbus
           ]
         );
+
+      # Runtime programs the GUI calls by name: rfd falls back to zenity when
+      # the desktop portal is unavailable (T9.5).
+      guiRuntimeBins = pkgs: pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.zenity ];
     in
     {
       packages = forAllSystems (
@@ -80,7 +86,11 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.makeWrapper ] ++ [
+            # The package is installed, not a CI gate: the full test suite runs
+            # in scripts/check.sh. Skipping it here avoids compiling test
+            # targets on weak machines (T9.6).
+            doCheck = false;
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ] ++ [
               pkgs.pkg-config
             ];
             # The Rust setup hook exports ZSTD_SYS_USE_PKG_CONFIG=1, so
@@ -91,13 +101,14 @@
             # wgpu and winit dlopen the graphics stack at run time, so the
             # libraries are not recorded as ELF dependencies; the wrapper makes
             # them resolvable outside a dev shell (only Linux needs this).
-            postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            postInstall = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               install -Dm644 ${./packaging/disk-analyzer.desktop} \
                 $out/share/applications/disk-analyzer.desktop
               install -Dm644 ${./packaging/disk-analyzer.svg} \
                 $out/share/icons/hicolor/scalable/apps/disk-analyzer.svg
               wrapProgram $out/bin/disk-analyzer \
-                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (guiRuntimeLibs pkgs)}
+                --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (guiRuntimeLibs pkgs)} \
+                --prefix PATH : ${pkgs.lib.makeBinPath (guiRuntimeBins pkgs)}
             '';
             meta = {
               description = "Explore disk usage and clean up safely";
@@ -110,6 +121,9 @@
           };
         }
       );
+
+      nixosModules.default = import ./nix/nixos.nix self;
+      homeManagerModules.default = import ./nix/home-manager.nix self;
 
       apps = forAllSystems (pkgs: {
         default = {
@@ -161,7 +175,7 @@
           # shell has no C toolchain for. zstd-sys then asks pkg-config for the
           # host library metadata instead of compiling its bundled C sources;
           # clippy never links, so the Rust code is still checked (testing.md §8).
-          crossLint = pkgs.lib.optionals pkgs.stdenv.isLinux [
+          crossLint = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             pkgs.pkg-config
             pkgs.zstd.dev
           ];
@@ -169,7 +183,7 @@
         {
           default = pkgs.mkShell {
             packages = common ++ crossLint;
-            shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
               export PKG_CONFIG_PATH="${pkgs.zstd.dev}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
             '';
           };
@@ -179,7 +193,7 @@
             packages =
               common
               ++ [ pkgs.pkg-config ]
-              ++ pkgs.lib.optionals pkgs.stdenv.isLinux (
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
                 with pkgs;
                 [
                   xvfb-run
@@ -188,7 +202,7 @@
                   imagemagick
                   wayland.dev
                   libxkbcommon.dev
-                  xorg.libxcb.dev
+                  libxcb.dev
                   fontconfig.dev
                   freetype.dev
                   alsa-lib.dev

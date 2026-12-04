@@ -92,6 +92,47 @@ Crates: flake.nix
 `nix flake check` is red on Linux while `cargo`/`clippy`/tests are green. Fix
 the package derivation only; do not weaken the dev shell or the cross clippy.
 
+### T9.4 NixOS and Home Manager modules
+Status: done — 2026-12-04: `nix/nixos.nix` and `nix/home-manager.nix` expose `nixosModules.default`/`homeManagerModules.default` with `programs.disk-analyzer.enable`/`.package`; `docs/install.md` documents both; both modules checked with `lib.evalModules` (enabled adds the package, disabled adds nothing; `builtins.getFlake` hangs in the agent sandbox, so a full `nixosSystem` evaluation was not run); G5 approved by the developer's request
+Needs: T9.1, T9.3
+Gate: G5
+Crates: flake.nix, nix/, docs/install.md
+
+The package is runnable, but a NixOS or Home Manager user has to wire the flake
+input and `environment.systemPackages`/`home.packages` by hand. Add a
+`nixosModules.default` and a `homeManagerModules.default` with one option
+namespace, `programs.disk-analyzer.enable` and `.package`, defaulting to the
+flake's package for the current system. The modules only install the package;
+they do not enable portals or desktop services. Document both imports in
+`docs/install.md`.
+
+### T9.5 File-dialog runtime and flake hygiene
+Status: done — 2026-12-04: `dbus` in the wrapper's `LD_LIBRARY_PATH` and `zenity` in its `PATH`, `stdenv.isLinux` replaced by `stdenv.hostPlatform.isLinux`, `xorg.*` replaced by the top-level X libraries; `nix build`/`nix run` are warning-free (only `nix flake check` still notes the non-standard `homeManagerModules` output); G5 approved by the developer's request
+Needs: T9.1, T9.3
+Gate: G5
+Crates: flake.nix
+
+`Choose directory` fails outside the dev shell with
+`libdbus-1.so not found`, then falls back to a missing `zenity` (2026-12-04,
+laptop). Add `dbus` to the wrapper's `LD_LIBRARY_PATH` and `zenity` to its
+`PATH` so the XDG portal works and the fallback exists. At the same time,
+replace the deprecated `stdenv.isLinux` with `stdenv.hostPlatform.isLinux` and
+the `xorg.*` package set with the top-level `libx11`/`libxcursor`/`libxi`/
+`libxrandr`/`libxcb` attributes, so `nix build`/`nix flake check` are warning
+free.
+
+### T9.6 Build time on weak devices
+Status: done — 2026-12-04: the package sets `doCheck = false` (tests stay in `scripts/check.sh`); `docs/install.md` documents desktop build + `nix copy`, a remote builder, Cachix and pinning the flake input
+Needs: T9.1, T9.3
+Gate: -
+Crates: flake.nix, docs/install.md
+
+A local `nix build` compiles the Rust dependency graph from source; on the
+laptop this is slow. Skip the package's own test phase (tests still run in
+`scripts/check.sh`) and document the two real fixes: build once on the desktop
+and copy the store path, or publish/substitute a binary cache. Add the exact
+commands to `docs/install.md` and a `nix build`/`nix run` cache note.
+
 ## M10 — GUI redesign (developer review, 2026-12-03)
 
 Read `docs/architecture.md` §7 and the spec sections named by each card. The

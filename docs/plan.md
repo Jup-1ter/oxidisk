@@ -4,7 +4,7 @@ The roadmap: goals, exit criteria and the focus of the moment. Requirements live
 
 ## Current focus (2026-12-04)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits G4 and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison) and M10 (GUI redesign) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. M11 (the second hands-on GUI review) is the current focus; its cards are in `tasks.md` and the order there is the order the coordinator picks with `scripts/status.sh`.
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits the G4 verdict and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison), M10 (GUI redesign) and M11 (second GUI review) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. The current focus is M9 installation: NixOS and Home Manager modules, runtime file-dialog dependencies and installation docs (T9.4–T9.6); the next milestone after that is the developer's choice.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
@@ -194,9 +194,13 @@ Status: complete on Linux (T8.1–T8.3 merged, full `scripts/check.sh` green aft
 
 ## M9 — Packaging and desktop integration
 
+Status: the Nix package, NixOS/Home Manager modules, runtime file-dialog dependencies and installation docs are complete on Linux (2026-12-04, T9.1/T9.3–T9.6). A non-Nix artifact and file-manager integration remain open.
+
 - [x] Nix package (`packages.default`), `apps.default`, desktop entry and icon — T9.1
 - [x] Nix package builds with the zstd system library (`nix flake check` green) — T9.3
-- [ ] NixOS module/example
+- [x] NixOS and Home Manager modules — T9.4
+- [x] Runtime file-dialog dependencies (`dbus`, `zenity`) and no flake deprecation warnings — T9.5
+- [x] Build-time guidance for weak machines — T9.6
 - [ ] macOS `.app` bundle (ad-hoc signed), Nix package on `aarch64-darwin` (MAC-008): deferred (ADR-0016)
 - [ ] File-manager integration, behavior on Wayland/Hyprland, behavior under insufficient permissions
 - [ ] Packaging for non-Nix distributions as demand appears
