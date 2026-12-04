@@ -517,6 +517,8 @@ pub enum Msg {
     Panels,
     /// App bar: the snapshot file menu.
     SnapshotMenu,
+    /// Statistics row tooltip: the largest file of the row (STAT-002).
+    LargestFile,
     /// App bar: no directory was chosen yet.
     NoDirectorySelected,
     /// Pre-scan banner: a directory is chosen but no scan has run (T10.1).
@@ -697,7 +699,8 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Location => "Location",
         Msg::Filters => "Filters",
         Msg::Panels => "Panels",
-        Msg::SnapshotMenu => "Snapshot ▾",
+        Msg::SnapshotMenu => "Snapshot",
+        Msg::LargestFile => "Largest file",
         Msg::NoDirectorySelected => "No directory selected",
         Msg::ReadyToScan => "Ready to scan",
         Msg::ReadyToScanHint => "No data yet. Start a scan to build the tree and the treemap.",
@@ -868,6 +871,13 @@ pub const fn risk(risk: Risk) -> &'static str {
 #[must_use]
 pub fn rule(id: &str, description: &str) -> String {
     format!("{id} — {description}")
+}
+
+/// The tooltip of a statistics row: the largest file of the category or
+/// extension (STAT-002).
+#[must_use]
+pub fn largest_file(path: &str) -> String {
+    format!("{}: {path}", en(Msg::LargestFile))
 }
 
 /// The hand-off line of a catalog match: the owner and the exact argv, each
@@ -1230,5 +1240,25 @@ mod tests {
             handoff("Nix", &argv),
             "Hand-off to Nix: \"nix-collect-garbage\" \"/nix/store\" \"two words\""
         );
+    }
+
+    // covers: STAT-002, UX-003
+    #[test]
+    fn largest_file_tooltip_names_the_row() {
+        assert_eq!(
+            largest_file("/scan/build/output.bin"),
+            "Largest file: /scan/build/output.bin"
+        );
+    }
+
+    // covers: UX-001, UX-003
+    #[test]
+    fn labels_avoid_glyphs_the_bundled_faces_lack() {
+        for label in [en(Msg::SnapshotMenu), en(Msg::LargestFile), en(Msg::Idle)] {
+            assert!(
+                !label.chars().any(|c| matches!(c, '●' | '▾' | '█')),
+                "uncovered glyph in {label:?}"
+            );
+        }
     }
 }

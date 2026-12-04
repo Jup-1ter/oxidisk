@@ -1359,22 +1359,16 @@ impl Gui {
     }
 
     /// Directory, history depth and status of the current view (T10.1).
+    ///
+    /// The files/directories/errors counts live in the status bar only; the
+    /// navigation bar used to repeat them (M11 review #9).
     fn navigation_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
-        let counts = self.app.state().snapshot.as_ref().map(|snapshot| {
-            let summary = snapshot.summary();
-            text::counts(summary.files, summary.dirs, summary.errors)
-        });
         Panel::top("navigation-bar")
             .frame(theme::bar_frame(tokens, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     theme::caption(ui, text::en(text::Msg::Location));
                     self.breadcrumbs(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(counts) = &counts {
-                            ui.label(egui::RichText::new(counts).color(tokens.muted));
-                        }
-                    });
                 });
             });
     }
@@ -1644,7 +1638,7 @@ impl Gui {
             .frame(theme::notice_frame(tokens))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("●").size(11.0).color(tokens.accent));
+                    theme::dot(ui, tokens.accent);
                     ui.strong(text::en(text::Msg::ReadyToScan));
                     ui.label(egui::RichText::new(root.display().to_string()).color(tokens.muted));
                     ui.label(
@@ -2058,19 +2052,6 @@ impl Gui {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(text::en(text::Msg::Treemap));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(snapshot) = &self.app.state().snapshot {
-                            let summary = snapshot.summary();
-                            ui.label(
-                                egui::RichText::new(text::counts(
-                                    summary.files,
-                                    summary.dirs,
-                                    summary.errors,
-                                ))
-                                .color(tokens.muted),
-                            );
-                        }
-                    });
                 });
                 ui.separator();
                 self.map_contents(ui, &mut commands);
@@ -2433,7 +2414,9 @@ fn review_contents(
                         let path = item.path.display().to_string();
                         ui.add_sized(
                             [260.0, ui.spacing().interact_size.y],
-                            egui::Label::new(path.as_str()).truncate(),
+                            egui::Label::new(path.as_str())
+                                .truncate()
+                                .show_tooltip_when_elided(false),
                         )
                         .on_hover_text(path.as_str());
                         ui.label(format::bytes(item.estimate.measured));
@@ -2519,12 +2502,15 @@ fn largest_list(
                     .map_or_else(String::new, |path| path.display().to_string());
                 let label = format!("{}  {full}", format::bytes(entry.allocated));
                 let response = ui.add(
-                    egui::Label::new(label)
+                    egui::Label::new(label.as_str())
                         .selectable(false)
                         .truncate()
+                        .show_tooltip_when_elided(false)
                         .sense(Sense::click()),
                 );
-                if response.on_hover_text(full.as_str()).clicked() {
+                // One tooltip only, and it keeps the size that the row may
+                // have elided (M11 review #1).
+                if response.on_hover_text(label.as_str()).clicked() {
                     commands.push(Command::SelectId(entry.id, SelectMode::Replace));
                     commands.push(Command::ZoomTo(entry.id));
                 }
@@ -2674,7 +2660,7 @@ fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistributio
                 ui.label(format::bytes(bin.allocated));
                 let share = Stats::percentage(bin.apparent, distribution.apparent);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(text_bar(bin.apparent, max_apparent)).monospace());
+                    histogram_bar(ui, bin.apparent, max_apparent);
                     ui.label(format::percentage(share));
                 });
                 ui.end_row();
@@ -2826,22 +2812,36 @@ fn optional_bytes(value: Option<u64>) -> String {
     value.map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::bytes)
 }
 
-/// A fixed-width text bar for one histogram bin (STAT-003).
-fn text_bar(value: u64, max: u64) -> String {
-    const WIDTH: usize = 20;
-    let width = u128::try_from(WIDTH).unwrap_or(128);
-    let filled = if max == 0 {
-        0
-    } else {
-        usize::try_from(u128::from(value) * width / u128::from(max))
-            .unwrap_or(WIDTH)
-            .min(WIDTH)
-    };
-    let mut bar = String::with_capacity(WIDTH * 3);
-    for index in 0..WIDTH {
-        bar.push(if index < filled { '█' } else { ' ' });
+/// The filled fraction of a histogram bar (STAT-003).
+///
+/// The fraction is computed in integer per-mille so it never casts a `u64` to
+/// a float.
+fn bar_fraction(value: u64, max: u64) -> f32 {
+    if max == 0 {
+        return 0.0;
     }
-    bar
+    let permille = u128::from(value.min(max)) * 1_000 / u128::from(max);
+    let permille = u16::try_from(permille).unwrap_or(1_000);
+    f32::from(permille) / 1_000.0
+}
+
+/// A fixed-width bar for one histogram bin (STAT-003).
+///
+/// The bundled faces lack `█` (U+2588), so the bar is painted instead of
+/// written as text (M11 review #8).
+fn histogram_bar(ui: &mut egui::Ui, value: u64, max: u64) {
+    const WIDTH: f32 = 120.0;
+    const HEIGHT: f32 = 8.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(WIDTH, HEIGHT), Sense::hover());
+    let tokens = theme::Tokens::of(ui.visuals());
+    let radius = egui::CornerRadius::same(tokens.radius_small);
+    ui.painter().rect_filled(rect, radius, tokens.raised);
+    let fraction = bar_fraction(value, max);
+    if fraction > 0.0 {
+        let filled =
+            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
+        ui.painter().rect_filled(filled, radius, tokens.accent);
+    }
 }
 
 /// One row of the catalog panel: everything the table shows about one match
@@ -2962,7 +2962,7 @@ fn catalog_table(
                             .truncate()
                             .sense(Sense::click()),
                     );
-                    if response.on_hover_text(rule.as_str()).clicked() {
+                    if response.clicked() {
                         commands.push(Command::SelectId(data.node, SelectMode::Replace));
                         commands.push(Command::ZoomTo(data.node));
                     }
@@ -2972,8 +2972,7 @@ fn catalog_table(
                         egui::Label::new(full_path.as_str())
                             .selectable(false)
                             .truncate(),
-                    )
-                    .on_hover_text(full_path.as_str());
+                    );
                 });
                 row.col(|ui| {
                     ui.label(format::bytes(data.allocated));
@@ -3065,11 +3064,15 @@ fn statistics_table(
             for (label, stats, file) in rows {
                 let hover = snapshot
                     .and_then(|snapshot| snapshot.path(*file))
-                    .map_or_else(|| label.clone(), |path| path.display().to_string());
+                    .map_or_else(
+                        || text::en(text::Msg::Unknown).to_owned(),
+                        |path| text::largest_file(&path.display().to_string()),
+                    );
                 let response = ui.add(
                     egui::Label::new(label)
                         .selectable(false)
                         .truncate()
+                        .show_tooltip_when_elided(false)
                         .sense(Sense::click()),
                 );
                 if response.on_hover_text(hover).clicked() {
@@ -3945,6 +3948,17 @@ mod tests {
             text::handoff(handoff.owner(), &handoff.argv(&row.path)),
             "Hand-off to npm: \"npm\" \"cache\" \"/scan/b/node_modules\""
         );
+    }
+
+    // covers: STAT-003, UX-001
+    #[test]
+    fn histogram_bars_are_bounded_and_proportional() {
+        assert!(bar_fraction(0, 0) <= f32::EPSILON);
+        assert!(bar_fraction(0, 10) <= f32::EPSILON);
+        assert!((bar_fraction(10, 10) - 1.0).abs() <= f32::EPSILON);
+        let half = bar_fraction(5, 10);
+        assert!((0.49..=0.51).contains(&half), "{half}");
+        assert!(bar_fraction(20, 10) <= 1.0);
     }
 
     // covers: TREE-001, TREE-004

@@ -176,7 +176,7 @@ Finding numbers below refer to that review; the IDE-style dock system (#7) is
 not a card, it is in the `plan.md` backlog and must never block these cards.
 
 ### T11.1 Tooltip, glyph and count polish
-Status: doing — on main: duplicate tooltips, glyphs and counts (2026-12-04)
+Status: done — 2026-12-04: one tooltip per label with `show_tooltip_when_elided(false)`, the Largest tooltip keeps the size, Categories tooltips say "Largest file", counts live only in the status bar, the status dot and histogram bar are painted and `▾` is gone; `scripts/check.sh --quick` green
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app

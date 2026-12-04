@@ -254,10 +254,20 @@ pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).color(tokens.muted));
 }
 
+/// A small painted status dot.
+///
+/// The bundled faces have no `●` (U+25CF), so the dot is painted instead of
+/// written as text (UX-001, M11 review #8).
+pub(crate) fn dot(ui: &mut egui::Ui, color: Color32) {
+    let side = ui.spacing().interact_size.y.max(8.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
 /// A small coloured status dot followed by `text`.
 pub(crate) fn status(ui: &mut egui::Ui, color: Color32, text: &str) {
     let tokens = Tokens::of(ui.visuals());
-    ui.label(RichText::new("●").size(10.0).color(color));
+    dot(ui, color);
     ui.label(RichText::new(text).color(tokens.text));
 }
 
