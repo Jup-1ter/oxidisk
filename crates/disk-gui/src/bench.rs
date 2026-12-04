@@ -488,7 +488,7 @@ impl BenchRun {
     /// Fails when the output file cannot be created or written.
     pub fn write_report(&self, window: [f32; 2]) -> std::io::Result<()> {
         let report = format!(
-            "{{\n  \"app\": \"disk-analyzer\",\n  \"protocol\": \"v2\",\n  \"renderer\": \"wgpu (software under Xvfb)\",\n  \"os\": \"{}\",\n  \"arch\": \"{}\",\n  \"window\": [{}, {}],\n  \"node_count\": {},\n  \"cell_count\": {},\n  \"row_count\": {},\n  \"frames_recorded\": {},\n  \"warmup_dropped\": {},\n  \"interval_ms\": {}\n}}\n",
+            "{{\n  \"app\": \"disk-analyzer\",\n  \"protocol\": \"v2\",\n  \"renderer\": \"wgpu\",\n  \"os\": \"{}\",\n  \"arch\": \"{}\",\n  \"window\": [{}, {}],\n  \"node_count\": {},\n  \"cell_count\": {},\n  \"row_count\": {},\n  \"frames_recorded\": {},\n  \"warmup_dropped\": {},\n  \"interval_ms\": {}\n}}\n",
             std::env::consts::OS,
             std::env::consts::ARCH,
             window[0],

@@ -69,7 +69,7 @@ PERF-003 is structural, not a frame number: `crates/disk-app/tests/navigation.rs
 |---|---|---|---|---|---|---|---|
 | 1278×706 | 10.0 ms | 10.2 ms | 10.2 ms | 11.8 ms | 63.6 ms | 1706 | 262 143 |
 
-PERF-002 (p95 ≤ 16 ms during hover, pan and zoom with a 1M-node snapshot) is met with a wide margin on real hardware. The viewport was 1278×706 rather than the 1600×1000 used for the Xvfb rows, so the numbers are not a like-for-like comparison with them; the smaller window is what the desktop's scale factor allows. The report's `renderer` field still says `wgpu (software under Xvfb)` because [`bench.rs`](../crates/disk-gui/src/bench.rs) hard-codes that string; this run used the real GPU. The feel, text-legibility and renderer verdict of gate G4 is still the developer's to record.
+PERF-002 (p95 ≤ 16 ms during hover, pan and zoom with a 1M-node snapshot) is met with a wide margin on real hardware. The viewport was 1278×706 rather than the 1600×1000 used for the Xvfb rows, so the numbers are not a like-for-like comparison with them; the smaller window is what the desktop's scale factor allows. The report from that run still said `wgpu (software under Xvfb)` because [`bench.rs`](../crates/disk-gui/src/bench.rs) hard-coded that string; the field now says `wgpu`. The feel, text-legibility and renderer verdict of gate G4 is still the developer's to record.
 
 ## M10 — GUI redesign benchmark
 
