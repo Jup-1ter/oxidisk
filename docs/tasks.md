@@ -305,7 +305,7 @@ hands-on confirmation (the agent has no display). Cite UX-001, STAT-002,
 CAT-001.
 
 ### T11.6 Statistics vertical allocation
-Status: todo
+Status: done — 2026-12-04: pure `section_heights`/`table_section_height`/`block_section_height` split the window height by desired rows with a one-row floor, each table owns a `ScrollArea::max_height` with a visible vertical scrollbar and a sticky header, columns use the T11.4 allocator, the outer scroll area remains only as the overflow fallback; unit-tested; `scripts/check.sh --quick` green
 Needs: T11.4
 Gate: -
 Crates: disk-gui

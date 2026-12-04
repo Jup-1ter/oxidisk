@@ -439,6 +439,40 @@ fn details_label_width(ctx: &egui::Context) -> f32 {
     .fold(0.0, f32::max)
 }
 
+/// Allocates the statistics window height across sections (M11 review #5).
+///
+/// The heights fill `available` exactly when the section minima fit, keeping a
+/// section that wants more room proportionally taller. The returned overflow
+/// is positive only when even the minima do not fit; the caller then falls
+/// back to one outer scroll area instead of clipping the lower sections.
+fn section_heights(
+    available: f32,
+    spacing: f32,
+    desired: &[f32],
+    at_least: &[f32],
+) -> (Vec<f32>, f32) {
+    let heights = column_widths(available, spacing, desired, at_least);
+    let count = heights.len();
+    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
+    let used = heights.iter().sum::<f32>() + gaps;
+    let overflow = (used - available).max(0.0);
+    (heights, overflow)
+}
+
+/// Height of one statistics table section: heading, header and `rows` rows
+/// (STAT-002).
+fn table_section_height(rows: usize) -> f32 {
+    let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
+    ROW_HEIGHT.mul_add(rows, ROW_HEIGHT + HEADER_HEIGHT)
+}
+
+/// Height of a statistics section that is not a table: `rows` lines of text
+/// (STAT-003, STAT-004).
+fn block_section_height(rows: usize) -> f32 {
+    let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
+    ROW_HEIGHT * rows
+}
+
 /// Draws one tree-table cell (TREE-001, TREE-004).
 ///
 /// Returns whether the expand triangle was clicked; the row then skips its own
@@ -1375,6 +1409,10 @@ impl Gui {
     }
 
     /// Shows extension and category statistics of the snapshot (STAT-002).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one statistics window: all five sections share its height allocation"
+    )]
     fn statistics_window(&mut self, ctx: &egui::Context) {
         if !self.show_statistics {
             return;
@@ -1418,39 +1456,112 @@ impl Gui {
             .default_height(560.0)
             .min_size(min_size)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("statistics")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        statistics_table(
-                            ui,
-                            text::en(text::Msg::Extensions),
-                            &extension_rows,
-                            extensions.total,
-                            snapshot.as_deref(),
-                            &mut commands,
-                        );
-                        ui.separator();
-                        statistics_table(
-                            ui,
-                            text::en(text::Msg::Categories),
-                            &category_rows,
-                            categories.total,
-                            snapshot.as_deref(),
-                            &mut commands,
-                        );
-                        ui.separator();
-                        size_distribution_section(
-                            ui,
-                            &size_distribution,
-                            size_bin_width,
-                            &mut commands,
-                        );
-                        ui.separator();
-                        age_section(ui, &age_stats);
-                        ui.separator();
-                        unaccounted_section(ui, &unaccounted, unaccounted_available, &mut commands);
-                    });
+                let distribution_rows = size_distribution
+                    .distribution
+                    .as_ref()
+                    .map_or(2, |dist| dist.bins.len().saturating_add(3));
+                let age_rows = if age_stats.histogram.is_some() {
+                    BUCKET_COUNT.saturating_add(5)
+                } else {
+                    2
+                };
+                let unaccounted_rows = if unaccounted_available { 6 } else { 2 };
+                let desired = [
+                    table_section_height(extension_rows.len()),
+                    table_section_height(category_rows.len()),
+                    block_section_height(distribution_rows),
+                    block_section_height(age_rows),
+                    block_section_height(unaccounted_rows),
+                ];
+                let at_least = [
+                    table_section_height(1),
+                    table_section_height(1),
+                    block_section_height(2),
+                    block_section_height(2),
+                    block_section_height(2),
+                ];
+                // A separator costs its own spacing plus the item spacing
+                // around it, so reserve both between sections (M11 review #5).
+                let spacing = ui.spacing().item_spacing.y * 2.0;
+                let (heights, overflow) =
+                    section_heights(ui.available_height(), spacing, &desired, &at_least);
+                let mut sections = |ui: &mut egui::Ui| {
+                    let body = |index: usize| {
+                        (heights[index] - ROW_HEIGHT - HEADER_HEIGHT).max(ROW_HEIGHT)
+                    };
+                    statistics_table(
+                        ui,
+                        text::en(text::Msg::Extensions),
+                        &extension_rows,
+                        extensions.total,
+                        snapshot.as_deref(),
+                        body(0),
+                        &mut commands,
+                    );
+                    ui.separator();
+                    statistics_table(
+                        ui,
+                        text::en(text::Msg::Categories),
+                        &category_rows,
+                        categories.total,
+                        snapshot.as_deref(),
+                        body(1),
+                        &mut commands,
+                    );
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("statistics-size-distribution")
+                        .max_height(heights[2].max(ROW_HEIGHT))
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            size_distribution_section(
+                                ui,
+                                &size_distribution,
+                                size_bin_width,
+                                &mut commands,
+                            );
+                        });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("statistics-age")
+                        .max_height(heights[3].max(ROW_HEIGHT))
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            age_section(ui, &age_stats);
+                        });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("statistics-unaccounted")
+                        .max_height(heights[4].max(ROW_HEIGHT))
+                        .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                        )
+                        .show(ui, |ui| {
+                            unaccounted_section(
+                                ui,
+                                &unaccounted,
+                                unaccounted_available,
+                                &mut commands,
+                            );
+                        });
+                };
+                if overflow > 0.0 {
+                    // Only the fallback when even the section minima do not
+                    // fit; the normal path below stays flat (M11 review #5).
+                    egui::ScrollArea::vertical()
+                        .id_salt("statistics")
+                        .auto_shrink([false, false])
+                        .show(ui, &mut sections);
+                } else {
+                    sections(ui);
+                }
             });
         if !open {
             self.show_statistics = false;
@@ -3542,46 +3653,81 @@ fn statistics_table(
     rows: &[(String, Stats, NodeId)],
     total: Stats,
     snapshot: Option<&Snapshot>,
+    body_height: f32,
     commands: &mut Vec<Command>,
 ) {
     ui.heading(heading);
-    egui::Grid::new(heading)
-        .num_columns(5)
+    let titles = [
+        heading,
+        text::en(text::Msg::Count),
+        text::en(text::Msg::Allocated),
+        text::en(text::Msg::Apparent),
+        text::en(text::Msg::ColumnPercentage),
+    ];
+    let ctx = ui.ctx().clone();
+    let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
+    let spacing = ui.spacing().item_spacing.x;
+    let desired = [220.0, 80.0, 100.0, 100.0, 80.0];
+    let at_least = titles
+        .iter()
+        .map(|title| header_width(&ctx, title).max(MIN_COLUMN_WIDTH))
+        .collect::<Vec<_>>();
+    let widths = column_widths(available_width, spacing, &desired, &at_least);
+    let mut table = TableBuilder::new(ui)
+        .id_salt(heading)
         .striped(true)
-        .show(ui, |ui| {
-            ui.strong(heading);
-            ui.strong(text::en(text::Msg::Count));
-            ui.strong(text::en(text::Msg::Allocated));
-            ui.strong(text::en(text::Msg::Apparent));
-            ui.strong(text::en(text::Msg::ColumnPercentage));
-            ui.end_row();
-            for (label, stats, file) in rows {
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .max_scroll_height(body_height.max(ROW_HEIGHT));
+    for width in widths {
+        table = table.column(ExtraColumn::exact(width).clip(true));
+    }
+    table
+        .header(HEADER_HEIGHT, |mut header| {
+            for title in titles {
+                header.col(|ui| {
+                    ui.strong(title);
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, rows.len(), |mut row| {
+                let (label, stats, file) = &rows[row.index()];
                 let hover = snapshot
                     .and_then(|snapshot| snapshot.path(*file))
                     .map_or_else(
                         || text::en(text::Msg::Unknown).to_owned(),
                         |path| text::largest_file(&path.display().to_string()),
                     );
-                let response = ui.add(
-                    egui::Label::new(label)
-                        .selectable(false)
-                        .truncate()
-                        .show_tooltip_when_elided(false)
-                        .sense(Sense::click()),
-                );
-                if response.on_hover_text(hover).clicked() {
-                    commands.push(Command::SelectId(*file, SelectMode::Replace));
-                    commands.push(Command::ZoomTo(*file));
-                }
-                ui.label(stats.count.to_string());
-                ui.label(format::bytes(stats.allocated));
-                ui.label(format::bytes(stats.apparent));
-                ui.label(format::percentage(Stats::percentage(
-                    stats.allocated,
-                    total.allocated,
-                )));
-                ui.end_row();
-            }
+                row.col(|ui| {
+                    let response = ui.add(
+                        egui::Label::new(label.as_str())
+                            .selectable(false)
+                            .truncate()
+                            .show_tooltip_when_elided(false)
+                            .sense(Sense::click()),
+                    );
+                    if response.on_hover_text(hover).clicked() {
+                        commands.push(Command::SelectId(*file, SelectMode::Replace));
+                        commands.push(Command::ZoomTo(*file));
+                    }
+                });
+                row.col(|ui| {
+                    ui.label(stats.count.to_string());
+                });
+                row.col(|ui| {
+                    ui.label(format::bytes(stats.allocated));
+                });
+                row.col(|ui| {
+                    ui.label(format::bytes(stats.apparent));
+                });
+                row.col(|ui| {
+                    ui.label(format::percentage(Stats::percentage(
+                        stats.allocated,
+                        total.allocated,
+                    )));
+                });
+            });
         });
 }
 
@@ -4585,6 +4731,28 @@ mod tests {
 
         assert_eq!(column_widths(400.0, 0.0, &[], &[]).len(), 0);
         assert!(column_widths(0.0, 8.0, &[10.0], &[40.0])[0] >= 40.0);
+    }
+
+    // covers: STAT-002, STAT-003, UX-001
+    #[test]
+    fn section_heights_fill_the_window_and_clamp_to_one_row() {
+        let (heights, overflow) = section_heights(400.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
+        let used = heights.iter().sum::<f32>() + 8.0;
+        assert!((used - 400.0).abs() < 0.5, "{heights:?} uses {used}");
+        assert_eq!(overflow, 0.0);
+        assert!(heights[0] > heights[1], "{heights:?}");
+
+        let (floored, overflow) = section_heights(50.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
+        assert!(floored.iter().all(|height| *height >= 40.0), "{floored:?}");
+        assert!(overflow > 0.0, "{overflow}");
+
+        let (empty, overflow) = section_heights(400.0, 8.0, &[], &[]);
+        assert_eq!(empty.len(), 0);
+        assert_eq!(overflow, 0.0);
+
+        assert!(table_section_height(5) > table_section_height(1));
+        assert!(block_section_height(5) > block_section_height(2));
+        assert!(table_section_height(1) >= HEADER_HEIGHT + ROW_HEIGHT);
     }
 
     // covers: UX-001, STAT-002, CAT-001
