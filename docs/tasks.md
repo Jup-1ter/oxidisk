@@ -176,7 +176,7 @@ Finding numbers below refer to that review; the IDE-style dock system (#7) is
 not a card, it is in the `plan.md` backlog and must never block these cards.
 
 ### T11.1 Tooltip, glyph and count polish
-Status: todo
+Status: doing — on main: duplicate tooltips, glyphs and counts (2026-12-04)
 Needs: T10.1
 Gate: -
 Crates: disk-gui, disk-app
