@@ -135,6 +135,20 @@ fn column_meta(column: TreeColumn) -> (&'static str, f32) {
 /// Narrowest a table column may become in points (M11 review #4).
 const MIN_COLUMN_WIDTH: f32 = 40.0;
 
+/// Gap between table columns, matching `theme`'s `item_spacing.x` (T11.4).
+const COLUMN_SPACING: f32 = 8.0;
+
+/// Width a vertical scrollbar allocates in a table (T11.4, T11.6).
+const SCROLLBAR_WIDTH: f32 = 8.0;
+
+/// Height of a resizable window's title bar, matching `theme`'s
+/// `interact_size.y` (M11 review #12).
+const TITLE_BAR_HEIGHT: f32 = 26.0;
+
+/// Narrowest value column the details panel must keep for readable values
+/// (M11 review #13).
+const DETAILS_VALUE_WIDTH: f32 = 160.0;
+
 /// Bounded number of rows sampled for a column's desired width.
 ///
 /// The sample keeps the per-frame cost independent of the row count
@@ -364,6 +378,65 @@ fn catalog_widths(ctx: &egui::Context, rows: &[CatalogRow], total: u64) -> (Vec<
         *desired = desired.max(*at_least);
     }
     (desired, at_least)
+}
+
+/// Narrowest and shortest size of a resizable table window (M11 review #12).
+///
+/// The width is the absolute minimum: the window inset, every column at its
+/// minimum, the gaps between them and one vertical scrollbar. The height stops
+/// the title bar from compressing and always leaves the header and one row
+/// visible. Both values are independent of the rows.
+fn table_window_min_size(
+    column_minima: &[f32],
+    spacing: f32,
+    scrollbar: f32,
+    inset: egui::Margin,
+    title_height: f32,
+) -> egui::Vec2 {
+    let count = column_minima.len();
+    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
+    let width = column_minima.iter().sum::<f32>() + gaps + scrollbar + inset.sum().x;
+    let height = inset.sum().y + title_height + HEADER_HEIGHT + ROW_HEIGHT;
+    egui::vec2(width.max(0.0), height.max(0.0))
+}
+
+/// Narrowest size of the details panel (M11 review #13).
+///
+/// The label and value widths come from the fixed row set, not from the
+/// selected node, so selecting a deep path cannot raise the minimum.
+fn details_panel_min_size(
+    label_width: f32,
+    value_width: f32,
+    spacing: f32,
+    inset: egui::Margin,
+    heading_width: f32,
+    heading_height: f32,
+) -> egui::Vec2 {
+    let row_width = label_width + spacing + value_width;
+    let width = row_width.max(heading_width) + inset.sum().x;
+    let height = inset.sum().y + heading_height + ROW_HEIGHT + spacing;
+    egui::vec2(width.max(0.0), height.max(0.0))
+}
+
+/// Widest fixed label of the details grid (M11 review #13).
+fn details_label_width(ctx: &egui::Context) -> f32 {
+    [
+        text::Msg::Kind,
+        text::Msg::Package,
+        text::Msg::Apparent,
+        text::Msg::Allocated,
+        text::Msg::Mode,
+        text::Msg::Owner,
+        text::Msg::Links,
+        text::Msg::Modified,
+        text::Msg::Created,
+        text::Msg::Changed,
+        text::Msg::Identity,
+        text::Msg::Target,
+    ]
+    .into_iter()
+    .map(|label| text_width(ctx, text::en(label)))
+    .fold(0.0, f32::max)
 }
 
 /// Draws one tree-table cell (TREE-001, TREE-004).
@@ -1109,12 +1182,24 @@ impl Gui {
         let mut commands = Vec::new();
         let mut open = true;
         let cache = self.catalog_cache.as_ref();
+        let column_minima = widths.as_ref().map_or_else(
+            || vec![MIN_COLUMN_WIDTH; catalog_columns().len()],
+            |(_, at_least)| at_least.clone(),
+        );
+        let min_size = table_window_min_size(
+            &column_minima,
+            COLUMN_SPACING,
+            SCROLLBAR_WIDTH,
+            theme::window_inset(),
+            TITLE_BAR_HEIGHT,
+        );
         egui::Window::new(text::en(text::Msg::Catalog))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(820.0)
             .default_height(420.0)
+            .min_size(min_size)
             .show(ctx, |ui| {
                 let (Some(cache), Some((desired, at_least))) = (cache, &widths) else {
                     ui.label(text::en(text::Msg::CatalogNoSnapshot));
@@ -1318,12 +1403,20 @@ impl Gui {
             .collect::<Vec<_>>();
         let mut commands = Vec::new();
         let mut open = true;
+        let min_size = table_window_min_size(
+            &[MIN_COLUMN_WIDTH; 5],
+            COLUMN_SPACING,
+            SCROLLBAR_WIDTH,
+            theme::window_inset(),
+            TITLE_BAR_HEIGHT,
+        );
         egui::Window::new(text::en(text::Msg::Statistics))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(620.0)
             .default_height(560.0)
+            .min_size(min_size)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("statistics")
@@ -2041,16 +2134,31 @@ impl Gui {
             });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one details panel: the header, path, notices and grid share its state"
+    )]
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         let mut open = self.show_details;
         let tokens = theme::Tokens::of(ui.visuals());
+        let ctx = ui.ctx().clone();
+        let heading = text::en(text::Msg::Details);
+        let min_size = details_panel_min_size(
+            details_label_width(&ctx),
+            DETAILS_VALUE_WIDTH,
+            COLUMN_SPACING,
+            theme::pane_inset(),
+            text_width(&ctx, heading) + COLUMN_SPACING + TITLE_BAR_HEIGHT,
+            TITLE_BAR_HEIGHT,
+        );
         Panel::right("details")
             .resizable(true)
             .frame(theme::pane_frame(tokens))
             .default_size(320.0)
+            .min_size(min_size.x)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(text::en(text::Msg::Details));
+                    ui.heading(heading);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").clicked() {
                             open = false;
@@ -2065,7 +2173,14 @@ impl Gui {
                 if let Some(snapshot) = &state.snapshot
                     && let Some(path) = snapshot.path(node)
                 {
-                    ui.label(path.display().to_string());
+                    let path = path.display().to_string();
+                    ui.add_sized(
+                        [ui.available_width(), ui.spacing().interact_size.y],
+                        egui::Label::new(path.as_str())
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    )
+                    .on_hover_text(path.as_str());
                 }
                 if state.details.loading {
                     ui.spinner();
@@ -4145,9 +4260,21 @@ impl HoverText {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "one String feeds both the truncated label and its hover tooltip without a clone"
+)]
 fn row(ui: &mut egui::Ui, label: &str, value: String) {
     ui.label(label);
-    ui.label(value);
+    // Values truncate to the panel width instead of raising its minimum
+    // (M11 review #13); the full value stays in one hover tooltip.
+    let response = ui.add_sized(
+        [ui.available_width(), ROW_HEIGHT],
+        egui::Label::new(value.as_str())
+            .truncate()
+            .show_tooltip_when_elided(false),
+    );
+    response.on_hover_text(value.as_str());
     ui.end_row();
 }
 
@@ -4458,6 +4585,34 @@ mod tests {
 
         assert_eq!(column_widths(400.0, 0.0, &[], &[]).len(), 0);
         assert!(column_widths(0.0, 8.0, &[10.0], &[40.0])[0] >= 40.0);
+    }
+
+    // covers: UX-001, STAT-002, CAT-001
+    #[test]
+    fn window_and_panel_minimums_follow_the_content() {
+        let inset = theme::window_inset();
+        let min = table_window_min_size(&[40.0, 60.0], 8.0, 8.0, inset, TITLE_BAR_HEIGHT);
+        assert!((min.x - (40.0 + 60.0 + 8.0 + 8.0 + inset.sum().x)).abs() < f32::EPSILON);
+        assert!(
+            (min.y - (inset.sum().y + TITLE_BAR_HEIGHT + HEADER_HEIGHT + ROW_HEIGHT)).abs()
+                < f32::EPSILON
+        );
+
+        let empty = table_window_min_size(&[], 8.0, 8.0, inset, TITLE_BAR_HEIGHT);
+        assert!(empty.x >= inset.sum().x);
+
+        let panel = theme::pane_inset();
+        let details = details_panel_min_size(80.0, 160.0, 8.0, panel, 300.0, 26.0);
+        assert!(
+            (details.x - (300.0 + panel.sum().x)).abs() < f32::EPSILON,
+            "{details:?}"
+        );
+        assert!(
+            (details.y - (panel.sum().y + 26.0 + ROW_HEIGHT + 8.0)).abs() < f32::EPSILON,
+            "{details:?}"
+        );
+        let narrow = details_panel_min_size(80.0, 160.0, 8.0, panel, 60.0, 26.0);
+        assert!(narrow.x < details.x, "{narrow:?} vs {details:?}");
     }
 
     // covers: STAT-003, UX-001

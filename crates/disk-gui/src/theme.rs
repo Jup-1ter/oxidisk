@@ -162,7 +162,7 @@ impl Tokens {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 5.0);
         style.spacing.menu_margin = Margin::same(8);
-        style.spacing.window_margin = Margin::same(12);
+        style.spacing.window_margin = window_inset();
         style.spacing.indent = 14.0;
         style.spacing.interact_size = egui::vec2(44.0, 26.0);
         style.spacing.combo_width = 120.0;
@@ -227,8 +227,18 @@ pub(crate) fn bar_frame(tokens: Tokens, vertical: i8) -> Frame {
 pub(crate) fn pane_frame(tokens: Tokens) -> Frame {
     Frame::new()
         .fill(tokens.panel)
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(pane_inset())
         .stroke(Stroke::new(1.0, tokens.border))
+}
+
+/// Inner margin of a pane frame, in points (M11 review #13).
+pub(crate) const fn pane_inset() -> Margin {
+    Margin::symmetric(10, 8)
+}
+
+/// Inner margin of a resizable window, in points (M11 review #12).
+pub(crate) const fn window_inset() -> Margin {
+    Margin::same(12)
 }
 
 /// Frame of the bottom status bar.

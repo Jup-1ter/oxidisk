@@ -281,7 +281,7 @@ Tests cite TREE-001, TREE-003, TREE-004, CAT-001, UX-001. Stop if: egui_extras
 scrollbar (the allocator must then include the scrollbar width).
 
 ### T11.5 Window and panel minimum sizes
-Status: todo
+Status: done — 2026-12-04: pure `table_window_min_size`/`details_panel_min_size`, `Window::min_size` on Statistics and Catalog, `SidePanel::min_size` on Details, details path and values truncate with one hover tooltip so the minimum is node-independent; unit-tested; `scripts/check.sh --quick` green. The drag itself needs the developer's display.
 Needs: T11.4
 Gate: -
 Crates: disk-gui
