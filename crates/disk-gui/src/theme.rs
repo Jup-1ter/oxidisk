@@ -280,10 +280,18 @@ pub(crate) fn notice_frame(tokens: Tokens) -> Frame {
 /// spacing as a row of buttons (T12.5, review #14).
 pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
     let tokens = Tokens::of(ui.visuals());
-    let font = FontId::proportional(11.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, tokens.muted);
+    glyph(ui, text, 11.0, tokens.muted);
+}
+
+/// A small text token that still allocates the full interaction height.
+///
+/// A plain [`egui::Ui::label`] inside a wrapping toolbar makes the row as short
+/// as the text, so the vertical gap to the next row collapses. Every glyph of
+/// the filter row goes through this helper for the same row height (T12.5,
+/// review #14).
+pub(crate) fn glyph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+    let font = FontId::proportional(size);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let size = egui::vec2(
         galley.size().x + 2.0,
         ui.spacing().interact_size.y.max(galley.size().y),
@@ -292,7 +300,7 @@ pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
     ui.painter().galley(
         rect.left_center() - egui::vec2(0.0, galley.size().y * 0.5),
         galley,
-        tokens.muted,
+        color,
     );
 }
 
@@ -346,20 +354,44 @@ pub(crate) fn primary_button(ui: &mut egui::Ui, enabled: bool, label: &str) -> R
 
 /// A quiet chip used for panel toggles and filter groups.
 ///
-/// Returns the click response; the caller owns the state.
+/// Returns the click response; the caller owns the state. The colours are
+/// installed per interaction state instead of through [`egui::Button::fill`],
+/// because a fixed fill overrides egui's hover and press feedback
+/// (T12.4 review follow-up).
 pub(crate) fn chip(ui: &mut egui::Ui, active: bool, label: &str) -> Response {
     let tokens = Tokens::of(ui.visuals());
-    let (fill, stroke, foreground) = if active {
-        (tokens.accent_soft, tokens.accent, tokens.text)
-    } else {
-        (tokens.raised, tokens.border, tokens.muted)
-    };
-    let button = egui::Button::new(RichText::new(label).color(foreground))
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
+    let original = ui.style().clone();
+    let mut style = original.as_ref().clone();
+    {
+        let widgets = &mut style.visuals.widgets;
+        if active {
+            widgets.inactive.weak_bg_fill = tokens.accent_soft;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.accent);
+            widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.text);
+            widgets.hovered.weak_bg_fill = tokens.accent;
+            widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+        } else {
+            widgets.inactive.weak_bg_fill = tokens.raised;
+            widgets.inactive.bg_stroke = Stroke::new(1.0, tokens.border);
+            widgets.inactive.fg_stroke = Stroke::new(1.0, tokens.muted);
+            widgets.hovered.weak_bg_fill = tokens.accent_soft;
+            widgets.hovered.fg_stroke = Stroke::new(1.0, tokens.text);
+        }
+        // Hovering and pressing always show the accent, so a chip responds even
+        // when it is already active.
+        widgets.hovered.bg_stroke = Stroke::new(1.0, tokens.accent);
+        widgets.active.weak_bg_fill = tokens.accent;
+        widgets.active.bg_stroke = Stroke::new(1.0, tokens.accent);
+        widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    }
+    let button = egui::Button::new(label)
         .corner_radius(CornerRadius::same(tokens.radius_small))
-        .min_size(egui::vec2(0.0, 22.0));
-    ui.add(button)
+        .min_size(egui::vec2(0.0, ui.spacing().interact_size.y.max(22.0)));
+    ui.scope(|ui| {
+        ui.set_style(style);
+        ui.add(button)
+    })
+    .inner
 }
 
 /// Paints the pane-focus marker as a left accent strip.

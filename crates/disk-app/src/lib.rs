@@ -52,7 +52,7 @@ use disk_core::ports::{
 };
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{self, Largest};
-use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
+use disk_scan::{CancelToken, MountPolicy, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
 /// A callback that asks the GUI to repaint.
@@ -459,16 +459,16 @@ pub enum Command {
     /// Sets or clears the entry-kind filter (FIND-002). Files, directories and
     /// symlinks are the values of this one filter.
     SetKind(Option<NodeKind>),
-    /// Sets the inclusive modification-time range; `None` bounds are open
-    /// (FIND-002).
-    SetMtimeRange {
-        /// Inclusive lower bound.
-        after: Option<SystemTime>,
-        /// Inclusive upper bound.
-        before: Option<SystemTime>,
-    },
+    /// Sets or clears the inclusive lower modification-time bound; `None` is
+    /// open (FIND-002). Raising it above an upper bound moves that bound up.
+    SetMtimeAfter(Option<SystemTime>),
+    /// Sets or clears the inclusive upper modification-time bound; `None` is
+    /// open (FIND-002). Lowering it below a lower bound moves that bound down.
+    SetMtimeBefore(Option<SystemTime>),
     /// Includes all, only hidden or only visible entries (FIND-002).
     SetHiddenFilter(HiddenFilter),
+    /// Sets the mount-boundary policy for the next scan (SCAN-014).
+    SetMountPolicy(MountPolicy),
     /// Sets the number of entries of the largest files and directories lists
     /// (STAT-001); the value is clamped to
     /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
@@ -1094,6 +1094,12 @@ pub struct AppState {
     pub view_root: Option<NodeId>,
     /// Directory chosen for the next scan.
     pub root: Option<PathBuf>,
+    /// How the scanner treats mount boundaries (SCAN-014, T12.7).
+    ///
+    /// The value applies to the next scan; changing it does not rescan on its
+    /// own. It mirrors the CLI `--mounts` selector rather than choosing a
+    /// mount point.
+    pub mount_policy: MountPolicy,
     /// Current selection, shared by both panes (TREE-005).
     pub selection: Selection,
     /// Navigation history of the view root.
@@ -1948,10 +1954,30 @@ impl App {
                 self.state.filter.hidden = hidden;
                 self.refresh_matches();
             }
-            Command::SetMtimeRange { after, before } => {
+            Command::SetMtimeAfter(after) => {
                 self.state.filter.mtime_after = after;
-                self.state.filter.mtime_before = before;
+                if let (Some(after), Some(before)) = (
+                    self.state.filter.mtime_after,
+                    self.state.filter.mtime_before,
+                ) && after > before
+                {
+                    self.state.filter.mtime_before = Some(after);
+                }
                 self.refresh_matches();
+            }
+            Command::SetMtimeBefore(before) => {
+                self.state.filter.mtime_before = before;
+                if let (Some(after), Some(before)) = (
+                    self.state.filter.mtime_after,
+                    self.state.filter.mtime_before,
+                ) && after > before
+                {
+                    self.state.filter.mtime_after = Some(before);
+                }
+                self.refresh_matches();
+            }
+            Command::SetMountPolicy(policy) => {
+                self.state.mount_policy = policy;
             }
             Command::SetTopN(top_n) => self.set_top_n(top_n),
             Command::SetSizeBinWidth(width) => self.set_size_bin_width(width),
@@ -2643,6 +2669,10 @@ impl App {
             return;
         };
         let config = ScanConfig::new(root);
+        let config = ScanConfig {
+            mount_policy: self.state.mount_policy,
+            ..config
+        };
         self.scan_config = Some(config.clone());
         self.state.observed_space = None;
         self.space_before.clear();

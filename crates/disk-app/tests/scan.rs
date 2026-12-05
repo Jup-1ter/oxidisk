@@ -21,7 +21,7 @@ use disk_app::{App, AppState, Command, Platform, ScanBackend, ScanStatus};
 use disk_core::ports::MountInfo;
 use disk_core::snapshot::NodeId;
 use disk_scan::fake::{FakeFs, FakeFsBuilder, GenSpec, Jittery, generate};
-use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome};
+use disk_scan::{CancelToken, MountPolicy, ScanConfig, ScanEvent, ScanOutcome};
 
 fn small_fs() -> FakeFs {
     let mut builder = FakeFsBuilder::new();
@@ -263,4 +263,48 @@ fn progress_events_stay_within_the_rate_limit() {
             "21 progress events within {span:?}"
         );
     }
+}
+
+/// Records the mount policy of the scan it receives, then cancels it.
+struct PolicyBackend(Arc<Mutex<Vec<MountPolicy>>>);
+
+impl ScanBackend for PolicyBackend {
+    fn scan(
+        &self,
+        config: &ScanConfig,
+        _cancel: &CancelToken,
+        _on_event: &(dyn Fn(ScanEvent) + Sync),
+    ) -> ScanOutcome {
+        self.0.lock().unwrap().push(config.mount_policy);
+        ScanOutcome::Cancelled
+    }
+}
+
+#[test]
+fn the_mount_policy_reaches_the_next_scan() {
+    // covers: SCAN-014, GUI-002
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut app = App::new(
+        Platform::new(Box::new(PolicyBackend(Arc::clone(&seen)))),
+        Arc::new(|| {}),
+    );
+
+    app.handle(Command::ChooseRoot(PathBuf::from("/")));
+    app.handle(Command::SetMountPolicy(MountPolicy::CrossAll));
+    app.handle(Command::StartScan);
+    wait_for(&mut app, |state| {
+        !matches!(state.scan, ScanStatus::Running { .. })
+    });
+    assert_eq!(app.state().mount_policy, MountPolicy::CrossAll);
+    assert_eq!(*seen.lock().unwrap(), vec![MountPolicy::CrossAll]);
+
+    app.handle(Command::SetMountPolicy(MountPolicy::StayOnFilesystem));
+    app.handle(Command::StartScan);
+    wait_for(&mut app, |state| {
+        !matches!(state.scan, ScanStatus::Running { .. })
+    });
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![MountPolicy::CrossAll, MountPolicy::StayOnFilesystem]
+    );
 }

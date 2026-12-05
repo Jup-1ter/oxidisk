@@ -12,6 +12,7 @@ use disk_core::age::BUCKET_LABELS;
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
 use disk_core::stats::Explanation;
+use disk_scan::MountPolicy;
 
 use crate::Method;
 use crate::map::{ColourScheme, Metric};
@@ -559,12 +560,14 @@ pub enum Msg {
     ShortcutQuit,
     /// Shortcut help: show the shortcut list.
     ShortcutHelp,
-    /// App bar: the mounted-filesystem menu (T12.7).
+    /// Filter bar: the mount-boundary policy group (T12.7).
     Mounts,
-    /// Mount menu: the mount table could not be read.
-    MountsUnavailable,
-    /// Mount menu: the platform reports no usable mounts.
-    NoMounts,
+    /// Mount policy: do not enter other mounts (like `du -x`).
+    MountStayOnMount,
+    /// Mount policy: enter other mounts of the same filesystem.
+    MountStayOnFilesystem,
+    /// Mount policy: enter every mount.
+    MountCrossAll,
     /// Editable root path: type a path and press Enter to scan (T12.10).
     RootPathHint,
     /// Pane header: dock control (T12.2).
@@ -772,8 +775,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ShortcutQuit => "Quit",
         Msg::ShortcutHelp => "Show this help",
         Msg::Mounts => "Mounts",
-        Msg::MountsUnavailable => "Could not read the mount table.",
-        Msg::NoMounts => "No mounted filesystems are available.",
+        Msg::MountStayOnMount => "Do not cross mounts",
+        Msg::MountStayOnFilesystem => "Cross mounts of this filesystem",
+        Msg::MountCrossAll => "Cross every mount",
         Msg::RootPathHint => "Type a directory and press Enter to scan it",
         Msg::Dock => "Dock",
         Msg::DockLeft => "Left edge",
@@ -917,6 +921,16 @@ pub const fn hidden_filter(filter: HiddenFilter) -> &'static str {
         HiddenFilter::Any => en(Msg::Any),
         HiddenFilter::Hidden => en(Msg::Hidden),
         HiddenFilter::Visible => en(Msg::Visible),
+    }
+}
+
+/// The label of the mount-boundary policy (SCAN-014).
+#[must_use]
+pub const fn mount_policy(policy: MountPolicy) -> &'static str {
+    match policy {
+        MountPolicy::StayOnMount => en(Msg::MountStayOnMount),
+        MountPolicy::StayOnFilesystem => en(Msg::MountStayOnFilesystem),
+        MountPolicy::CrossAll => en(Msg::MountCrossAll),
     }
 }
 

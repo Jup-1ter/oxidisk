@@ -478,7 +478,7 @@ forward, zoom in/out, panes, clear filters) and a help window that lists them.
 Discoverable from the app bar. Existing mouse behavior stays.
 
 ### T12.7 Mount point navigation
-Status: done — 2026-12-04: `Platform` exposes the existing `MountTable` port to headless `App::filesystems`, which drops pseudo filesystems and automounts, sorts by path and collapses duplicate mount points; the app bar has a Mounts menu that refreshes on open and starts a scan from the chosen mount point
+Status: done — 2026-12-04: `Platform` exposes the existing `MountTable` port to headless `App::filesystems`, which drops pseudo filesystems and automounts, sorts by path and collapses duplicate mount points; the app bar has a Mounts menu that refreshes on open and starts a scan from the chosen mount point. 2026-12-05: the menu is superseded by the `MountPolicy` selector (T12.11); `App::filesystems` and its test stay until a caller needs them.
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app
@@ -520,6 +520,32 @@ Finding 17. The location after the app name in the top-left is a read-only
 label. Make it an editable path field that accepts a typed path and starts a
 scan from it, as an alternative to the file dialog. Validate through the
 existing `ChooseRoot` path; do not add filesystem access to the GUI.
+
+### T12.11 M12 hands-on follow-ups
+Status: done — 2026-12-05: eight residual defects from the developer's hands-on pass. The chip colours are per interaction state, so Clear Filters hovers and presses again. The dock menu and close are both 26 pt square buttons with painted glyphs (the bundled fonts lack `⋮`). The Statistics sections share at most their natural height, so the auto-expanding window no longer drags itself to the screen height. A full-length accent edge shows the resize side, thicker while dragging. `SetMtimeAfter`/`SetMtimeBefore` clamp the opposite bound, so the time range stays ordered. The mount-point menu is replaced by the CLI-like `MountPolicy` selector in the filter bar, applied to the next scan. Every small label in the wrapped filter bar goes through `theme::glyph`, keeping the row gap. Tree columns resize from the header dividers (session-only) and a water-fill allocator grows only the columns that do not fit, giving the surplus to Name.
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+The developer's second review of M12, after using the build:
+
+1. Clear Filters has no hover or press feedback: `Button::fill` overrides
+   egui's state visuals.
+2. The dock menu and the close button differ in size, and the menu's `⋮` is
+   missing from the bundled fonts.
+3. The Statistics window still grows to the screen height on its own.
+4. The panel resize highlight is gone after T12.5 removed egui's stroke.
+5. The time filter bounds can cross (`after > before`).
+6. The mount-boundary control should be a policy selector like the CLI
+   `--mounts`, not a list of mount points.
+7. A wrapped toolbar row that starts with a small `≥`/`≤` glyph still loses
+   its row spacing (the T12.5 fix only covered captions).
+8. Tree columns cannot be resized, and widening the pane grows columns that
+   already fit instead of the truncated ones.
+
+Tests cite FIND-002 (time bounds), SCAN-014 and GUI-002 (policy reaches the
+scan), TREE-001 and UX-001 (column widths); the hover, glyph and highlight
+rendering need the developer's eyes.
 
 ## Done
 

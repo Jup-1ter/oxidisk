@@ -13,6 +13,7 @@ pub mod platform;
 mod theme;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -31,9 +32,9 @@ use disk_app::{
 };
 use disk_app::{Column as TreeColumn, Overlay};
 use disk_core::diff::{DiffEntry, DiffEntryValues, DiffTotals, DirectoryDelta};
-use disk_core::ports::MountInfo;
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{LargestEntry, SizeDistribution, Stats};
+use disk_scan::MountPolicy;
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
@@ -48,6 +49,11 @@ const METRICS: [Metric; 4] = [
 ];
 const COLOURS: [ColourScheme; 3] = [ColourScheme::Type, ColourScheme::Age, ColourScheme::Depth];
 const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+const MOUNT_POLICIES: [MountPolicy; 3] = [
+    MountPolicy::StayOnMount,
+    MountPolicy::StayOnFilesystem,
+    MountPolicy::CrossAll,
+];
 const SEARCH_TARGETS: [SearchTarget; 3] = [
     SearchTarget::Name,
     SearchTarget::Path,
@@ -224,15 +230,17 @@ fn tree_min_width(ctx: &egui::Context, columns: &[(TreeColumn, &'static str, f32
     widths + gaps + SCROLLBAR_WIDTH + theme::pane_inset().sum().x + 2.0
 }
 
-/// Shows a resizable panel without egui's transient edge highlight.
+/// Shows a resizable panel with an intentional hover/drag highlight.
 ///
-/// egui paints the hover/drag edge from `widgets.active`/`hovered.fg_stroke`
-/// after the contents. The review saw that line stop short of the window
-/// corner, so it is removed; the panel keeps its dim idle separator and the
-/// resize cursor. The content UI gets the normal style back before it adds
-/// widgets (T12.5, review #15).
+/// egui paints its own transient edge from `widgets.active`/`hovered.fg_stroke`
+/// after the contents; that line stopped short of the window corner, and simply
+/// removing it left no feedback at all. The built-in stroke is suppressed and
+/// the shell paints a full-length accent edge along the side being resized,
+/// with a thicker edge while the drag is active (T12.5, review #15).
 fn quiet_panel<R>(
     ui: &mut egui::Ui,
+    id: &str,
+    side: Dock,
     panel: Panel,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
@@ -246,7 +254,151 @@ fn quiet_panel<R>(
         add_contents(ui)
     });
     ui.set_style(original);
+    let resize_id = ui.scope_id().with(id).with("__resize");
+    if let Some(resize) = ui.ctx().read_response(resize_id)
+        && (resize.hovered() || resize.dragged())
+    {
+        paint_panel_highlight(
+            ui,
+            resize_id,
+            side,
+            response.response.rect,
+            resize.dragged(),
+        );
+    }
     response
+}
+
+/// Paints the accent edge of a docked pane next to its resize handle.
+///
+/// The line runs the whole pane side, including the corners, so it does not
+/// stop short the way egui's own transient stroke did (T12.5, review #15).
+fn paint_panel_highlight(
+    ui: &egui::Ui,
+    layer: egui::Id,
+    side: Dock,
+    rect: egui::Rect,
+    dragging: bool,
+) {
+    let tokens = theme::Tokens::of(ui.visuals());
+    let width = if dragging { 3.0 } else { 2.0 };
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Middle, layer))
+        .with_clip_rect(ui.ctx().content_rect());
+    let stroke = Stroke::new(width, tokens.accent);
+    match side {
+        Dock::Left => {
+            painter.vline(width.mul_add(-0.5, rect.right()), rect.y_range(), stroke);
+        }
+        Dock::Right => {
+            painter.vline(width.mul_add(0.5, rect.left()), rect.y_range(), stroke);
+        }
+        Dock::Bottom => {
+            painter.hline(rect.x_range(), width.mul_add(0.5, rect.top()), stroke);
+        }
+        Dock::Hidden | Dock::Floating => {}
+    }
+}
+
+/// Distributes the tree table's width without growing columns that fit.
+///
+/// A column whose content already fits keeps its desired width; the columns
+/// that still need room share the rest equally, so widening the pane grows the
+/// truncated columns (Modified in the review) and never the small ones (Dirs).
+/// Space beyond every desire goes to the flex column, normally Name. A manual
+/// width is exact: it is removed from the shared pool, and the flex column
+/// absorbs the surplus only when it is not the manually sized one
+/// (T12.3 review #8).
+fn tree_column_widths(
+    available: f32,
+    spacing: f32,
+    desired: &[f32],
+    at_least: &[f32],
+    overrides: &[Option<f32>],
+    flex: usize,
+) -> Vec<f32> {
+    let count = desired.len().min(at_least.len());
+    if count == 0 {
+        return Vec::new();
+    }
+    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
+    let budget = (available - gaps).max(0.0);
+    let mut widths = vec![0.0_f32; count];
+    let mut fixed = 0.0_f32;
+    let mut free = Vec::new();
+    for index in 0..count {
+        match overrides.get(index).copied().flatten() {
+            Some(width) => {
+                let width = width.max(at_least[index]);
+                widths[index] = width;
+                fixed += width;
+            }
+            None => free.push(index),
+        }
+    }
+    if free.is_empty() {
+        return layout::round_to_pixels(&widths);
+    }
+    let free_budget = (budget - fixed).max(0.0);
+    let free_desired: Vec<f32> = free.iter().map(|&index| desired[index]).collect();
+    let free_min: Vec<f32> = free.iter().map(|&index| at_least[index]).collect();
+    let mut allocated = water_fill(free_budget, &free_desired, &free_min);
+    let assigned: f32 = allocated.iter().sum();
+    let surplus = free_budget - assigned;
+    if surplus > 0.0 {
+        // Everything fits; only the flex column may take the extra room. A
+        // manual width stays exact, so the surplus then goes to another free
+        // column.
+        let flex_is_manual = overrides.get(flex).copied().flatten().is_some();
+        let target = if flex_is_manual {
+            free.last().copied()
+        } else {
+            Some(flex)
+        };
+        let position = target
+            .and_then(|index| free.iter().position(|&free_index| free_index == index))
+            .unwrap_or_else(|| free.len().saturating_sub(1));
+        allocated[position] += surplus;
+    }
+    for (&index, width) in free.iter().zip(allocated) {
+        widths[index] = width;
+    }
+    layout::round_to_pixels(&widths)
+}
+
+/// Fills `budget` with widths between each minimum and desire.
+///
+/// Every column below the common level gets its whole desire; the columns
+/// above it get the level. The level is found by bisection, so growth is
+/// monotone and continuous (T12.3 review #8).
+fn water_fill(budget: f32, desired: &[f32], at_least: &[f32]) -> Vec<f32> {
+    let count = desired.len().min(at_least.len());
+    let sum_min: f32 = at_least.iter().take(count).sum();
+    if budget <= sum_min {
+        return at_least.iter().take(count).copied().collect();
+    }
+    let sum_desired: f32 = desired.iter().take(count).sum();
+    if budget >= sum_desired {
+        return desired.iter().take(count).copied().collect();
+    }
+    let highest = desired.iter().take(count).copied().fold(0.0, f32::max);
+    let mut low = 0.0_f32;
+    let mut high = highest;
+    for _ in 0..60 {
+        let level = low + (high - low) / 2.0;
+        let used: f32 = (0..count)
+            .map(|index| level.max(at_least[index]).min(desired[index]))
+            .sum();
+        if used < budget {
+            low = level;
+        } else {
+            high = level;
+        }
+    }
+    (0..count)
+        .map(|index| high.max(at_least[index]).min(desired[index]))
+        .collect()
 }
 
 /// Distributes `available` points across columns by desire (M11 review #3/#4).
@@ -654,10 +806,6 @@ pub struct Gui {
     root_edit: String,
     /// Root the editable path was last synchronised with.
     root_edit_root: Option<PathBuf>,
-    /// Filesystems listed by the mount menu, refreshed when it opens (T12.7).
-    mounts: Vec<MountInfo>,
-    /// Whether the last mount-table read failed.
-    mounts_failed: bool,
     /// Node whose details were last requested.
     last_details: Option<NodeId>,
     /// Primary selection the tree last scrolled to.
@@ -668,6 +816,11 @@ pub struct Gui {
     search_cache: Option<SearchCache>,
     /// Cached desired column widths of the tree table (M11 review #4).
     tree_widths: Option<WidthCache>,
+    /// Manual tree-column widths from dragging a header divider (T12.3 #8).
+    ///
+    /// Session-only, like the dock layout; a restart starts from the content
+    /// widths. Keyed by column so hiding and showing keeps the width.
+    tree_column_overrides: HashMap<TreeColumn, f32>,
     /// Cached desired column widths of the catalog table (M11 review #4).
     catalog_widths: Option<WidthCache>,
     /// Catalog rows of the installed snapshot, reused across frames (T10.4).
@@ -853,10 +1006,25 @@ fn docked_on(tree: Dock, details: Dock, side: Dock) -> impl Iterator<Item = Dock
     })
 }
 
+/// Side of the square dock-header buttons, matching the row height (T12.2).
+const DOCK_BUTTON_SIZE: f32 = 26.0;
+
 /// Pane-header dock control; returns the requested position (T12.2).
+///
+/// The control is a square button with a painted vertical ellipsis. The
+/// bundled fonts have no `⋮` (U+22EE), so the glyph is painted instead of
+/// written as text, and the button matches the close control next to it
+/// (T12.2 review follow-up).
 fn dock_menu(ui: &mut egui::Ui, current: Dock) -> Option<Dock> {
     let mut next = None;
-    let response = ui.menu_button("⋮", |ui| {
+    let response = dock_header_button(ui);
+    let ink = ui.style().interact(&response).fg_stroke.color;
+    let center = response.rect.center();
+    for offset in [-5.0, 0.0, 5.0] {
+        ui.painter()
+            .circle_filled(center + egui::vec2(0.0, offset), 1.6, ink);
+    }
+    egui::Popup::menu(&response).show(|ui| {
         for (dock, label) in [
             (Dock::Left, text::Msg::DockLeft),
             (Dock::Right, text::Msg::DockRight),
@@ -874,8 +1042,36 @@ fn dock_menu(ui: &mut egui::Ui, current: Dock) -> Option<Dock> {
             ui.close();
         }
     });
-    response.response.on_hover_text(text::en(text::Msg::Dock));
+    response.on_hover_text(text::en(text::Msg::Dock));
     next
+}
+
+/// A square, frame-styled button for a dock header.
+fn dock_header_button(ui: &mut egui::Ui) -> egui::Response {
+    ui.add(egui::Button::new("").min_size(egui::vec2(DOCK_BUTTON_SIZE, DOCK_BUTTON_SIZE)))
+}
+
+/// The close control of a dock header, sized like [`dock_menu`].
+fn dock_close_button(ui: &mut egui::Ui) -> egui::Response {
+    let response = dock_header_button(ui);
+    let ink = ui.style().interact(&response).fg_stroke.color;
+    let center = response.rect.center();
+    let arm = 4.5;
+    ui.painter().line_segment(
+        [
+            center + egui::vec2(-arm, -arm),
+            center + egui::vec2(arm, arm),
+        ],
+        Stroke::new(1.6, ink),
+    );
+    ui.painter().line_segment(
+        [
+            center + egui::vec2(-arm, arm),
+            center + egui::vec2(arm, -arm),
+        ],
+        Stroke::new(1.6, ink),
+    );
+    response.on_hover_text(text::en(text::Msg::DockClose))
 }
 
 /// Erases the distinct opaque types of the platform dialog futures (T10.2).
@@ -935,13 +1131,12 @@ impl Gui {
                 .as_ref()
                 .map_or_else(String::new, |path| path.display().to_string()),
             root_edit_root: state.root.clone(),
-            mounts: Vec::new(),
-            mounts_failed: false,
             last_details: None,
             last_tree_scroll: None,
             mesh: None,
             search_cache: None,
             tree_widths: None,
+            tree_column_overrides: HashMap::new(),
             catalog_widths: None,
             catalog_cache: None,
             last_map_bounds: None,
@@ -1292,25 +1487,14 @@ impl Gui {
 
     /// Selects `path` as the scan root and starts a scan (T12.7, T12.10).
     ///
-    /// A typed path and a mount point go through the same [`Command::ChooseRoot`]
-    /// as the file dialog, so the GUI never touches the filesystem itself and
-    /// an unreadable or missing path fails the scan with the usual notice.
+    /// A typed path goes through the same [`Command::ChooseRoot`] as the file
+    /// dialog, so the GUI never touches the filesystem itself and an
+    /// unreadable or missing path fails the scan with the usual notice.
     fn start_root(&mut self, path: PathBuf) {
         self.root_edit = path.display().to_string();
         self.root_edit_root = Some(path.clone());
         self.app.handle(Command::ChooseRoot(path));
         self.app.handle(Command::StartScan);
-    }
-
-    /// Refreshes the mount menu from the platform's mount table (T12.7).
-    fn refresh_mounts(&mut self) {
-        if let Ok(mounts) = self.app.filesystems() {
-            self.mounts = mounts;
-            self.mounts_failed = false;
-        } else {
-            self.mounts.clear();
-            self.mounts_failed = true;
-        }
     }
 
     /// Asks for a `.dascan` path and starts saving the snapshot (SAVE-001).
@@ -1892,8 +2076,17 @@ impl Gui {
                 // around it; the zero-height separator below makes this exact
                 // (M11 review #5, T12.3 review #4).
                 let spacing = ui.spacing().item_spacing.y * 2.0;
-                let (heights, overflow) =
-                    section_heights(ui.available_height(), spacing, &desired, &at_least);
+                // The window is auto-expanding, so `available_height()` can be
+                // the whole screen. Feeding that back into the sections made
+                // the content grow every frame and dragged the window to full
+                // height once it passed the natural size. The sections share
+                // only up to their natural height; extra window space stays
+                // empty (T12.3, review #4).
+                let gaps =
+                    u16::try_from(desired.len().saturating_sub(1)).map_or(f32::MAX, f32::from);
+                let natural = spacing.mul_add(gaps, desired.iter().sum::<f32>());
+                let available = ui.available_height().min(natural);
+                let (heights, overflow) = section_heights(available, spacing, &desired, &at_least);
                 let mut sections = |ui: &mut egui::Ui| {
                     let body = |index: usize| {
                         (heights[index] - heading_height - HEADER_HEIGHT).max(ROW_HEIGHT)
@@ -2258,36 +2451,6 @@ impl Gui {
                                     ui.close();
                                 }
                             });
-                            ui.menu_button(text::en(text::Msg::Mounts), |ui| {
-                                self.refresh_mounts();
-                                if self.mounts_failed {
-                                    ui.label(text::en(text::Msg::MountsUnavailable));
-                                    return;
-                                }
-                                if self.mounts.is_empty() {
-                                    ui.label(text::en(text::Msg::NoMounts));
-                                    return;
-                                }
-                                let mut chosen = None;
-                                for mount in &self.mounts {
-                                    let label = format!(
-                                        "{}  ({})",
-                                        mount.mount_point.display(),
-                                        mount.fs_type.to_string_lossy()
-                                    );
-                                    if ui
-                                        .button(label)
-                                        .on_hover_text(mount.mount_point.display().to_string())
-                                        .clicked()
-                                    {
-                                        chosen = Some(mount.mount_point.clone());
-                                        ui.close();
-                                    }
-                                }
-                                if let Some(path) = chosen {
-                                    self.start_root(path);
-                                }
-                            });
                             if ui
                                 .add_enabled(can_reveal, egui::Button::new(text::reveal()))
                                 .on_hover_text(text::en(text::Msg::RevealHint))
@@ -2345,6 +2508,7 @@ impl Gui {
                     let older_than = state.map.older_than;
                     let theme = state.theme;
                     let filter = state.filter.clone();
+                    let mount_policy = state.mount_policy;
                     let target = state.search.target;
                     let reference = state
                         .snapshot
@@ -2504,13 +2668,29 @@ impl Gui {
                     if next_hidden != filter.hidden {
                         self.app.handle(Command::SetHiddenFilter(next_hidden));
                     }
+                    theme::caption(ui, text::en(text::Msg::Mounts));
+                    let mut next_mount_policy = mount_policy;
+                    egui::ComboBox::from_id_salt("mount-policy")
+                        .selected_text(text::mount_policy(mount_policy))
+                        .show_ui(ui, |ui| {
+                            for option in MOUNT_POLICIES {
+                                ui.selectable_value(
+                                    &mut next_mount_policy,
+                                    option,
+                                    text::mount_policy(option),
+                                );
+                            }
+                        });
+                    if next_mount_policy != mount_policy {
+                        self.app.handle(Command::SetMountPolicy(next_mount_policy));
+                    }
                     if let Some(reference) = reference {
                         let mut after_days = format::days_f64(
                             filter
                                 .mtime_after
                                 .map_or(0, |bound| days_ago(reference, bound)),
                         );
-                        ui.label(egui::RichText::new("≥").color(tokens.muted));
+                        theme::glyph(ui, "≥", 13.5, tokens.muted);
                         let after = ui.add(
                             egui::DragValue::new(&mut after_days)
                                 .speed(1.0)
@@ -2523,7 +2703,7 @@ impl Gui {
                                 .mtime_before
                                 .map_or(0, |bound| days_ago(reference, bound)),
                         );
-                        ui.label(egui::RichText::new("≤").color(tokens.muted));
+                        theme::glyph(ui, "≤", 13.5, tokens.muted);
                         let before = ui.add(
                             egui::DragValue::new(&mut before_days)
                                 .speed(1.0)
@@ -2531,13 +2711,17 @@ impl Gui {
                                 .custom_formatter(format::days_edit)
                                 .custom_parser(format::parse_days),
                         );
-                        if after.changed() || before.changed() {
-                            self.app.handle(Command::SetMtimeRange {
-                                after: format::days_bound(after_days)
+                        if after.changed() {
+                            self.app.handle(Command::SetMtimeAfter(
+                                format::days_bound(after_days)
                                     .map(|days| days_before(reference, days)),
-                                before: format::days_bound(before_days)
+                            ));
+                        }
+                        if before.changed() {
+                            self.app.handle(Command::SetMtimeBefore(
+                                format::days_bound(before_days)
                                     .map(|days| days_before(reference, days)),
-                            });
+                            ));
                         }
                     }
                     if theme::chip(ui, false, text::en(text::Msg::ClearFilters)).clicked() {
@@ -2769,9 +2953,15 @@ impl Gui {
                 .min_size(min_size.x)
                 .max_size(max_width),
         };
-        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
-            next = self.details_contents(ui, true);
-        });
+        quiet_panel(
+            ui,
+            "details",
+            side,
+            panel.frame(theme::pane_frame(tokens)),
+            |ui| {
+                next = self.details_contents(ui, true);
+            },
+        );
         if let Some(dock) = next {
             self.details.set(dock);
         }
@@ -2806,11 +2996,7 @@ impl Gui {
                 if let Some(dock) = dock_menu(ui, self.details.dock) {
                     next = Some(dock);
                 }
-                if ui
-                    .small_button("×")
-                    .on_hover_text(text::en(text::Msg::DockClose))
-                    .clicked()
-                {
+                if dock_close_button(ui).clicked() {
                     next = Some(Dock::Hidden);
                 }
             });
@@ -2970,9 +3156,15 @@ impl Gui {
                 .default_size(420.0)
                 .min_size(min_width),
         };
-        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
-            next = self.tree_contents(ui, &mut commands, true);
-        });
+        quiet_panel(
+            ui,
+            "tree",
+            side,
+            panel.frame(theme::pane_frame(tokens)),
+            |ui| {
+                next = self.tree_contents(ui, &mut commands, true);
+            },
+        );
         if let Some(dock) = next {
             self.tree.set(dock);
         }
@@ -3060,11 +3252,7 @@ impl Gui {
                 if let Some(dock) = dock_menu(ui, self.tree.dock) {
                     next = Some(dock);
                 }
-                if ui
-                    .small_button("×")
-                    .on_hover_text(text::en(text::Msg::DockClose))
-                    .clicked()
-                {
+                if dock_close_button(ui).clicked() {
                     next = Some(Dock::Hidden);
                 }
                 ui.label(text::rows(self.app.state().tree.rows().len()));
@@ -3099,6 +3287,14 @@ impl Gui {
         let ctx = ui.ctx().clone();
         let order: Vec<TreeColumn> = columns.iter().map(|&(column, _, _)| column).collect();
         let snapshot = state.snapshot.clone();
+        let flex = columns
+            .iter()
+            .position(|&(column, _, _)| column == TreeColumn::Name)
+            .unwrap_or(0);
+        let overrides: Vec<Option<f32>> = columns
+            .iter()
+            .map(|&(column, _, _)| self.tree_column_overrides.get(&column).copied())
+            .collect();
         let widths = if let Some(snapshot) = &snapshot {
             let widths_stale = self.tree_widths.as_ref().is_none_or(|cache| {
                 !Arc::ptr_eq(&cache.snapshot, snapshot)
@@ -3117,7 +3313,16 @@ impl Gui {
             }
             self.tree_widths.as_ref().map_or_else(
                 || columns.iter().map(|&(_, _, width)| width).collect(),
-                |cache| column_widths(available_width, spacing, &cache.desired, &cache.at_least),
+                |cache| {
+                    tree_column_widths(
+                        available_width,
+                        spacing,
+                        &cache.desired,
+                        &cache.at_least,
+                        &overrides,
+                        flex,
+                    )
+                },
             )
         } else {
             columns.iter().map(|&(_, _, width)| width).collect()
@@ -3128,12 +3333,13 @@ impl Gui {
         // over the column titles (T10.6).
         let header_bottom = ui.cursor().top() + HEADER_HEIGHT;
         let modifiers = ui.input(|input| input.modifiers);
+        let mut resized: Option<(TreeColumn, f32)> = None;
         let mut table = TableBuilder::new(ui)
             .id_salt("tree-table")
             .sense(Sense::click())
             .animate_scrolling(false)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for width in widths {
+        for &width in &widths {
             table = table.column(ExtraColumn::exact(width).clip(true));
         }
         let mut table = table.max_scroll_height(available_height);
@@ -3143,8 +3349,9 @@ impl Gui {
 
         table
             .header(HEADER_HEIGHT, |mut header| {
-                for &(column, title, _) in &columns {
+                for (index, &(column, title, _)) in columns.iter().enumerate() {
                     header.col(|ui| {
+                        let cell = ui.max_rect();
                         let active = column == sort_column;
                         let response = ui.add(egui::Button::new(title).frame(false).truncate());
                         if active {
@@ -3168,6 +3375,33 @@ impl Gui {
                                 default_order(column)
                             };
                             commands.push(Command::SortBy(column, order));
+                        }
+                        // The divider owns the right edge of the header cell.
+                        // Dragging it stores a manual width for this column;
+                        // the next frame allocates the other columns around it
+                        // (T12.3 review #8).
+                        let handle = egui::Rect::from_min_max(
+                            egui::pos2(cell.right() - 3.0, cell.top()),
+                            egui::pos2(cell.right() + 3.0, cell.bottom()),
+                        );
+                        let response = ui.interact(
+                            handle,
+                            ui.make_persistent_id(("tree-column-resize", column)),
+                            Sense::drag(),
+                        );
+                        if response.hovered() || response.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                            let color = ui.visuals().selection.bg_fill;
+                            ui.painter().vline(
+                                cell.right() - 0.5,
+                                cell.y_range(),
+                                Stroke::new(1.5, color),
+                            );
+                        }
+                        if response.dragged() {
+                            let width =
+                                widths.get(index).copied().unwrap_or(0.0) + response.drag_delta().x;
+                            resized = Some((column, width.max(TREE_MIN_COLUMN_WIDTH)));
                         }
                     });
                 }
@@ -3232,6 +3466,10 @@ impl Gui {
                     }
                 });
             });
+
+        if let Some((column, width)) = resized {
+            self.tree_column_overrides.insert(column, width);
+        }
 
         if self.app.state().focus == Pane::Tree {
             let strip = egui::Rect::from_min_max(
@@ -5391,6 +5629,56 @@ mod tests {
 
         assert_eq!(column_widths(400.0, 0.0, &[], &[]).len(), 0);
         assert!(column_widths(0.0, 8.0, &[10.0], &[40.0])[0] >= 40.0);
+    }
+
+    // covers: TREE-001, UX-001
+    #[test]
+    fn tree_widths_grow_only_the_columns_that_do_not_fit() {
+        let desired = [50.0, 140.0];
+        let at_least = [28.0, 28.0];
+        let narrow = tree_column_widths(148.0, 8.0, &desired, &at_least, &[None, None], 0);
+        let wide = tree_column_widths(198.0, 8.0, &desired, &at_least, &[None, None], 0);
+        assert!((narrow[0] - 50.0).abs() < 0.5, "{narrow:?}");
+        assert!((wide[0] - 50.0).abs() < 0.5, "{wide:?}");
+        assert!(wide[1] > narrow[1] + 1.0, "{narrow:?} -> {wide:?}");
+        assert!((wide[1] - 140.0).abs() < 0.5, "{wide:?}");
+
+        let roomy = tree_column_widths(248.0, 8.0, &desired, &at_least, &[None, None], 0);
+        assert!(
+            (roomy[0] - 100.0).abs() < 0.5,
+            "surplus goes to the flex column"
+        );
+        assert!((roomy[1] - 140.0).abs() < 0.5, "{roomy:?}");
+    }
+
+    // covers: TREE-001, UX-001
+    #[test]
+    fn manual_tree_widths_are_exact_and_the_rest_share_the_space() {
+        let desired = [50.0, 140.0];
+        let at_least = [28.0, 28.0];
+
+        let fixed_second =
+            tree_column_widths(198.0, 8.0, &desired, &at_least, &[None, Some(100.0)], 0);
+        assert!((fixed_second[0] - 90.0).abs() < 0.5, "{fixed_second:?}");
+        assert!((fixed_second[1] - 100.0).abs() < 0.5, "{fixed_second:?}");
+
+        let fixed_flex =
+            tree_column_widths(198.0, 8.0, &desired, &at_least, &[Some(80.0), None], 0);
+        assert!((fixed_flex[0] - 80.0).abs() < 0.5, "{fixed_flex:?}");
+        assert!((fixed_flex[1] - 110.0).abs() < 0.5, "{fixed_flex:?}");
+
+        let all_fixed = tree_column_widths(
+            198.0,
+            8.0,
+            &desired,
+            &at_least,
+            &[Some(60.0), Some(100.0)],
+            0,
+        );
+        assert_eq!(all_fixed, vec![60.0, 100.0]);
+
+        let tiny = tree_column_widths(40.0, 8.0, &desired, &at_least, &[None, None], 0);
+        assert!(tiny.iter().all(|width| *width >= 28.0), "{tiny:?}");
     }
 
     // covers: STAT-002, STAT-003, UX-001

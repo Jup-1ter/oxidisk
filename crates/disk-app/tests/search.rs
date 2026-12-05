@@ -285,18 +285,12 @@ fn full_filters_update_matches_without_mutating_the_snapshot() {
     app.handle(Command::SetHiddenFilter(HiddenFilter::Any));
 
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
-    app.handle(Command::SetMtimeRange {
-        after: Some(cutoff),
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(Some(cutoff)));
     let search = &app.state().search;
     assert!(search.is_match(notes));
     assert!(!search.is_match(report), "mtime 1000 < 1500");
     assert!(!search.is_match(hidden), "unknown mtime is excluded");
-    app.handle(Command::SetMtimeRange {
-        after: None,
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(None));
     assert!(!app.state().search.is_active());
 
     let after: Vec<_> = {
@@ -350,10 +344,7 @@ fn clear_filters_resets_every_filter_but_keeps_the_search_text() {
     app.handle(Command::SetKind(Some(NodeKind::File)));
     app.handle(Command::SetHiddenFilter(HiddenFilter::Hidden));
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
-    app.handle(Command::SetMtimeRange {
-        after: Some(cutoff),
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(Some(cutoff)));
 
     app.handle(Command::ClearFilters);
 
@@ -363,4 +354,36 @@ fn clear_filters_resets_every_filter_but_keeps_the_search_text() {
         app.state().search.is_active(),
         "the search text survives clearing the filters"
     );
+}
+
+#[test]
+fn mtime_bounds_stay_ordered_in_both_directions() {
+    // covers: FIND-002
+    let mut app = app_with(vec![first_fs()]);
+    scan(&mut app);
+
+    let early = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    let late = SystemTime::UNIX_EPOCH + Duration::from_secs(2000);
+
+    app.handle(Command::SetMtimeBefore(Some(early)));
+    app.handle(Command::SetMtimeAfter(Some(late)));
+    assert_eq!(app.state().filter.mtime_after, Some(late));
+    assert_eq!(
+        app.state().filter.mtime_before,
+        Some(late),
+        "raising the lower bound pushes the upper bound up"
+    );
+
+    app.handle(Command::SetMtimeBefore(Some(early)));
+    assert_eq!(
+        app.state().filter.mtime_after,
+        Some(early),
+        "lowering the upper bound pulls the lower bound down"
+    );
+    assert_eq!(app.state().filter.mtime_before, Some(early));
+
+    app.handle(Command::SetMtimeAfter(None));
+    app.handle(Command::SetMtimeBefore(None));
+    assert_eq!(app.state().filter.mtime_after, None);
+    assert_eq!(app.state().filter.mtime_before, None);
 }
