@@ -136,7 +136,10 @@ impl Tokens {
         visuals.faint_bg_color = self.raised;
         visuals.code_bg_color = self.raised;
         visuals.window_stroke = Stroke::new(1.0, self.border);
-        visuals.window_corner_radius = CornerRadius::same(self.radius);
+        // Square windows: egui paints the resize highlight along straight edges and
+        // stops it at a rounded corner, which looks broken; at a square one it
+        // meets the frame cleanly.
+        visuals.window_corner_radius = CornerRadius::ZERO;
         visuals.menu_corner_radius = CornerRadius::same(self.radius);
         visuals.selection.bg_fill = self.accent;
         visuals.selection.stroke = Stroke::new(1.0, self.text);
@@ -262,62 +265,6 @@ pub(crate) fn status_frame(tokens: Tokens) -> Frame {
         .fill(tokens.bg)
         .inner_margin(Margin::symmetric(12, 5))
         .stroke(Stroke::new(1.0, tokens.border))
-}
-
-/// Frame of the explicit pre-scan banner.
-pub(crate) fn notice_frame(tokens: Tokens) -> Frame {
-    Frame::new()
-        .fill(tokens.accent_soft)
-        .inner_margin(Margin::symmetric(12, 8))
-        .stroke(Stroke::new(1.0, tokens.accent))
-        .corner_radius(CornerRadius::same(tokens.radius_small))
-}
-
-/// Caption above a group of controls.
-///
-/// The caption allocates the full interaction height even though its text is
-/// smaller, so a wrapped toolbar row that starts with a caption keeps the same
-/// spacing as a row of buttons (T12.5, review #14).
-pub(crate) fn caption(ui: &mut egui::Ui, text: &str) {
-    let tokens = Tokens::of(ui.visuals());
-    glyph(ui, text, 11.0, tokens.muted);
-}
-
-/// A small text token that still allocates the full interaction height.
-///
-/// A plain [`egui::Ui::label`] inside a wrapping toolbar makes the row as short
-/// as the text, so the vertical gap to the next row collapses. Every glyph of
-/// the filter row goes through this helper for the same row height (T12.5,
-/// review #14).
-pub(crate) fn glyph(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
-    let font = FontId::proportional(size);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let size = egui::vec2(
-        galley.size().x + 2.0,
-        ui.spacing().interact_size.y.max(galley.size().y),
-    );
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().galley(
-        rect.left_center() - egui::vec2(0.0, galley.size().y * 0.5),
-        galley,
-        color,
-    );
-}
-
-/// A fixed-height vertical rule between toolbar groups.
-///
-/// Unlike [`egui::Ui::separator`] inside a wrapping horizontal layout, this
-/// rule never asks for the toolbar's whole height, so it cannot collapse the
-/// gap between wrapped rows (T12.5, review #14).
-pub(crate) fn divider(ui: &mut egui::Ui) {
-    let tokens = Tokens::of(ui.visuals());
-    let size = egui::vec2(7.0, ui.spacing().interact_size.y);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.shrink2(egui::vec2(0.0, 5.0)).y_range(),
-        Stroke::new(1.0, tokens.border),
-    );
 }
 
 /// A small painted status dot.

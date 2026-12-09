@@ -308,3 +308,69 @@ fn the_mount_policy_reaches_the_next_scan() {
         vec![MountPolicy::CrossAll, MountPolicy::StayOnFilesystem]
     );
 }
+
+/// Records the configuration of every scan and returns an empty outcome.
+struct Recording(Arc<Mutex<Vec<ScanConfig>>>);
+
+impl ScanBackend for Recording {
+    fn scan(
+        &self,
+        config: &ScanConfig,
+        cancel: &CancelToken,
+        _on_event: &(dyn Fn(ScanEvent) + Sync),
+    ) -> ScanOutcome {
+        self.0.lock().unwrap().push(config.clone());
+        let _ = cancel;
+        ScanOutcome::Cancelled
+    }
+}
+
+#[test]
+fn scan_options_reach_the_scan_configuration() {
+    // covers: SCAN-014, SCAN-015, SCAN-020
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut app = App::new(
+        Platform::new(Box::new(Recording(Arc::clone(&seen)))),
+        Arc::new(|| {}),
+    );
+    app.handle(Command::ChooseRoot(PathBuf::from("/")));
+    app.handle(Command::SetScanOptions(disk_app::ScanOptions {
+        workers: NonZeroUsize::new(500),
+        include_pseudo: true,
+        exclude_names: vec![
+            " node_modules ".into(),
+            String::new(),
+            "node_modules".into(),
+        ],
+        exclude_paths: vec!["a/b".into()],
+    }));
+    let options = &app.state().scan_options;
+    assert_eq!(
+        options.workers,
+        NonZeroUsize::new(disk_app::MAX_SCAN_WORKERS)
+    );
+    assert_eq!(options.exclude_names, vec!["node_modules".to_owned()]);
+    assert_eq!(options.changed(), 4);
+
+    app.handle(Command::StartScan);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while seen.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the scan never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let config = seen.lock().unwrap().first().cloned().expect("a scan ran");
+    assert_eq!(config.workers.get(), disk_app::MAX_SCAN_WORKERS);
+    assert!(config.include_pseudo);
+    assert!(!config.exclusions.is_empty());
+}
+
+#[test]
+fn default_scan_options_leave_the_configuration_alone() {
+    // covers: SCAN-020
+    assert!(disk_app::ScanOptions::default().is_default());
+    let config = ScanConfig::new("/x");
+    let applied = disk_app::ScanOptions::default().apply(config.clone());
+    assert_eq!(applied.workers, config.workers);
+    assert!(applied.exclusions.is_empty());
+    assert!(!applied.include_pseudo);
+}

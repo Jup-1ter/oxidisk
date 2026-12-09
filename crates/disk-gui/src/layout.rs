@@ -131,34 +131,6 @@ fn solve_scale(items: &[Demand], target: f32) -> f32 {
     high
 }
 
-/// Aggregates the demands of a row (width) or stack (height) (spec §3).
-///
-/// The sizes add up along the main axis, and `gap` is counted between the
-/// children.
-#[must_use]
-pub(crate) fn main_axis(items: &[Demand], gap: f32) -> Demand {
-    let count = items.len();
-    let gaps = gap * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
-    Demand::new(
-        items.iter().map(|item| item.min).sum::<f32>() + gaps,
-        items.iter().map(|item| item.desired).sum::<f32>() + gaps,
-        items.iter().map(|item| item.cap).sum::<f32>() + gaps,
-    )
-}
-
-/// Aggregates the demands of a container along its cross axis (spec §3).
-///
-/// The container must fit the widest child; each child keeps its own cross
-/// size. That is the independent policy, which the dock panes use: every pane
-/// is its own resizable column, so no common stretch size is imposed.
-#[must_use]
-pub(crate) fn cross_axis(items: &[Demand]) -> Demand {
-    let min = items.iter().map(|item| item.min).fold(0.0, f32::max);
-    let desired = items.iter().map(|item| item.desired).fold(0.0, f32::max);
-    let cap = items.iter().map(|item| item.cap).fold(0.0, f32::max);
-    Demand::new(min, desired, cap)
-}
-
 /// Rounds sizes to whole points with the largest-remainder method (spec §2).
 ///
 /// The rounded sizes keep the rounded total, so no gap appears between columns.
@@ -188,7 +160,7 @@ pub(crate) fn round_to_pixels(sizes: &[f32]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Demand, cross_axis, distribute, main_axis, round_to_pixels};
+    use super::{Demand, distribute, round_to_pixels};
 
     fn close(left: f32, right: f32) -> bool {
         (left - right).abs() < 0.01
@@ -276,24 +248,6 @@ mod tests {
         let items = [Demand::new(0.0, 0.0, f32::INFINITY)];
         let sizes = distribute(&items, 50.0);
         assert!(close(sizes[0], 50.0));
-    }
-
-    #[test]
-    fn main_axis_sums_and_counts_the_gaps() {
-        let items = [Demand::new(10.0, 20.0, 30.0), Demand::new(5.0, 15.0, 25.0)];
-        let total = main_axis(&items, 4.0);
-        assert!(close(total.min, 19.0));
-        assert!(close(total.desired, 39.0));
-        assert!(close(total.cap, 59.0));
-    }
-
-    #[test]
-    fn cross_axis_takes_the_widest_child() {
-        let items = [Demand::new(10.0, 30.0, 60.0), Demand::new(20.0, 50.0, 80.0)];
-        let total = cross_axis(&items);
-        assert!(close(total.min, 20.0));
-        assert!(close(total.desired, 50.0));
-        assert!(close(total.cap, 80.0));
     }
 
     #[test]

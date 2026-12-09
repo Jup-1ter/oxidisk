@@ -6,6 +6,7 @@
 
 pub mod map;
 pub mod package;
+pub mod scan_report;
 pub mod settings;
 pub mod text;
 pub mod theme;
@@ -30,12 +31,14 @@ pub use map::{
     DEFAULT_OLDER_THAN, MAX_OLDER_THAN, MapSettings, Metric, Overlay, Rgb, SnapshotTree,
 };
 pub use package::PackageTable;
+pub use scan_report::{ERROR_KINDS, ErrorGroup, ScanReport, Skipped};
 pub use settings::{Settings, SettingsError, TreeColumns};
 pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -380,6 +383,102 @@ pub trait ScanBackend: Send + Sync {
     ) -> ScanOutcome;
 }
 
+/// Largest number of scan worker threads the interface offers.
+pub const MAX_SCAN_WORKERS: usize = 64;
+
+/// Scan settings beyond the mount policy: the interface's counterpart of the
+/// CLI flags `--threads`, `--include-pseudo`, `--exclude` and `--exclude-path`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanOptions {
+    /// Worker threads; `None` picks the default (ADR-0002).
+    pub workers: Option<NonZeroUsize>,
+    /// Enter pseudo filesystems the mount policy allows (SCAN-014).
+    pub include_pseudo: bool,
+    /// Patterns matched against entry names (SCAN-015).
+    pub exclude_names: Vec<String>,
+    /// Patterns matched against paths relative to the root (SCAN-015).
+    pub exclude_paths: Vec<String>,
+}
+
+impl ScanOptions {
+    /// Whether every option has its default value.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Number of options that differ from the default; patterns count one each.
+    #[must_use]
+    pub fn changed(&self) -> usize {
+        usize::from(self.workers.is_some())
+            + usize::from(self.include_pseudo)
+            + self.exclude_names.len()
+            + self.exclude_paths.len()
+    }
+
+    /// Trims patterns, drops empty and repeated ones and caps the workers.
+    #[must_use]
+    pub fn normalised(mut self) -> Self {
+        fn clean(patterns: &mut Vec<String>) {
+            let mut seen = Vec::new();
+            for pattern in patterns.drain(..) {
+                let pattern = pattern.trim().to_owned();
+                if !pattern.is_empty() && !seen.contains(&pattern) {
+                    seen.push(pattern);
+                }
+            }
+            *patterns = seen;
+        }
+        clean(&mut self.exclude_names);
+        clean(&mut self.exclude_paths);
+        self.workers = self
+            .workers
+            .map(|n| n.min(NonZeroUsize::new(MAX_SCAN_WORKERS).unwrap_or(NonZeroUsize::MIN)));
+        self
+    }
+
+    /// `config` with these options applied.
+    #[must_use]
+    pub fn apply(&self, mut config: ScanConfig) -> ScanConfig {
+        if let Some(workers) = self.workers {
+            config.workers = workers;
+        }
+        config.include_pseudo = self.include_pseudo;
+        for pattern in &self.exclude_names {
+            config.exclusions.add_name_pattern(pattern);
+        }
+        for pattern in &self.exclude_paths {
+            config.exclusions.add_path_pattern(pattern);
+        }
+        config
+    }
+}
+
+/// Where a scan can start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Short name for display.
+    pub label: String,
+    /// Directory to scan.
+    pub path: PathBuf,
+    /// What kind of place it is.
+    pub kind: PlaceKind,
+}
+
+/// Kind of a [`Place`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// The user's home directory (SCAN-001's default).
+    Home,
+    /// A mounted filesystem.
+    Filesystem {
+        /// Filesystem type name.
+        fs_type: String,
+        /// Reached over a network.
+        network: bool,
+    },
+}
+
 /// User input handled by [`App`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -469,6 +568,9 @@ pub enum Command {
     SetHiddenFilter(HiddenFilter),
     /// Sets the mount-boundary policy for the next scan (SCAN-014).
     SetMountPolicy(MountPolicy),
+    /// Sets the other scan options for the next scan: worker threads, pseudo
+    /// filesystems and exclusions (SCAN-014, SCAN-015, SCAN-020).
+    SetScanOptions(ScanOptions),
     /// Sets the number of entries of the largest files and directories lists
     /// (STAT-001); the value is clamped to
     /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
@@ -840,6 +942,20 @@ pub struct Filter {
     pub hidden: HiddenFilter,
 }
 
+impl Filter {
+    /// Number of conditions that constrain the result.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        usize::from(self.min_size.is_some())
+            + usize::from(self.max_size.is_some())
+            + usize::from(self.extension.is_some())
+            + usize::from(self.kind.is_some())
+            + usize::from(self.mtime_after.is_some())
+            + usize::from(self.mtime_before.is_some())
+            + usize::from(self.hidden != HiddenFilter::Any)
+    }
+}
+
 /// Search text and its current result (FIND-001, FIND-003).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchState {
@@ -1100,6 +1216,11 @@ pub struct AppState {
     /// own. It mirrors the CLI `--mounts` selector rather than choosing a
     /// mount point.
     pub mount_policy: MountPolicy,
+    /// Worker threads, pseudo filesystems and exclusions of the next scan.
+    ///
+    /// Like the mount policy they apply to the next scan only and mirror the
+    /// CLI `--threads`, `--include-pseudo`, `--exclude` and `--exclude-path`.
+    pub scan_options: ScanOptions,
     /// Current selection, shared by both panes (TREE-005).
     pub selection: Selection,
     /// Navigation history of the view root.
@@ -1521,6 +1642,34 @@ impl App {
         entries.sort_by(|left, right| left.mount_point.cmp(&right.mount_point));
         entries.dedup_by(|left, right| left.mount_point == right.mount_point);
         Ok(entries)
+    }
+
+    /// Places a scan can start from: the home directory first, then the
+    /// mounted filesystems (SCAN-001, T12.7).
+    #[must_use]
+    pub fn places(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        if let Some(home) = std::env::home_dir().filter(|path| path.is_dir()) {
+            places.push(Place {
+                label: home.file_name().map_or_else(
+                    || "Home".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                path: home,
+                kind: PlaceKind::Home,
+            });
+        }
+        for mount in self.filesystems().unwrap_or_default() {
+            places.push(Place {
+                label: mount.mount_point.display().to_string(),
+                kind: PlaceKind::Filesystem {
+                    fs_type: mount.fs_type.to_string_lossy().into_owned(),
+                    network: mount.class == MountClass::Network,
+                },
+                path: mount.mount_point,
+            });
+        }
+        places
     }
 
     /// The effective known-locations catalog in matching order (CAT-001,
@@ -1978,6 +2127,9 @@ impl App {
             }
             Command::SetMountPolicy(policy) => {
                 self.state.mount_policy = policy;
+            }
+            Command::SetScanOptions(options) => {
+                self.state.scan_options = options.normalised();
             }
             Command::SetTopN(top_n) => self.set_top_n(top_n),
             Command::SetSizeBinWidth(width) => self.set_size_bin_width(width),
@@ -2669,10 +2821,10 @@ impl App {
             return;
         };
         let config = ScanConfig::new(root);
-        let config = ScanConfig {
+        let config = self.state.scan_options.apply(ScanConfig {
             mount_policy: self.state.mount_policy,
             ..config
-        };
+        });
         self.scan_config = Some(config.clone());
         self.state.observed_space = None;
         self.space_before.clear();
@@ -4195,6 +4347,19 @@ mod tests {
     use disk_scan::fake::{FakeFs, FakeFsBuilder};
 
     use super::*;
+
+    // covers: FIND-002
+    #[test]
+    fn active_filter_count_counts_each_condition() {
+        assert_eq!(Filter::default().active_count(), 0);
+        let filter = Filter {
+            min_size: Some(1),
+            extension: Some("rs".into()),
+            hidden: HiddenFilter::Hidden,
+            ..Filter::default()
+        };
+        assert_eq!(filter.active_count(), 3);
+    }
 
     struct FakeBackend {
         fs: FakeFs,
