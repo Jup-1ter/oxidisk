@@ -1,14 +1,14 @@
-# Disk Analyzer — Implementation Plan
+# oxidisk — Implementation Plan
 
 The roadmap: goals, exit criteria and the focus of the moment. Requirements live in [spec.md](spec.md), design in [architecture.md](architecture.md), task state in [tasks.md](tasks.md), numbers in [measurements.md](measurements.md).
 
-## Current focus (2026-12-04)
+## Current focus (2026-12-05)
 
-**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 awaits the G4 verdict and the developer's release decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison), M9 (installation), M10 (GUI redesign) and M11 (second GUI review) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. The current focus is M12 (the third GUI review and the space-distribution system), starting with the pure layout core (T12.1).
+**Goal: a Linux MVP** (ADR-0016). Release 0.1 = M4 closed on Linux (T4.10) plus the Nix package and desktop entry (T9.1); both are merged, so 0.1 is versioned 0.1.0 (2026-12-18); the G4 verdict and the tag remain the developer's decision. M5 (cleanup, Linux only), M6 (analytics), M7 (catalog and hand-off), M8 (persistence, export, comparison), M9 (installation), M10 (GUI redesign) and M11 (second GUI review) are complete on Linux; releases 0.2 and the later release at M8 await the developer's release decision. M12 (the third GUI review and the space-distribution system) is complete on Linux except the `oxidisk` rename (T12.9), which is prepared on `work/T12.9` and waits for gate G5. The hands-on follow-ups are T12.11.
 
 **macOS is suspended** (ADR-0016): code stays and must compile (darwin cross clippy), no new macOS work, no macOS verification. Items below that mention macOS are frozen and marked as such where they matter; the historical record is in `docs/macos/`.
 
-**Waiting for the developer:** G4's feel, text-legibility and renderer verdict (the PERF-002 number is met: p95 10.2 ms on 2026-12-04); release decisions (0.1, 0.2, the later release at M8); and the decision to resume macOS for T9.2. The coordinator keeps this line current.
+**Waiting for the developer:** G4's feel, text-legibility and renderer verdict (the PERF-002 number is met: p95 10.2 ms on 2026-12-04); the visual confirmation of T12.11 (chip hover, dock glyphs, Statistics height, resize highlight, column resize); release decisions (0.1, 0.2, the later release at M8); and the decision to resume macOS for T9.2. The coordinator keeps this line current.
 
 ## How progress is measured
 
@@ -129,7 +129,7 @@ Measurements (PERF-001 numbers, `du` comparisons, benchmarks) and the M4 impleme
 **Gate G4 — request for the developer (2026-12-03).** On a real Linux desktop (Wayland or X11, real GPU, release build):
 
 1. `cargo run --release -p disk-gui`: scan a large tree (for example `/nix/store`), then use hover, pan, zoom, the tree view, search and the details panel; judge feel and text legibility, in both themes and at the display's real scale factor.
-2. `cargo run --release -p disk-gui -- --bench --out /tmp/disk-analyzer-bench.json`: record the interval numbers and `/proc/loadavg` in `measurements.md` M4, next to the Xvfb rows. PERF-002 is met when the p95 interval is ≤ 16 ms under this protocol. **Done 2026-12-04:** p95 10.2 ms at 1278×706, load 0.23; recorded in `measurements.md`.
+2. `cargo run --release -p disk-gui -- --bench --out /tmp/oxidisk-bench.json`: record the interval numbers and `/proc/loadavg` in `measurements.md` M4, next to the Xvfb rows. PERF-002 is met when the p95 interval is ≤ 16 ms under this protocol. **Done 2026-12-04:** p95 10.2 ms at 1278×706, load 0.23; recorded in `measurements.md`.
 3. Verdict: feel and text quality, and the renderer. `wgpu` is what is compiled in; `glow` did not start under Xvfb (no 8-bit alpha visual), so ADR-0008 leaves that choice to this run.
 
 Record the outcome in this section.
@@ -274,13 +274,7 @@ the visual confirmation of the painted glyphs (T11.1), on a real desktop.
 
 ## M12 — space distribution, docking and the third GUI review
 
-Status: started 2026-12-04. The developer's third review lists seventeen
-findings and a written specification of the space-distribution system that the
-panel, table and window defects share. The milestone starts with the pure
-layout core (T12.1), then fixes the sizing defects (T12.3), the filters
-(T12.4) and the smaller interaction issues; the dock system (T12.2) follows
-once the core is in use. The rename to `oxidisk` (T12.9) touches the flake and
-needs the developer's merge approval.
+Status: started 2026-12-04, complete on Linux 2026-12-05 except T12.9. The developer's third review lists seventeen findings and a written specification of the space-distribution system that the panel, table and window defects share. The milestone starts with the pure layout core (T12.1), then fixes the sizing defects (T12.3), the filters (T12.4) and the smaller interaction issues; the dock system (T12.2) follows once the core is in use. The hands-on pass added T12.11. The rename to `oxidisk` (T12.9) touches the flake and needs the developer's merge approval.
 
 - [x] Space-distribution core (`Demand`, `distribute`, rounding, aggregation) — T12.1
 - [x] Dock panels: hide, show and move panes — T12.2
@@ -288,13 +282,14 @@ needs the developer's merge approval.
 - [x] Size and time filters with units, range invariant and clear control — T12.4
 - [x] Focus strip, toolbar wrapping and resize highlight — T12.5
 - [x] Keyboard shortcuts and help — T12.6
-- [x] Mount point navigation — T12.7
+- [x] Mount policy selector (CLI-like `--mounts`) — T12.7, T12.11
 - [x] Theme-aware treemap palette — T12.8
-- [ ] Rename to `oxidisk` — T12.9
+- [x] Rename to `oxidisk` — T12.9 (2026-12-18)
 - [x] Editable root path — T12.10
+- [x] Hands-on follow-ups: chip hover, dock glyphs, Statistics height, resize edge, time bounds, mount policy, glyph row gap, tree column resize — T12.11
 
-**Covers:** UX-001, UX-003, TREE-001/003/004, MAP-002/005/008, FIND-002/003,
-STAT-002/003, CAT-001, PERF-002/003.
+**Covers:** UX-001, UX-003, GUI-002, TREE-001/003/004, MAP-002/005/008,
+FIND-002/003, STAT-002/003, SCAN-014, CAT-001, PERF-002/003.
 
 **Exit:** every finding of the 2026-12-04 review is fixed or explicitly
 deferred, the space-distribution core is used by the shell, the headless app's

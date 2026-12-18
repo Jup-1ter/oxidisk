@@ -25,5 +25,5 @@ mod plan;
 pub use execute::{
     ExecuteContext, FailReason, Outcome, Progress, Report, ReportItem, SkipReason, execute,
 };
-pub use marks::Marks;
+pub use marks::{MarkStamp, Marks, Reconciled};
 pub use plan::{Estimate, Method, Plan, PlanContext, PlanItem, Refusal, Warning, plan};

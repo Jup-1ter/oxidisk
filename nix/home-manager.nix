@@ -6,17 +6,17 @@ self:
   ...
 }:
 let
-  cfg = config.programs.disk-analyzer;
+  cfg = config.programs.oxidisk;
 in
 {
-  options.programs.disk-analyzer = {
-    enable = lib.mkEnableOption "Disk Analyzer";
+  options.programs.oxidisk = {
+    enable = lib.mkEnableOption "oxidisk";
 
     package = lib.mkOption {
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
-      defaultText = lib.literalExpression "disk-analyzer.packages.${pkgs.stdenv.hostPlatform.system}.default";
-      description = "The Disk Analyzer package to install.";
+      defaultText = lib.literalExpression "oxidisk.packages.${pkgs.stdenv.hostPlatform.system}.default";
+      description = "The oxidisk package to install.";
     };
   };
 

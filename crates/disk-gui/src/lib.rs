@@ -1,16 +1,26 @@
 //! Thin egui front end (GUI-002, ADR-0008, ADR-0015).
 //!
 //! The crate contains layout wiring and input only: every decision comes from
-//! [`disk_app`], which is driven with [`Command`]s. The shell has the toolbar,
-//! the tree table, the treemap, the status bar and the details panel.
+//! [`disk_app`], which is driven with [`Command`]s.
+//!
+//! The window has two bars on top (what starts a scan, and where the views
+//! look), the panes in between, and a selection bar and a status bar below.
+//! [`responsive`] decides how the panes are arranged for the window size.
 
 pub mod bench;
+mod chrome;
 pub mod format;
-mod layout;
 #[cfg(target_os = "macos")]
 mod macos;
+mod panes;
 pub mod platform;
+mod report;
+mod responsive;
+#[cfg(test)]
+mod shots;
+mod status;
 mod theme;
+mod windows;
 
 use std::borrow::Cow;
 use std::future::Future;
@@ -25,18 +35,24 @@ use disk_app::text;
 use disk_app::tree::percent_of_parent;
 use disk_app::{
     Action, AgeStats, App, BUCKET_COUNT, ColourScheme, Command, Direction, HandoffConfirmation,
-    HandoffOutcome, HiddenFilter, MAX_OLDER_THAN, Marks, Method, Metric, Order, Outcome, Pane,
-    Plan, PlanItem, Platform, Report, Review, Risk, Row, RuleMatch, ScanStatus, SearchState,
-    SearchTarget, SelectMode, SizeDistributionState, Theme, TreeColumns, TreeModel, Waker, Warning,
+    HandoffOutcome, HiddenFilter, MAX_OLDER_THAN, MAX_SCAN_WORKERS, Marks, Method, Metric, Order,
+    Outcome, Pane, Plan, PlanItem, Platform, Report, Review, Risk, Row, RuleMatch, ScanStatus,
+    SearchState, SearchTarget, SelectMode, SizeDistributionState, Theme, TreeModel, Waker, Warning,
 };
 use disk_app::{Column as TreeColumn, Overlay};
-use disk_core::diff::{DiffEntry, DiffEntryValues, DiffTotals, DirectoryDelta};
-use disk_core::ports::MountInfo;
+use disk_core::diff::{Diff, DiffTotals};
 use disk_core::snapshot::{NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{LargestEntry, SizeDistribution, Stats};
+use disk_scan::MountPolicy;
 use disk_treemap::{CellKind, Layout, Point, Rect as LayoutRect};
 use eframe::egui::{self, Align2, Color32, FontId, Panel, Pos2, Sense, Shape, Stroke, StrokeKind};
 use egui_extras::{Column as ExtraColumn, TableBuilder};
+
+use crate::chrome::OptionsDraft;
+use crate::panes::{PaneSizes, PaneTab};
+use crate::report::ReportCache;
+use crate::responsive::Arrangement;
+use crate::windows::{Scroll, around, tool_window};
 
 pub use platform::platform;
 
@@ -48,6 +64,11 @@ const METRICS: [Metric; 4] = [
 ];
 const COLOURS: [ColourScheme; 3] = [ColourScheme::Type, ColourScheme::Age, ColourScheme::Depth];
 const THEMES: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+const MOUNT_POLICIES: [MountPolicy; 3] = [
+    MountPolicy::StayOnMount,
+    MountPolicy::StayOnFilesystem,
+    MountPolicy::CrossAll,
+];
 const SEARCH_TARGETS: [SearchTarget; 3] = [
     SearchTarget::Name,
     SearchTarget::Path,
@@ -69,9 +90,6 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 /// How long search typing waits before the matches are recomputed (FIND-001).
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// Width of the editable root path in the app bar (T12.10).
-const ROOT_EDIT_WIDTH: f32 = 260.0;
-
 /// Row height of the tree and catalog tables in points (TREE-003).
 ///
 /// The height must clear the 13.5 pt body font with room for ascenders and
@@ -88,7 +106,41 @@ const INDENT: f32 = 12.0;
 /// pane-focus strip cross the column titles (T10.6).
 const HEADER_HEIGHT: f32 = 28.0;
 
-/// Columns of the tree view (TREE-001): key, title, initial width.
+/// Bounded number of rows sampled for a column's desired width.
+///
+/// The sample keeps the per-frame cost independent of the row count
+/// (TREE-003); it is only walked when the cached widths go stale.
+const WIDTH_SAMPLE: usize = 256;
+
+/// Cached desired and minimum widths of one table (M11 review #3/#4).
+struct WidthCache {
+    snapshot: Arc<Snapshot>,
+    row_count: usize,
+    desired: Vec<f32>,
+    at_least: Vec<f32>,
+}
+
+/// Width of `text` in the body font, in points.
+fn text_width(ctx: &egui::Context, text: &str) -> f32 {
+    let font = FontId::proportional(13.5);
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// Room a cell needs for `text`, including its horizontal padding.
+fn cell_width(ctx: &egui::Context, text: &str) -> f32 {
+    text_width(ctx, text) + 12.0
+}
+
+/// Room a header needs for `title`, including button padding.
+fn header_width(ctx: &egui::Context, title: &str) -> f32 {
+    text_width(ctx, title) + 16.0
+}
+
 ///
 /// Widths are in points, as is everything the shell lays out, so the same
 /// logical size holds at any `pixels_per_point` (UX-001, `HiDPI`).
@@ -115,21 +167,6 @@ const COLUMNS: [(TreeColumn, &str, f32); 8] = [
     ),
 ];
 
-/// The columns the tree table draws, in the configured order (TREE-004).
-///
-/// The table reads its order and visibility from the settings; the default
-/// metadata above only supplies the title and initial width of each column.
-fn table_columns(settings: &TreeColumns) -> Vec<(TreeColumn, &'static str, f32)> {
-    settings
-        .visible()
-        .into_iter()
-        .map(|column| {
-            let (title, width) = column_meta(column);
-            (column, title, width)
-        })
-        .collect()
-}
-
 /// Title and initial width of a tree column (TREE-001).
 fn column_meta(column: TreeColumn) -> (&'static str, f32) {
     COLUMNS
@@ -140,213 +177,6 @@ fn column_meta(column: TreeColumn) -> (&'static str, f32) {
 
 /// Narrowest a table column may become in points (M11 review #4).
 const MIN_COLUMN_WIDTH: f32 = 40.0;
-
-/// Narrowest a tree column may become in points (T12.3, review #10).
-///
-/// Lower than [`MIN_COLUMN_WIDTH`] so the tree pane can shrink until almost
-/// every column is only a few characters wide; the headers elide and the cells
-/// keep their tooltips.
-const TREE_MIN_COLUMN_WIDTH: f32 = 28.0;
-
-/// Characters of a tree header kept at the minimum width before the ellipsis.
-const TREE_MIN_HEADER_CHARS: usize = 2;
-
-/// Gap between table columns, matching `theme`'s `item_spacing.x` (T11.4).
-const COLUMN_SPACING: f32 = 8.0;
-
-/// Width a vertical scrollbar allocates in a table (T11.4, T11.6).
-const SCROLLBAR_WIDTH: f32 = 8.0;
-
-/// Height of a resizable window's title bar, matching `theme`'s
-/// `interact_size.y` (M11 review #12).
-const TITLE_BAR_HEIGHT: f32 = 26.0;
-
-/// Narrowest value column the details panel must keep for readable values
-/// (M11 review #13).
-const DETAILS_VALUE_WIDTH: f32 = 160.0;
-
-/// Bounded number of rows sampled for a column's desired width.
-///
-/// The sample keeps the per-frame cost independent of the row count
-/// (TREE-003); it is only walked when the cached widths go stale.
-const WIDTH_SAMPLE: usize = 256;
-
-/// Cached desired and minimum widths of one table (M11 review #3/#4).
-struct WidthCache {
-    snapshot: Arc<Snapshot>,
-    row_count: usize,
-    columns: Vec<TreeColumn>,
-    desired: Vec<f32>,
-    at_least: Vec<f32>,
-}
-
-/// Width of `text` in the body font, in points.
-fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    let font = FontId::proportional(13.5);
-    ctx.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
-            .size()
-            .x
-    })
-}
-
-/// Room a cell needs for `text`, including its horizontal padding.
-fn cell_width(ctx: &egui::Context, text: &str) -> f32 {
-    text_width(ctx, text) + 12.0
-}
-
-/// Room a header needs for `title`, including button padding.
-fn header_width(ctx: &egui::Context, title: &str) -> f32 {
-    text_width(ctx, title) + 16.0
-}
-
-/// Narrowest width a tree header keeps: the first characters plus an ellipsis.
-fn tree_header_min_width(ctx: &egui::Context, title: &str) -> f32 {
-    let mut elided: String = title.chars().take(TREE_MIN_HEADER_CHARS).collect();
-    elided.push('…');
-    cell_width(ctx, &elided).max(TREE_MIN_COLUMN_WIDTH)
-}
-
-/// Narrowest width the tree table needs for its visible columns.
-///
-/// It is the sum of the column minima, the gaps, one vertical scrollbar and the
-/// pane inset. Giving the pane this exact minimum stops the drag where the
-/// table still fits, instead of leaving a dark strip and snapping back (T12.3,
-/// review #2/#10).
-fn tree_min_width(ctx: &egui::Context, columns: &[(TreeColumn, &'static str, f32)]) -> f32 {
-    let gaps =
-        COLUMN_SPACING * u16::try_from(columns.len().saturating_sub(1)).map_or(f32::MAX, f32::from);
-    let widths: f32 = columns
-        .iter()
-        .map(|&(_, title, _)| tree_header_min_width(ctx, title))
-        .sum();
-    widths + gaps + SCROLLBAR_WIDTH + theme::pane_inset().sum().x + 2.0
-}
-
-/// Shows a resizable panel without egui's transient edge highlight.
-///
-/// egui paints the hover/drag edge from `widgets.active`/`hovered.fg_stroke`
-/// after the contents. The review saw that line stop short of the window
-/// corner, so it is removed; the panel keeps its dim idle separator and the
-/// resize cursor. The content UI gets the normal style back before it adds
-/// widgets (T12.5, review #15).
-fn quiet_panel<R>(
-    ui: &mut egui::Ui,
-    panel: Panel,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let original = ui.style().clone();
-    let mut quiet = original.as_ref().clone();
-    quiet.visuals.widgets.active.fg_stroke = Stroke::NONE;
-    quiet.visuals.widgets.hovered.fg_stroke = Stroke::NONE;
-    ui.set_style(quiet);
-    let response = panel.show(ui, |ui| {
-        ui.set_style(original.clone());
-        add_contents(ui)
-    });
-    ui.set_style(original);
-    response
-}
-
-/// Distributes `available` points across columns by desire (M11 review #3/#4).
-///
-/// The widths fill the available width exactly when the minimums allow it,
-/// keep a column that wants more room proportionally wider, and never go below
-/// its minimum. When even the minima do not fit, the minima win and the table
-/// overflows instead of squeezing a column into unreadable fragments.
-///
-/// This is the [`layout::distribute`] solver with an unlimited cap: a table
-/// column may always take the extra room of a wide pane (T12.1).
-fn column_widths(available: f32, spacing: f32, desired: &[f32], at_least: &[f32]) -> Vec<f32> {
-    let count = desired.len().min(at_least.len());
-    if count == 0 {
-        return Vec::new();
-    }
-    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
-    let total = (available - gaps).max(0.0);
-    let items: Vec<layout::Demand> = (0..count)
-        .map(|index| layout::Demand::new(at_least[index], desired[index], f32::INFINITY))
-        .collect();
-    layout::round_to_pixels(&layout::distribute(&items, total))
-}
-
-/// Desired and minimum widths of the tree columns from a bounded row sample
-/// (TREE-001, TREE-003).
-fn tree_widths(
-    ctx: &egui::Context,
-    app: &App,
-    columns: &[(TreeColumn, &'static str, f32)],
-) -> (Vec<f32>, Vec<f32>) {
-    let state = app.state();
-    let mut desired: Vec<f32> = columns
-        .iter()
-        .map(|&(_, title, _)| header_width(ctx, title))
-        .collect();
-    let at_least: Vec<f32> = columns
-        .iter()
-        .map(|&(_, title, _)| tree_header_min_width(ctx, title))
-        .collect();
-    let Some(snapshot) = state.snapshot.as_deref() else {
-        return (desired, at_least);
-    };
-    let row_count = state.tree.rows().len();
-    let stride = row_count.div_ceil(WIDTH_SAMPLE).max(1);
-    let mut index = 0;
-    let mut sampled = 0;
-    while index < row_count && sampled < WIDTH_SAMPLE {
-        let Some(row) = state.tree.rows_in(index..index + 1).first().copied() else {
-            break;
-        };
-        let Some(node) = snapshot.node(row.id) else {
-            index += stride;
-            continue;
-        };
-        let is_package = node.kind() == NodeKind::Dir && app.is_package(row.id);
-        for (slot, &(column, _, _)) in desired.iter_mut().zip(columns) {
-            let content = match column {
-                TreeColumn::Name => {
-                    let depth =
-                        u16::try_from(row.depth).map_or_else(|_| f32::from(u16::MAX), f32::from);
-                    let name = snapshot
-                        .name(row.id)
-                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-                    depth.mul_add(INDENT, text_width(ctx, &name))
-                }
-                TreeColumn::Type => text_width(
-                    ctx,
-                    if is_package {
-                        text::en(text::Msg::Package)
-                    } else {
-                        text::node_kind(node.kind())
-                    },
-                ),
-                TreeColumn::Allocated => text_width(ctx, &format::bytes(node.alloc_total())),
-                TreeColumn::Apparent => text_width(ctx, &format::bytes(node.apparent_total())),
-                TreeColumn::Percentage => {
-                    let percent = percent_of_parent(snapshot, row.id)
-                        .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}%"));
-                    text_width(ctx, &percent)
-                }
-                TreeColumn::Files => text_width(ctx, &node.files().to_string()),
-                TreeColumn::Directories => text_width(ctx, &node.dirs().to_string()),
-                TreeColumn::Modified => {
-                    let modified = node
-                        .mtime()
-                        .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
-                    text_width(ctx, &modified)
-                }
-            };
-            *slot = slot.max(content + 12.0);
-        }
-        index += stride;
-        sampled += 1;
-    }
-    for (desired, at_least) in desired.iter_mut().zip(&at_least) {
-        *desired = desired.max(*at_least);
-    }
-    (desired, at_least)
-}
 
 /// Catalog table columns: title and minimum width (CAT-001).
 const fn catalog_columns() -> [(&'static str, f32); 7] {
@@ -361,25 +191,39 @@ const fn catalog_columns() -> [(&'static str, f32); 7] {
     ]
 }
 
-/// The widest label the action cell may draw for `row` (CAT-001).
-fn catalog_action_label(row: &CatalogRow) -> String {
+/// Every label the action cell of `row` may draw (CAT-001).
+///
+/// A mark toggle shows either label depending on the marks, so both count.
+fn catalog_action_labels(row: &CatalogRow) -> Vec<String> {
     match &row.action {
-        Action::Mark => text::en(text::Msg::Unmark).to_owned(),
+        Action::Mark => vec![
+            text::en(text::Msg::Mark).to_owned(),
+            text::en(text::Msg::Unmark).to_owned(),
+        ],
         Action::Handoff(handoff) => {
-            format!("{} {}", text::en(text::Msg::HandOff), handoff.owner())
+            vec![format!(
+                "{} {}",
+                text::en(text::Msg::HandOff),
+                handoff.owner()
+            )]
         }
     }
 }
 
-/// Desired and minimum widths of the catalog columns from a bounded sample
-/// (CAT-001).
+/// Desired and minimum widths of the catalog columns (CAT-001).
+///
+/// The text columns are measured on a bounded sample. The risk and action
+/// columns hold a small set of labels, so every distinct one is measured, and
+/// the action column is sized for a button, not for bare text: a button label
+/// that does not fit would be cut off with an ellipsis. Those two and the number
+/// columns never shrink; only the rule and path columns give way.
 fn catalog_widths(ctx: &egui::Context, rows: &[CatalogRow], total: u64) -> (Vec<f32>, Vec<f32>) {
     let columns = catalog_columns();
     let mut desired: Vec<f32> = columns
         .iter()
         .map(|&(title, _)| header_width(ctx, title))
         .collect();
-    let at_least: Vec<f32> = columns
+    let mut at_least: Vec<f32> = columns
         .iter()
         .map(|&(title, minimum)| header_width(ctx, title).max(minimum))
         .collect();
@@ -394,8 +238,6 @@ fn catalog_widths(ctx: &egui::Context, rows: &[CatalogRow], total: u64) -> (Vec<
             format::bytes(row.allocated),
             format::bytes(row.apparent),
             format::percentage(Stats::percentage(row.allocated, total)),
-            text::risk(row.risk).to_owned(),
-            catalog_action_label(row),
         ];
         for (slot, value) in desired.iter_mut().zip(&values) {
             *slot = slot.max(cell_width(ctx, value));
@@ -403,125 +245,65 @@ fn catalog_widths(ctx: &egui::Context, rows: &[CatalogRow], total: u64) -> (Vec<
         index += stride;
         sampled += 1;
     }
-    for (desired, at_least) in desired.iter_mut().zip(&at_least) {
+    let mut risks: Vec<&str> = rows.iter().map(|row| text::risk(row.risk)).collect();
+    risks.sort_unstable();
+    risks.dedup();
+    for risk in risks {
+        desired[RISK_COLUMN] = desired[RISK_COLUMN].max(cell_width(ctx, risk));
+    }
+    let mut actions: Vec<String> = rows.iter().flat_map(catalog_action_labels).collect();
+    actions.sort_unstable();
+    actions.dedup();
+    for label in &actions {
+        desired[ACTION_COLUMN] = desired[ACTION_COLUMN].max(button_width(ctx, label));
+    }
+    for (desired, at_least) in desired.iter_mut().zip(&mut at_least) {
         *desired = desired.max(*at_least);
     }
+    // Everything but the rule and the path is exactly as wide as its content.
+    at_least[2..].copy_from_slice(&desired[2..]);
     (desired, at_least)
 }
 
-/// Narrowest and shortest size of a resizable table window (M11 review #12).
+/// Column of the risk labels in the catalog table.
+const RISK_COLUMN: usize = 5;
+
+/// Column of the action buttons in the catalog table.
+const ACTION_COLUMN: usize = 6;
+
+/// Column specs of the catalog table for a table `available` points wide.
+fn catalog_specs(desired: &[f32], at_least: &[f32], available: f32) -> Vec<ColSpec> {
+    let mut specs = vec![
+        ColSpec::Share {
+            min: at_least[0],
+            initial: desired[0].min((available * 0.35).max(at_least[0])),
+        },
+        ColSpec::Rest { min: at_least[1] },
+    ];
+    specs.extend(desired[2..].iter().map(|&width| ColSpec::Fixed(width)));
+    specs
+}
+
+/// Width of one of `columns` equal columns that together fill the row, so a
+/// grid uses the width its window has instead of hugging its text.
+fn stretched_column(ui: &egui::Ui, columns: u8) -> f32 {
+    let count = f32::from(columns.max(1));
+    ((count - 1.0).mul_add(-ui.spacing().item_spacing.x, ui.available_width()) / count).max(48.0)
+}
+
+/// A striped grid of `columns` equal columns that spans the width it is given.
 ///
-/// The width is the absolute minimum: the window inset, every column at its
-/// minimum, the gaps between them and one vertical scrollbar. The height stops
-/// the title bar from compressing and always leaves the header and one row
-/// visible. Both values are independent of the rows.
-fn table_window_min_size(
-    column_minima: &[f32],
-    spacing: f32,
-    scrollbar: f32,
-    inset: egui::Margin,
-    title_height: f32,
-) -> egui::Vec2 {
-    let count = column_minima.len();
-    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
-    let width = column_minima.iter().sum::<f32>() + gaps + scrollbar + inset.sum().x;
-    let height = inset.sum().y + title_height + HEADER_HEIGHT + ROW_HEIGHT;
-    egui::vec2(width.max(0.0), height.max(0.0))
+/// Every grid of the interface starts here, so a window never shows a table
+/// that hugs its text and leaves the rest of the window empty.
+fn fill_grid(ui: &egui::Ui, id: &str, columns: u8) -> egui::Grid {
+    egui::Grid::new(id)
+        .num_columns(usize::from(columns))
+        .min_col_width(stretched_column(ui, columns))
+        .striped(true)
 }
 
-/// Narrowest size of the details panel (M11 review #13).
-///
-/// The label and value widths come from the fixed row set, not from the
-/// selected node, so selecting a deep path cannot raise the minimum.
-fn details_panel_min_size(
-    label_width: f32,
-    value_width: f32,
-    spacing: f32,
-    inset: egui::Margin,
-    heading_width: f32,
-    heading_height: f32,
-) -> egui::Vec2 {
-    let heading = layout::Demand::new(heading_width, heading_width, heading_width);
-    let row = layout::main_axis(
-        &[
-            layout::Demand::new(label_width, label_width, label_width),
-            layout::Demand::new(value_width, value_width, value_width),
-        ],
-        spacing,
-    );
-    let width = layout::cross_axis(&[heading, row]).min;
-    let height = layout::main_axis(
-        &[
-            layout::Demand::new(heading_height, heading_height, heading_height),
-            layout::Demand::new(ROW_HEIGHT, ROW_HEIGHT, ROW_HEIGHT),
-        ],
-        spacing,
-    )
-    .min;
-    egui::vec2(
-        (width + inset.sum().x).max(0.0),
-        (height + inset.sum().y).max(0.0),
-    )
-}
-
-/// Widest fixed label of the details grid (M11 review #13).
-fn details_label_width(ctx: &egui::Context) -> f32 {
-    [
-        text::Msg::Kind,
-        text::Msg::Package,
-        text::Msg::Apparent,
-        text::Msg::Allocated,
-        text::Msg::Mode,
-        text::Msg::Owner,
-        text::Msg::Links,
-        text::Msg::Modified,
-        text::Msg::Created,
-        text::Msg::Changed,
-        text::Msg::Identity,
-        text::Msg::Target,
-    ]
-    .into_iter()
-    .map(|label| text_width(ctx, text::en(label)))
-    .fold(0.0, f32::max)
-}
-
-/// Allocates the statistics window height across sections (M11 review #5).
-///
-/// The heights fill `available` exactly when the section minima fit, keeping a
-/// section that wants more room proportionally taller. The returned overflow
-/// is positive only when even the minima do not fit; the caller then falls
-/// back to one outer scroll area instead of clipping the lower sections.
-fn section_heights(
-    available: f32,
-    spacing: f32,
-    desired: &[f32],
-    at_least: &[f32],
-) -> (Vec<f32>, f32) {
-    let heights = column_widths(available, spacing, desired, at_least);
-    let count = heights.len();
-    let gaps = spacing * u16::try_from(count.saturating_sub(1)).map_or(f32::MAX, f32::from);
-    let used = heights.iter().sum::<f32>() + gaps;
-    let overflow = (used - available).max(0.0);
-    (heights, overflow)
-}
-
-/// Height of one statistics table section: heading, header and `rows` rows
-/// (STAT-002).
-///
-/// `heading` is the measured height of the section heading plus the gap below
-/// it; leaving it out made the content taller than the window every frame and
-/// the window grew to the screen (T12.3, review #4).
-fn table_section_height(rows: usize, heading: f32) -> f32 {
-    let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
-    ROW_HEIGHT.mul_add(rows, heading + HEADER_HEIGHT)
-}
-
-/// Height of a statistics section that is not a table: `rows` lines of text
-/// below its heading (STAT-003, STAT-004).
-fn block_section_height(rows: usize, heading: f32) -> f32 {
-    let rows = u16::try_from(rows).map_or_else(|_| f32::from(u16::MAX), f32::from);
-    ROW_HEIGHT.mul_add(rows, heading)
-}
+/// Rows a statistics table shows before it scrolls by itself.
+const STATISTICS_TABLE_ROWS: usize = 12;
 
 /// Draws one tree-table cell (TREE-001, TREE-004).
 ///
@@ -619,45 +401,99 @@ fn tree_cell(
             false
         }
         TreeColumn::Modified => {
-            let modified = node
-                .mtime()
-                .map_or_else(|| text::en(text::Msg::Unknown).to_owned(), format::utc);
+            // The date is enough in a row; the details pane has the full time.
+            let modified = node.mtime().map_or_else(
+                || text::en(text::Msg::Unknown).to_owned(),
+                |time| format::utc(time).chars().take(10).collect(),
+            );
             ui.label(modified);
             false
         }
     }
 }
 
+/// How one column of a table claims width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ColSpec {
+    /// Exactly this wide; never shrinks, never stretches (numbers, buttons).
+    Fixed(f32),
+    /// Starts at `initial` and may not go below `min`.
+    Share { min: f32, initial: f32 },
+    /// Takes whatever the other columns leave, but not less than `min`. A table
+    /// has at most one, so the table always fills the width it is given.
+    Rest { min: f32 },
+}
+
+/// Adds `specs` as the columns of `table`.
+fn with_columns<'a>(mut table: TableBuilder<'a>, specs: &[ColSpec]) -> TableBuilder<'a> {
+    for spec in specs {
+        table = table.column(match *spec {
+            ColSpec::Fixed(width) => ExtraColumn::exact(width).clip(true),
+            ColSpec::Share { min, initial } => ExtraColumn::initial(initial.max(min))
+                .at_least(min)
+                .clip(true),
+            ColSpec::Rest { min } => ExtraColumn::remainder().at_least(min).clip(true),
+        });
+    }
+    table
+}
+
+/// Width of a button that shows `label`, padding included.
+fn button_width(ctx: &egui::Context, label: &str) -> f32 {
+    2.0f32.mul_add(
+        ctx.global_style().spacing.button_padding.x,
+        text_width(ctx, label),
+    ) + 4.0
+}
+
 /// The application window.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "the GUI root tracks independent toolbar and window visibility toggles"
+    reason = "the GUI root tracks independent pane and window visibility toggles"
 )]
 pub struct Gui {
     app: App,
     search: String,
     /// When the pending search text is sent to the app (FIND-001).
     search_deadline: Option<Instant>,
-    /// Dock position of the Tree View pane (T12.2).
-    tree: DockSlot,
-    /// Dock position of the Details pane (T12.2).
-    details: DockSlot,
+    /// Whether the tree pane is shown.
+    show_tree: bool,
+    /// Whether the details pane is shown.
+    show_details: bool,
+    /// Whether the treemap colour legend is shown.
+    show_legend: bool,
+    /// Sizes the user gave the panes.
+    sizes: PaneSizes,
+    /// Tab of the shared pane while the tree and the details share space.
+    tab: PaneTab,
     show_largest: bool,
     show_statistics: bool,
     /// Whether the known-locations catalog panel is open (CAT-001).
     show_catalog: bool,
     /// Whether the keyboard-shortcut help window is open (T12.6).
     show_help: bool,
-    /// Set by the search shortcut and consumed by the toolbar.
+    /// Whether the scan report window is open.
+    show_report: bool,
+    /// Entry the treemap context menu was opened on.
+    map_context: Option<NodeId>,
+    /// Tab of the comparison window.
+    comparison_tab: ComparisonTab,
+    /// Height of the comparison window above its table, measured last frame.
+    comparison_chrome: f32,
+    /// Widest sampled path of the comparison tab: snapshot, tab, width.
+    comparison_path: Option<(usize, ComparisonTab, f32)>,
+    /// Set by the search shortcut and consumed by the search field.
     focus_search: bool,
-    /// Text of the editable root path in the app bar (T12.10).
+    /// Set when the search shortcut must open the narrow-layout popover.
+    focus_popup_search: bool,
+    /// Text of the editable root path in the command bar (T12.10).
     root_edit: String,
     /// Root the editable path was last synchronised with.
     root_edit_root: Option<PathBuf>,
-    /// Filesystems listed by the mount menu, refreshed when it opens (T12.7).
-    mounts: Vec<MountInfo>,
-    /// Whether the last mount-table read failed.
-    mounts_failed: bool,
+    /// Editable copy of the scan options.
+    options: OptionsDraft,
+    /// Places offered by the start view, read once.
+    places: Option<Vec<disk_app::Place>>,
     /// Node whose details were last requested.
     last_details: Option<NodeId>,
     /// Primary selection the tree last scrolled to.
@@ -666,14 +502,17 @@ pub struct Gui {
     mesh: Option<MeshCache>,
     /// Cached search highlight for one layout and match set (FIND-003).
     search_cache: Option<SearchCache>,
-    /// Cached desired column widths of the tree table (M11 review #4).
-    tree_widths: Option<WidthCache>,
     /// Cached desired column widths of the catalog table (M11 review #4).
     catalog_widths: Option<WidthCache>,
     /// Catalog rows of the installed snapshot, reused across frames (T10.4).
     catalog_cache: Option<CatalogCache>,
+    /// Scan report of the installed snapshot.
+    report_cache: Option<ReportCache>,
     /// Bounds of the last treemap layout, for the benchmark report.
     last_map_bounds: Option<LayoutRect>,
+    /// Screen rectangle of the last treemap frame (layout tests).
+    #[cfg(test)]
+    last_map_rect: Option<egui::Rect>,
     /// Synthetic hover position in 0..1 pane coordinates (benchmark only).
     scripted_hover: Option<(f32, f32)>,
     /// Active benchmark run, if started with `--bench`.
@@ -759,125 +598,6 @@ struct DialogState {
     future: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>>,
 }
 
-/// Where a movable pane sits in the shell (T12.2).
-///
-/// The GUI owns this state and never writes it to the settings, so a restart
-/// starts from the default layout.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Dock {
-    /// The pane is closed; its last position is remembered for re-opening.
-    Hidden,
-    /// A column at the left edge.
-    Left,
-    /// A column at the right edge.
-    Right,
-    /// A row above the status bar, between the side columns.
-    Bottom,
-    /// A separate floating window.
-    Floating,
-}
-
-/// A dockable main pane (T12.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DockPane {
-    Tree,
-    Details,
-}
-
-/// The two movable panes, in the fixed order they share a side (T12.2).
-const DOCK_PANES: [DockPane; 2] = [DockPane::Tree, DockPane::Details];
-
-/// Height of a pane docked at the bottom, in points (T12.2).
-const DOCK_BOTTOM_HEIGHT: f32 = 240.0;
-
-/// Smallest height of a pane docked at the bottom, in points (T12.2).
-const DOCK_MIN_HEIGHT: f32 = 96.0;
-
-/// Position and remembered position of one movable pane (T12.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DockSlot {
-    /// Current position.
-    dock: Dock,
-    /// Last position that was not [`Dock::Hidden`], used when re-opening.
-    last: Dock,
-}
-
-impl DockSlot {
-    /// A visible pane at `dock`.
-    const fn new(dock: Dock) -> Self {
-        Self { dock, last: dock }
-    }
-
-    /// A closed pane that re-opens at `last`.
-    const fn hidden(last: Dock) -> Self {
-        Self {
-            dock: Dock::Hidden,
-            last,
-        }
-    }
-
-    /// Whether the pane is rendered.
-    const fn shown(self) -> bool {
-        !matches!(self.dock, Dock::Hidden)
-    }
-
-    /// Moves the pane, remembering a position that can be restored.
-    const fn set(&mut self, dock: Dock) {
-        if !matches!(dock, Dock::Hidden) {
-            self.last = dock;
-        }
-        self.dock = dock;
-    }
-
-    /// Shows a hidden pane at its last position, or hides a visible one.
-    const fn toggle(&mut self) {
-        if self.shown() {
-            self.dock = Dock::Hidden;
-        } else {
-            self.dock = self.last;
-        }
-    }
-}
-
-/// The panes docked on `side`, in render order (T12.2).
-///
-/// Both panes on one side stack as two strips with the Tree View outermost;
-/// the order is fixed so a move never depends on the previous layout.
-fn docked_on(tree: Dock, details: Dock, side: Dock) -> impl Iterator<Item = DockPane> {
-    DOCK_PANES.into_iter().filter(move |pane| {
-        let dock = match pane {
-            DockPane::Tree => tree,
-            DockPane::Details => details,
-        };
-        dock == side
-    })
-}
-
-/// Pane-header dock control; returns the requested position (T12.2).
-fn dock_menu(ui: &mut egui::Ui, current: Dock) -> Option<Dock> {
-    let mut next = None;
-    let response = ui.menu_button("⋮", |ui| {
-        for (dock, label) in [
-            (Dock::Left, text::Msg::DockLeft),
-            (Dock::Right, text::Msg::DockRight),
-            (Dock::Bottom, text::Msg::DockBottom),
-            (Dock::Floating, text::Msg::DockFloating),
-        ] {
-            if ui.radio(current == dock, text::en(label)).clicked() {
-                next = Some(dock);
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui.button(text::en(text::Msg::DockClose)).clicked() {
-            next = Some(Dock::Hidden);
-            ui.close();
-        }
-    });
-    response.response.on_hover_text(text::en(text::Msg::Dock));
-    next
-}
-
 /// Erases the distinct opaque types of the platform dialog futures (T10.2).
 fn dialog_future(
     future: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
@@ -919,32 +639,39 @@ impl Gui {
         let mut gui = Self {
             search: state.search.text.clone(),
             search_deadline: None,
-            tree: DockSlot::new(Dock::Left),
-            details: if bench_mode {
-                DockSlot::hidden(Dock::Right)
-            } else {
-                DockSlot::new(Dock::Right)
-            },
+            show_tree: true,
+            show_details: !bench_mode,
+            show_legend: true,
+            sizes: PaneSizes::default(),
+            tab: PaneTab::Tree,
             show_largest: false,
             show_statistics: false,
             show_catalog: false,
             show_help: false,
+            show_report: false,
+            map_context: None,
+            comparison_tab: ComparisonTab::default(),
+            comparison_chrome: 0.0,
+            comparison_path: None,
             focus_search: false,
+            focus_popup_search: false,
             root_edit: state
                 .root
                 .as_ref()
                 .map_or_else(String::new, |path| path.display().to_string()),
             root_edit_root: state.root.clone(),
-            mounts: Vec::new(),
-            mounts_failed: false,
+            options: OptionsDraft::default(),
+            places: None,
             last_details: None,
             last_tree_scroll: None,
             mesh: None,
             search_cache: None,
-            tree_widths: None,
             catalog_widths: None,
             catalog_cache: None,
+            report_cache: None,
             last_map_bounds: None,
+            #[cfg(test)]
+            last_map_rect: None,
             scripted_hover: None,
             bench: options.map(bench::BenchRun::new),
             theme: None,
@@ -981,20 +708,28 @@ impl eframe::App for Gui {
         self.bench_frame(&ctx);
         self.shortcuts(&ctx);
         let tokens = theme::Tokens::of(ui.visuals());
-        self.app_bar(ui, tokens);
-        self.navigation_bar(ui, tokens);
-        self.filter_bar(ui, tokens);
-        self.pre_scan_banner(ui);
-        self.fda_banner(ui);
+        let arrangement = Arrangement::of(ctx.content_rect().width());
+        self.command_bar(ui, tokens, arrangement);
+        self.context_bar(ui, tokens, arrangement);
+        self.privacy_notice(ui, tokens);
         self.review_window(&ctx);
         self.largest_window(&ctx);
         self.statistics_window(&ctx);
         self.comparison_window(&ctx);
         self.catalog_window(&ctx);
         self.handoff_window(&ctx);
+        self.report_window(&ctx);
         self.help_window(&ctx);
-        self.status_bar(ui);
-        self.dock_panels(ui, &ctx);
+        self.status_bar(ui, tokens, arrangement);
+        self.selection_bar(ui, tokens);
+        self.request_details();
+        self.main_area(ui, tokens, arrangement);
+        // Commands from a pane are applied after the panes drawn before it, so
+        // the result of a click is visible only in the next frame; ask for it
+        // instead of waiting for the next input event.
+        if ctx.input(|input| !input.events.is_empty()) {
+            ctx.request_repaint();
+        }
         if self.bench.is_some() {
             ctx.request_repaint();
         }
@@ -1208,9 +943,8 @@ impl Gui {
             ShortcutAction::FocusTree => self.app.handle(Command::SetFocus(Pane::Tree)),
             ShortcutAction::FocusMap => self.app.handle(Command::SetFocus(Pane::Map)),
             ShortcutAction::ToggleDetails => {
-                let was_shown = self.details.shown();
-                self.details.toggle();
-                if !was_shown {
+                self.show_details = !self.show_details;
+                if self.show_details {
                     self.last_details = None;
                 }
             }
@@ -1226,7 +960,7 @@ impl Gui {
             }
             ShortcutAction::ToggleCatalog => self.show_catalog = !self.show_catalog,
             ShortcutAction::ClearFilters => self.app.handle(Command::ClearFilters),
-            ShortcutAction::ToggleMark => self.toggle_primary_mark(),
+            ShortcutAction::ToggleMark => self.app.handle(Command::ToggleMarkSelection),
             ShortcutAction::RevealTree => {
                 if let Some(id) = self.app.state().selection.primary() {
                     self.last_tree_scroll = None;
@@ -1244,46 +978,45 @@ impl Gui {
             return;
         }
         let mut open = self.show_help;
-        egui::Window::new(text::en(text::Msg::Shortcuts))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(520.0)
-            .show(ctx, |ui| {
+        tool_window(
+            ctx,
+            text::en(text::Msg::Shortcuts),
+            &mut open,
+            Scroll::Both,
+            0.0,
+            (520.0, 380.0),
+            (None, None),
+            |ui| {
                 ui.label(text::en(text::Msg::ShortcutsHint));
                 ui.add_space(6.0);
-                egui::Grid::new("shortcut-help")
-                    .num_columns(2)
-                    .spacing([24.0, 6.0])
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for (shortcut, _, label) in SHORTCUTS {
-                            ui.monospace(ctx.format_shortcut(&shortcut));
-                            ui.label(text::en(label));
-                            ui.end_row();
-                        }
-                    });
-            });
+                fill_grid(ui, "shortcut-help", 2).show(ui, |ui| {
+                    for (shortcut, _, label) in SHORTCUTS {
+                        ui.monospace(ctx.format_shortcut(&shortcut));
+                        ui.label(text::en(label));
+                        ui.end_row();
+                    }
+                });
+            },
+        );
         self.show_help = open;
     }
 
-    /// Marks or unmarks the primary selection (CLEAN-010).
-    fn toggle_primary_mark(&mut self) {
-        let Some(path) = self.app.state().selection.primary().and_then(|id| {
-            self.app
-                .state()
-                .snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.node_path(id))
-        }) else {
-            return;
+    /// The paths a mark action on `target` applies to (CLEAN-010): the whole
+    /// selection when `target` is part of a multi-item selection, otherwise
+    /// `target` alone.
+    fn mark_scope(&self, target: Option<NodeId>) -> MarkScope {
+        let state = self.app.state();
+        let snapshot = state.snapshot.as_deref();
+        let node_path = |id: NodeId| snapshot.and_then(|snapshot| snapshot.node_path(id));
+        let paths: Vec<NodePath> = match target {
+            Some(id) if state.selection.ids().len() > 1 && state.selection.ids().contains(&id) => {
+                state.selection.paths().to_vec()
+            }
+            Some(id) => node_path(id).into_iter().collect(),
+            None => Vec::new(),
         };
-        let command = if self.app.is_marked(&path) {
-            Command::Unmark(path)
-        } else {
-            Command::Mark(path)
-        };
-        self.app.handle(command);
+        let marked = !paths.is_empty() && paths.iter().all(|path| self.app.is_marked(path));
+        MarkScope { paths, marked }
     }
 
     fn choose_directory(&mut self) {
@@ -1292,9 +1025,9 @@ impl Gui {
 
     /// Selects `path` as the scan root and starts a scan (T12.7, T12.10).
     ///
-    /// A typed path and a mount point go through the same [`Command::ChooseRoot`]
-    /// as the file dialog, so the GUI never touches the filesystem itself and
-    /// an unreadable or missing path fails the scan with the usual notice.
+    /// A typed path goes through the same [`Command::ChooseRoot`] as the file
+    /// dialog, so the GUI never touches the filesystem itself and an
+    /// unreadable or missing path fails the scan with the usual notice.
     fn start_root(&mut self, path: PathBuf) {
         self.root_edit = path.display().to_string();
         self.root_edit_root = Some(path.clone());
@@ -1302,28 +1035,17 @@ impl Gui {
         self.app.handle(Command::StartScan);
     }
 
-    /// Refreshes the mount menu from the platform's mount table (T12.7).
-    fn refresh_mounts(&mut self) {
-        if let Ok(mounts) = self.app.filesystems() {
-            self.mounts = mounts;
-            self.mounts_failed = false;
-        } else {
-            self.mounts.clear();
-            self.mounts_failed = true;
-        }
-    }
-
-    /// Asks for a `.dascan` path and starts saving the snapshot (SAVE-001).
+    /// Asks for a `.oxscn` path and starts saving the snapshot (SAVE-001).
     fn save_snapshot(&mut self) {
         self.open_dialog(DialogPurpose::SaveSnapshot);
     }
 
-    /// Asks for a `.dascan` path and starts loading it (SAVE-001).
+    /// Asks for a `.oxscn` path and starts loading it (SAVE-001).
     fn load_snapshot(&mut self) {
         self.open_dialog(DialogPurpose::LoadSnapshot);
     }
 
-    /// Asks for a `.dascan` baseline and compares it with the current snapshot
+    /// Asks for a `.oxscn` baseline and compares it with the current snapshot
     /// (DIFF-001).
     fn compare_snapshot(&mut self) {
         self.open_dialog(DialogPurpose::CompareSnapshot);
@@ -1375,13 +1097,13 @@ impl Gui {
             }
             DialogPurpose::SaveSnapshot => dialog_future(
                 rfd::AsyncFileDialog::new()
-                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["oxscn"])
                     .set_file_name(text::en(text::Msg::SnapshotFileName))
                     .save_file(),
             ),
             DialogPurpose::LoadSnapshot | DialogPurpose::CompareSnapshot => dialog_future(
                 rfd::AsyncFileDialog::new()
-                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["dascan"])
+                    .add_filter(text::en(text::Msg::SnapshotFileFilter), &["oxscn"])
                     .pick_file(),
             ),
             DialogPurpose::ExportJson => dialog_future(
@@ -1523,13 +1245,15 @@ impl Gui {
         };
         let mut commands = Vec::new();
         let mut open = true;
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(1020.0)
-            .default_height(420.0)
-            .show(ctx, |ui| {
+        tool_window(
+            ctx,
+            title,
+            &mut open,
+            Scroll::Sideways,
+            560.0,
+            (900.0, 460.0),
+            (None, None),
+            |ui| {
                 if let Some(report) = &review.report {
                     report_contents(ui, report, observed.as_ref(), refresh_pending, remaining);
                     if ui.button(text::en(text::Msg::CloseReport)).clicked() {
@@ -1538,9 +1262,10 @@ impl Gui {
                 } else if !review.confirming.is_empty() {
                     permanent_confirmation(ui, &review, &mut commands);
                 } else {
-                    review_contents(ui, &review, &review.unmark_paths, &mut commands);
+                    review_contents(ui, &review, &review.unmark_paths, remaining, &mut commands);
                 }
-            });
+            },
+        );
         if !open {
             commands.push(Command::CancelReview);
         }
@@ -1562,13 +1287,15 @@ impl Gui {
         let mut top_n = self.app.state().settings.top_n;
         let mut commands = Vec::new();
         let mut open = true;
-        egui::Window::new(text::en(text::Msg::Largest))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(560.0)
-            .default_height(520.0)
-            .show(ctx, |ui| {
+        tool_window(
+            ctx,
+            text::en(text::Msg::Largest),
+            &mut open,
+            Scroll::Both,
+            420.0,
+            (560.0, 520.0),
+            (None, None),
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(text::en(text::Msg::TopN));
                     let response = ui.add(
@@ -1595,7 +1322,8 @@ impl Gui {
                     snapshot.as_ref(),
                     &mut commands,
                 );
-            });
+            },
+        );
         if !open {
             self.show_largest = false;
         }
@@ -1622,25 +1350,35 @@ impl Gui {
         let mut commands = Vec::new();
         let mut open = true;
         let cache = self.catalog_cache.as_ref();
-        let column_minima = widths.as_ref().map_or_else(
-            || vec![MIN_COLUMN_WIDTH; catalog_columns().len()],
-            |(_, at_least)| at_least.clone(),
-        );
-        let min_size = table_window_min_size(
-            &column_minima,
-            COLUMN_SPACING,
-            SCROLLBAR_WIDTH,
-            theme::window_inset(),
-            TITLE_BAR_HEIGHT,
-        );
-        egui::Window::new(text::en(text::Msg::Catalog))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(820.0)
-            .default_height(420.0)
-            .min_size(min_size)
-            .show(ctx, |ui| {
+        // The table is at most as wide as its columns want to be and at most as
+        // tall as its rows.
+        let (content_min, most) = match (&widths, cache) {
+            (Some((desired, at_least)), Some(cache)) if !cache.rows.is_empty() => {
+                let style = ctx.global_style();
+                let gap = style.spacing.item_spacing;
+                let fixed = gap.x.mul_add(
+                    f32::from(u8::try_from(desired.len() - 1).unwrap_or(u8::MAX)),
+                    style.spacing.scroll.allocated_width(),
+                );
+                let rows = f32::from(u16::try_from(cache.rows.len()).unwrap_or(u16::MAX));
+                let height = rows.mul_add(ROW_HEIGHT + gap.y, HEADER_HEIGHT + gap.y);
+                let wanted = around(ctx, egui::vec2(desired.iter().sum::<f32>() + fixed, height));
+                (
+                    at_least.iter().sum::<f32>() + fixed,
+                    (Some(wanted.x), Some(wanted.y)),
+                )
+            }
+            _ => (MIN_COLUMN_WIDTH, (None, None)),
+        };
+        tool_window(
+            ctx,
+            text::en(text::Msg::Catalog),
+            &mut open,
+            Scroll::Sideways,
+            content_min,
+            (820.0, 420.0),
+            most,
+            |ui| {
                 let (Some(cache), Some((desired, at_least))) = (cache, &widths) else {
                     ui.label(text::en(text::Msg::CatalogNoSnapshot));
                     return;
@@ -1659,7 +1397,8 @@ impl Gui {
                     &marks,
                     &mut commands,
                 );
-            });
+            },
+        );
         if !open {
             self.show_catalog = false;
         }
@@ -1709,7 +1448,6 @@ impl Gui {
             self.catalog_widths = Some(WidthCache {
                 snapshot: Arc::clone(&cache.snapshot),
                 row_count: cache.rows.len(),
-                columns: Vec::new(),
                 desired,
                 at_least,
             });
@@ -1743,12 +1481,15 @@ impl Gui {
         let title = format!("{} {owner}", text::en(text::Msg::HandOff));
         let mut commands = Vec::new();
         let mut open = true;
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(620.0)
-            .show(ctx, |ui| {
+        tool_window(
+            ctx,
+            &title,
+            &mut open,
+            Scroll::Both,
+            420.0,
+            (700.0, 360.0),
+            (None, None),
+            |ui| {
                 if let Some(running) = &handoff.running {
                     handoff_command(ui, running);
                     ui.separator();
@@ -1805,7 +1546,8 @@ impl Gui {
                         commands.push(Command::CancelHandoff);
                     }
                 }
-            });
+            },
+        );
         if !open {
             commands.push(Command::CancelHandoff);
         }
@@ -1815,10 +1557,6 @@ impl Gui {
     }
 
     /// Shows extension and category statistics of the snapshot (STAT-002).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one statistics window: all five sections share its height allocation"
-    )]
     fn statistics_window(&mut self, ctx: &egui::Context) {
         if !self.show_statistics {
             return;
@@ -1847,131 +1585,48 @@ impl Gui {
             .collect::<Vec<_>>();
         let mut commands = Vec::new();
         let mut open = true;
-        let min_size = table_window_min_size(
-            &[MIN_COLUMN_WIDTH; 5],
-            COLUMN_SPACING,
-            SCROLLBAR_WIDTH,
-            theme::window_inset(),
-            TITLE_BAR_HEIGHT,
+        tool_window(
+            ctx,
+            text::en(text::Msg::Statistics),
+            &mut open,
+            Scroll::Both,
+            360.0,
+            (620.0, 560.0),
+            (None, None),
+            |ui| {
+                let body = |rows: usize| {
+                    ROW_HEIGHT
+                        * f32::from(
+                            u8::try_from(rows.clamp(1, STATISTICS_TABLE_ROWS)).unwrap_or(u8::MAX),
+                        )
+                };
+                statistics_table(
+                    ui,
+                    text::en(text::Msg::Extensions),
+                    &extension_rows,
+                    extensions.total,
+                    snapshot.as_deref(),
+                    body(extension_rows.len()),
+                    &mut commands,
+                );
+                ui.separator();
+                statistics_table(
+                    ui,
+                    text::en(text::Msg::Categories),
+                    &category_rows,
+                    categories.total,
+                    snapshot.as_deref(),
+                    body(category_rows.len()),
+                    &mut commands,
+                );
+                ui.separator();
+                size_distribution_section(ui, &size_distribution, size_bin_width, &mut commands);
+                ui.separator();
+                age_section(ui, &age_stats);
+                ui.separator();
+                unaccounted_section(ui, &unaccounted, unaccounted_available, &mut commands);
+            },
         );
-        egui::Window::new(text::en(text::Msg::Statistics))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(620.0)
-            .default_height(560.0)
-            .min_size(min_size)
-            .show(ctx, |ui| {
-                let distribution_rows = size_distribution
-                    .distribution
-                    .as_ref()
-                    .map_or(2, |dist| dist.bins.len().saturating_add(3));
-                let age_rows = if age_stats.histogram.is_some() {
-                    BUCKET_COUNT.saturating_add(5)
-                } else {
-                    2
-                };
-                let unaccounted_rows = if unaccounted_available { 6 } else { 2 };
-                let heading_height =
-                    ui.text_style_height(&egui::TextStyle::Heading) + ui.spacing().item_spacing.y;
-                let desired = [
-                    table_section_height(extension_rows.len(), heading_height),
-                    table_section_height(category_rows.len(), heading_height),
-                    block_section_height(distribution_rows, heading_height),
-                    block_section_height(age_rows, heading_height),
-                    block_section_height(unaccounted_rows, heading_height),
-                ];
-                let at_least = [
-                    table_section_height(1, heading_height),
-                    table_section_height(1, heading_height),
-                    block_section_height(2, heading_height),
-                    block_section_height(2, heading_height),
-                    block_section_height(2, heading_height),
-                ];
-                // A separator costs its own spacing plus the item spacing
-                // around it; the zero-height separator below makes this exact
-                // (M11 review #5, T12.3 review #4).
-                let spacing = ui.spacing().item_spacing.y * 2.0;
-                let (heights, overflow) =
-                    section_heights(ui.available_height(), spacing, &desired, &at_least);
-                let mut sections = |ui: &mut egui::Ui| {
-                    let body = |index: usize| {
-                        (heights[index] - heading_height - HEADER_HEIGHT).max(ROW_HEIGHT)
-                    };
-                    statistics_table(
-                        ui,
-                        text::en(text::Msg::Extensions),
-                        &extension_rows,
-                        extensions.total,
-                        snapshot.as_deref(),
-                        body(0),
-                        &mut commands,
-                    );
-                    ui.add(egui::Separator::default().spacing(0.0));
-                    statistics_table(
-                        ui,
-                        text::en(text::Msg::Categories),
-                        &category_rows,
-                        categories.total,
-                        snapshot.as_deref(),
-                        body(1),
-                        &mut commands,
-                    );
-                    ui.add(egui::Separator::default().spacing(0.0));
-                    egui::ScrollArea::vertical()
-                        .id_salt("statistics-size-distribution")
-                        .max_height(heights[2].max(ROW_HEIGHT))
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
-                            size_distribution_section(
-                                ui,
-                                &size_distribution,
-                                size_bin_width,
-                                &mut commands,
-                            );
-                        });
-                    ui.add(egui::Separator::default().spacing(0.0));
-                    egui::ScrollArea::vertical()
-                        .id_salt("statistics-age")
-                        .max_height(heights[3].max(ROW_HEIGHT))
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
-                            age_section(ui, &age_stats);
-                        });
-                    ui.add(egui::Separator::default().spacing(0.0));
-                    egui::ScrollArea::vertical()
-                        .id_salt("statistics-unaccounted")
-                        .max_height(heights[4].max(ROW_HEIGHT))
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(
-                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
-                        )
-                        .show(ui, |ui| {
-                            unaccounted_section(
-                                ui,
-                                &unaccounted,
-                                unaccounted_available,
-                                &mut commands,
-                            );
-                        });
-                };
-                if overflow > 0.0 {
-                    // Only the fallback when even the section minima do not
-                    // fit; the normal path below stays flat (M11 review #5).
-                    egui::ScrollArea::vertical()
-                        .id_salt("statistics")
-                        .auto_shrink([false, false])
-                        .show(ui, &mut sections);
-                } else {
-                    sections(ui);
-                }
-            });
         if !open {
             self.show_statistics = false;
         }
@@ -1985,60 +1640,103 @@ impl Gui {
     /// The window exists only while a comparison is stored; closing it either
     /// through the title bar or the Close button drops the comparison.
     fn comparison_window(&mut self, ctx: &egui::Context) {
+        // A clone of the `Arc`, never of the diff: the window draws every frame.
         let Some(comparison) = self.app.comparison().cloned() else {
             return;
         };
         let mut commands = Vec::new();
         let mut open = true;
-        egui::Window::new(text::en(text::Msg::Comparison))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(900.0)
-            .default_height(620.0)
-            .show(ctx, |ui| {
+        let mut tab = self.comparison_tab;
+        // The table wants its path column as wide as the longest path and one
+        // row per entry; the part above it is measured, so it is known from the
+        // second frame on.
+        let key = Arc::as_ptr(&comparison) as usize;
+        let path_width = match self.comparison_path {
+            Some((cached, cached_tab, width)) if cached == key && cached_tab == tab => width,
+            _ => {
+                let width = comparison_path_width(ctx, &comparison.diff, tab);
+                self.comparison_path = Some((key, tab, width));
+                width
+            }
+        };
+        let (columns, rows) = comparison_shape(&comparison.diff, tab);
+        let style = ctx.global_style();
+        let gap = style.spacing.item_spacing;
+        let bar = style.spacing.scroll.allocated_width();
+        let fixed = f32::from(u8::try_from(columns - 1).unwrap_or(u8::MAX))
+            .mul_add(DIFF_NUMBER_WIDTH + gap.x, bar);
+        let content_min = DIFF_PATH_MIN + fixed;
+        let content_max = path_width.max(DIFF_PATH_MIN) + fixed;
+        let table_height = if rows == 0 {
+            ROW_HEIGHT
+        } else {
+            f32::from(u16::try_from(rows).unwrap_or(u16::MAX))
+                .mul_add(ROW_HEIGHT + gap.y, HEADER_HEIGHT + gap.y)
+        };
+        let most = (
+            Some(around(ctx, egui::vec2(content_max, 0.0)).x),
+            (self.comparison_chrome > 0.0)
+                .then(|| around(ctx, egui::vec2(0.0, self.comparison_chrome + table_height)).y),
+        );
+        let mut chrome = self.comparison_chrome;
+        tool_window(
+            ctx,
+            text::en(text::Msg::Comparison),
+            &mut open,
+            Scroll::Sideways,
+            content_min,
+            (900.0, 560.0),
+            most,
+            |ui| {
+                let top = ui.cursor().top();
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(text::en(text::Msg::Baseline));
                     ui.monospace(comparison.baseline.display().to_string());
                 });
-                ui.separator();
+                ui.add_space(4.0);
                 comparison_totals(ui, &comparison.diff.totals);
-                ui.separator();
-                comparison_entries(ui, text::en(text::Msg::Added), &comparison.diff.added);
-                ui.separator();
-                comparison_entries(ui, text::en(text::Msg::Removed), &comparison.diff.removed);
-                ui.separator();
-                comparison_changed(ui, &comparison.diff.changed);
-                ui.separator();
-                comparison_directories(ui, &comparison.diff.directories);
-                ui.separator();
-                if ui.button(text::en(text::Msg::Close)).clicked() {
-                    commands.push(Command::ClearComparison);
-                }
-            });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (option, label, count) in [
+                        (
+                            ComparisonTab::Added,
+                            text::en(text::Msg::Added),
+                            comparison.diff.added.len(),
+                        ),
+                        (
+                            ComparisonTab::Removed,
+                            text::en(text::Msg::Removed),
+                            comparison.diff.removed.len(),
+                        ),
+                        (
+                            ComparisonTab::Changed,
+                            text::en(text::Msg::Changed),
+                            comparison.diff.changed.len(),
+                        ),
+                        (
+                            ComparisonTab::Directories,
+                            text::en(text::Msg::Directories),
+                            comparison.diff.directories.len(),
+                        ),
+                    ] {
+                        if theme::chip(ui, tab == option, &format!("{label} ({count})")).clicked() {
+                            tab = option;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                chrome = ui.cursor().top() - top;
+                comparison_tab_table(ui, tab, &comparison.diff);
+            },
+        );
+        self.comparison_chrome = chrome;
+        self.comparison_tab = tab;
         if !open {
             commands.push(Command::ClearComparison);
         }
         for command in commands {
             self.app.handle(command);
         }
-    }
-
-    /// Explains a TCC-denied scan (MAC-002).
-    fn fda_banner(&self, ui: &mut egui::Ui) {
-        let count = self.app.state().privacy_denials;
-        if count == 0 {
-            return;
-        }
-        Panel::top("full-disk-access").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    text::en(text::Msg::FullDiskAccessNeeded),
-                );
-                ui.label(text::skipped(count));
-            });
-        });
     }
 
     /// Zooms into the selected directory, if there is one (MAP-006, MAP-007).
@@ -2057,844 +1755,6 @@ impl Gui {
             self.app.handle(Command::ZoomTo(id));
         }
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one app bar; splitting it would scatter the primary actions and their ids"
-    )]
-    fn app_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
-        Panel::top("app-bar")
-            .frame(theme::bar_frame(tokens, 6))
-            .show(ui, |ui| {
-                let (
-                    running,
-                    can_scan,
-                    back,
-                    forward,
-                    can_reveal,
-                    can_save,
-                    persist_pending,
-                    root,
-                ) = {
-                    let state = self.app.state();
-                    (
-                        matches!(state.scan, ScanStatus::Running { .. }),
-                        state.root.is_some(),
-                        state.history.can_go_back(),
-                        state.history.can_go_forward(),
-                        !state.selection.is_empty(),
-                        state.snapshot.is_some(),
-                        self.app.persist_pending(),
-                        state.root.clone(),
-                    )
-                };
-                let dialog_pending = self.dialog_pending();
-                if self.root_edit_root != root {
-                    self.root_edit = root
-                        .as_ref()
-                        .map_or_else(String::new, |path| path.display().to_string());
-                    self.root_edit_root = root;
-                }
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(text::APP_NAME)
-                            .strong()
-                            .size(16.0)
-                            .color(tokens.text),
-                    );
-                    ui.label(egui::RichText::new("›").size(12.0).color(tokens.muted));
-                    let response = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.root_edit)
-                                .id_salt("root-path")
-                                .hint_text(text::en(text::Msg::RootPathHint))
-                                .desired_width(ROOT_EDIT_WIDTH),
-                        )
-                        .on_hover_text(text::en(text::Msg::RootPathHint));
-                    if response.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    {
-                        let path = self.root_edit.trim();
-                        if !path.is_empty() {
-                            self.start_root(PathBuf::from(path));
-                        }
-                    }
-                    ui.add_space(6.0);
-                    ui.separator();
-
-                    if ui
-                        .add_enabled(
-                            !dialog_pending,
-                            egui::Button::new(text::en(text::Msg::ChooseDirectory)),
-                        )
-                        .clicked()
-                    {
-                        self.choose_directory();
-                    }
-                    if running {
-                        if theme::primary_button(ui, true, text::en(text::Msg::Cancel)).clicked() {
-                            self.app.handle(Command::CancelScan);
-                        }
-                    } else if theme::primary_button(ui, can_scan, text::en(text::Msg::Scan))
-                        .clicked()
-                    {
-                        self.app.handle(Command::StartScan);
-                    }
-                    if dialog_pending {
-                        ui.spinner();
-                        ui.label(
-                            egui::RichText::new(text::en(text::Msg::DialogPending))
-                                .color(tokens.muted),
-                        );
-                    }
-
-                    if self.app.cleanup_available() {
-                        let mark_count = self.app.marks().len();
-                        let review_label = if mark_count == 0 {
-                            text::en(text::Msg::Review).to_owned()
-                        } else {
-                            format!(
-                                "{} ({})",
-                                text::en(text::Msg::Review),
-                                text::marked(mark_count)
-                            )
-                        };
-                        if ui
-                            .button(review_label)
-                            .on_hover_text(text::en(text::Msg::ReviewHint))
-                            .clicked()
-                        {
-                            self.app.handle(Command::OpenReview);
-                        }
-                        let primary_path = self.app.state().selection.primary().and_then(|id| {
-                            self.app
-                                .state()
-                                .snapshot
-                                .as_deref()
-                                .and_then(|snapshot| snapshot.node_path(id))
-                        });
-                        if let Some(path) = &primary_path {
-                            let marked = self.app.is_marked(path);
-                            let (label, hint, command) = if marked {
-                                (
-                                    text::en(text::Msg::Unmark),
-                                    text::en(text::Msg::UnmarkHint),
-                                    Command::Unmark(path.clone()),
-                                )
-                            } else {
-                                (
-                                    text::en(text::Msg::Mark),
-                                    text::en(text::Msg::MarkHint),
-                                    Command::Mark(path.clone()),
-                                )
-                            };
-                            if ui.button(label).on_hover_text(hint).clicked() {
-                                self.app.handle(command);
-                            }
-                        }
-                    }
-
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.menu_button(text::en(text::Msg::SnapshotMenu), |ui| {
-                                if ui
-                                    .add_enabled(
-                                        can_save && !persist_pending && !dialog_pending,
-                                        egui::Button::new(text::en(text::Msg::SaveSnapshot)),
-                                    )
-                                    .on_hover_text(text::en(text::Msg::SaveSnapshotHint))
-                                    .clicked()
-                                {
-                                    self.save_snapshot();
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !persist_pending && !dialog_pending,
-                                        egui::Button::new(text::en(text::Msg::LoadSnapshot)),
-                                    )
-                                    .on_hover_text(text::en(text::Msg::LoadSnapshotHint))
-                                    .clicked()
-                                {
-                                    self.load_snapshot();
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        can_save && !persist_pending && !running && !dialog_pending,
-                                        egui::Button::new(text::en(text::Msg::CompareSnapshot)),
-                                    )
-                                    .on_hover_text(text::en(text::Msg::CompareSnapshotHint))
-                                    .clicked()
-                                {
-                                    self.compare_snapshot();
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui
-                                    .add_enabled(
-                                        can_save && !persist_pending && !dialog_pending,
-                                        egui::Button::new(text::en(
-                                            text::Msg::ExportSnapshotJson,
-                                        )),
-                                    )
-                                    .on_hover_text(text::en(text::Msg::ExportSnapshotJsonHint))
-                                    .clicked()
-                                {
-                                    self.export_snapshot_json();
-                                    ui.close();
-                                }
-                                if ui
-                                    .add_enabled(
-                                        can_save && !persist_pending && !dialog_pending,
-                                        egui::Button::new(text::en(
-                                            text::Msg::ExportSnapshotCsv,
-                                        )),
-                                    )
-                                    .on_hover_text(text::en(text::Msg::ExportSnapshotCsvHint))
-                                    .clicked()
-                                {
-                                    self.export_snapshot_csv();
-                                    ui.close();
-                                }
-                            });
-                            ui.menu_button(text::en(text::Msg::Mounts), |ui| {
-                                self.refresh_mounts();
-                                if self.mounts_failed {
-                                    ui.label(text::en(text::Msg::MountsUnavailable));
-                                    return;
-                                }
-                                if self.mounts.is_empty() {
-                                    ui.label(text::en(text::Msg::NoMounts));
-                                    return;
-                                }
-                                let mut chosen = None;
-                                for mount in &self.mounts {
-                                    let label = format!(
-                                        "{}  ({})",
-                                        mount.mount_point.display(),
-                                        mount.fs_type.to_string_lossy()
-                                    );
-                                    if ui
-                                        .button(label)
-                                        .on_hover_text(mount.mount_point.display().to_string())
-                                        .clicked()
-                                    {
-                                        chosen = Some(mount.mount_point.clone());
-                                        ui.close();
-                                    }
-                                }
-                                if let Some(path) = chosen {
-                                    self.start_root(path);
-                                }
-                            });
-                            if ui
-                                .add_enabled(can_reveal, egui::Button::new(text::reveal()))
-                                .on_hover_text(text::en(text::Msg::RevealHint))
-                                .clicked()
-                            {
-                                self.reveal_selection();
-                            }
-                            if nav_button(ui, forward, false, text::en(text::Msg::ForwardHint)) {
-                                self.app.handle(Command::Forward);
-                            }
-                            if nav_button(ui, back, true, text::en(text::Msg::BackHint)) {
-                                self.app.handle(Command::Back);
-                            }
-                            ui.separator();
-                            if ui
-                                .button(text::en(text::Msg::Help))
-                                .on_hover_text(text::en(text::Msg::HelpHint))
-                                .clicked()
-                            {
-                                self.show_help = true;
-                            }
-                        },
-                    );
-                });
-            });
-    }
-
-    /// Directory, history depth and status of the current view (T10.1).
-    ///
-    /// The files/directories/errors counts live in the status bar only; the
-    /// navigation bar used to repeat them (M11 review #9).
-    fn navigation_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
-        Panel::top("navigation-bar")
-            .frame(theme::bar_frame(tokens, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    theme::caption(ui, text::en(text::Msg::Location));
-                    self.breadcrumbs(ui);
-                });
-            });
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one filter bar: the controls share a row and a command set"
-    )]
-    fn filter_bar(&mut self, ui: &mut egui::Ui, tokens: theme::Tokens) {
-        Panel::top("filters")
-            .frame(theme::bar_frame(tokens, 5))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let state = self.app.state();
-                    let metric = state.map.metric;
-                    let colour = state.map.colour;
-                    let older_than = state.map.older_than;
-                    let theme = state.theme;
-                    let filter = state.filter.clone();
-                    let target = state.search.target;
-                    let reference = state
-                        .snapshot
-                        .as_ref()
-                        .map(|snapshot| snapshot.reference_time());
-
-                    theme::caption(ui, text::en(text::Msg::View));
-                    let mut next_metric = metric;
-                    egui::ComboBox::from_id_salt("metric")
-                        .selected_text(text::metric_label(metric, older_than))
-                        .show_ui(ui, |ui| {
-                            for option in METRICS {
-                                ui.selectable_value(
-                                    &mut next_metric,
-                                    option,
-                                    text::metric_label(option, older_than),
-                                );
-                            }
-                        });
-                    if next_metric != metric {
-                        self.app.handle(Command::SetMetric(next_metric));
-                    }
-                    if metric == Metric::OlderThan {
-                        let mut next_older_than = older_than;
-                        egui::ComboBox::from_id_salt("older-than")
-                            .selected_text(text::age_bound(older_than))
-                            .show_ui(ui, |ui| {
-                                for index in 0..=MAX_OLDER_THAN {
-                                    ui.selectable_value(
-                                        &mut next_older_than,
-                                        index,
-                                        text::age_bound(index),
-                                    );
-                                }
-                            });
-                        if next_older_than != older_than {
-                            self.app.handle(Command::SetOlderThan(next_older_than));
-                        }
-                    }
-                    let mut next_colour = colour;
-                    egui::ComboBox::from_id_salt("colour")
-                        .selected_text(text::colour(colour))
-                        .show_ui(ui, |ui| {
-                            for option in COLOURS {
-                                ui.selectable_value(&mut next_colour, option, text::colour(option));
-                            }
-                        });
-                    if next_colour != colour {
-                        self.app.handle(Command::SetColourScheme(next_colour));
-                    }
-
-                    theme::divider(ui);
-                    theme::caption(ui, text::en(text::Msg::Search));
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text(text::en(text::Msg::SearchHint))
-                            .desired_width(180.0),
-                    );
-                    if response.changed() {
-                        // Debounce the match pass; target and filter changes
-                        // stay immediate (FIND-001, FIND-003).
-                        self.search_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
-                        ui.ctx().request_repaint();
-                    }
-                    if std::mem::take(&mut self.focus_search) {
-                        response.request_focus();
-                    }
-                    let mut next_target = target;
-                    egui::ComboBox::from_id_salt("search-target")
-                        .selected_text(text::search_target(target))
-                        .show_ui(ui, |ui| {
-                            for option in SEARCH_TARGETS {
-                                ui.selectable_value(
-                                    &mut next_target,
-                                    option,
-                                    text::search_target(option),
-                                );
-                            }
-                        });
-                    if next_target != target {
-                        self.app.handle(Command::SetSearchTarget(next_target));
-                    }
-
-                    theme::divider(ui);
-                    theme::caption(ui, text::en(text::Msg::Filters));
-                    let mut min_size_value = format::size_f64(filter.min_size);
-                    let min_speed = (min_size_value / 64.0).max(1024.0);
-                    let response = ui.add(
-                        egui::DragValue::new(&mut min_size_value)
-                            .speed(min_speed)
-                            .range(0.0..=format::MAX_SIZE)
-                            .custom_formatter(format::size_edit)
-                            .custom_parser(format::parse_size),
-                    );
-                    if response.changed() {
-                        self.app
-                            .handle(Command::SetMinSize(format::size_bound(min_size_value)));
-                    }
-                    ui.label(egui::RichText::new("≤").color(tokens.muted));
-                    let mut max_size_value = format::size_f64(filter.max_size);
-                    let max_speed = (max_size_value / 64.0).max(1024.0);
-                    let response = ui.add(
-                        egui::DragValue::new(&mut max_size_value)
-                            .speed(max_speed)
-                            .range(0.0..=format::MAX_SIZE)
-                            .custom_formatter(format::size_edit)
-                            .custom_parser(format::parse_size),
-                    );
-                    if response.changed() {
-                        self.app
-                            .handle(Command::SetMaxSize(format::size_bound(max_size_value)));
-                    }
-                    let mut extension = filter.extension.clone().unwrap_or_default();
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut extension)
-                            .hint_text(text::en(text::Msg::Extension))
-                            .desired_width(80.0),
-                    );
-                    if response.changed() {
-                        let extension = extension.strip_prefix('.').unwrap_or(&extension);
-                        self.app.handle(Command::SetExtensionFilter(
-                            (!extension.is_empty()).then(|| extension.to_owned()),
-                        ));
-                    }
-                    let mut next_kind = filter.kind;
-                    egui::ComboBox::from_id_salt("kind-filter")
-                        .selected_text(
-                            filter
-                                .kind
-                                .map_or(text::en(text::Msg::Any), text::node_kind),
-                        )
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut next_kind, None, text::en(text::Msg::Any));
-                            for option in KINDS {
-                                ui.selectable_value(
-                                    &mut next_kind,
-                                    Some(option),
-                                    text::node_kind(option),
-                                );
-                            }
-                        });
-                    if next_kind != filter.kind {
-                        self.app.handle(Command::SetKind(next_kind));
-                    }
-                    let mut next_hidden = filter.hidden;
-                    egui::ComboBox::from_id_salt("hidden-filter")
-                        .selected_text(text::hidden_filter(filter.hidden))
-                        .show_ui(ui, |ui| {
-                            for option in HIDDEN {
-                                ui.selectable_value(
-                                    &mut next_hidden,
-                                    option,
-                                    text::hidden_filter(option),
-                                );
-                            }
-                        });
-                    if next_hidden != filter.hidden {
-                        self.app.handle(Command::SetHiddenFilter(next_hidden));
-                    }
-                    if let Some(reference) = reference {
-                        let mut after_days = format::days_f64(
-                            filter
-                                .mtime_after
-                                .map_or(0, |bound| days_ago(reference, bound)),
-                        );
-                        ui.label(egui::RichText::new("≥").color(tokens.muted));
-                        let after = ui.add(
-                            egui::DragValue::new(&mut after_days)
-                                .speed(1.0)
-                                .range(0.0..=format::MAX_SIZE)
-                                .custom_formatter(format::days_edit)
-                                .custom_parser(format::parse_days),
-                        );
-                        let mut before_days = format::days_f64(
-                            filter
-                                .mtime_before
-                                .map_or(0, |bound| days_ago(reference, bound)),
-                        );
-                        ui.label(egui::RichText::new("≤").color(tokens.muted));
-                        let before = ui.add(
-                            egui::DragValue::new(&mut before_days)
-                                .speed(1.0)
-                                .range(0.0..=format::MAX_SIZE)
-                                .custom_formatter(format::days_edit)
-                                .custom_parser(format::parse_days),
-                        );
-                        if after.changed() || before.changed() {
-                            self.app.handle(Command::SetMtimeRange {
-                                after: format::days_bound(after_days)
-                                    .map(|days| days_before(reference, days)),
-                                before: format::days_bound(before_days)
-                                    .map(|days| days_before(reference, days)),
-                            });
-                        }
-                    }
-                    if theme::chip(ui, false, text::en(text::Msg::ClearFilters)).clicked() {
-                        self.app.handle(Command::ClearFilters);
-                    }
-
-                    theme::divider(ui);
-                    theme::caption(ui, text::en(text::Msg::Panels));
-                    if theme::chip(ui, self.tree.shown(), text::en(text::Msg::TreeView)).clicked() {
-                        self.tree.toggle();
-                    }
-                    if theme::chip(ui, self.details.shown(), text::en(text::Msg::Details)).clicked()
-                    {
-                        let was_shown = self.details.shown();
-                        self.details.toggle();
-                        if !was_shown {
-                            self.last_details = None;
-                        }
-                    }
-                    let has_snapshot = self.app.state().snapshot.is_some();
-                    if has_snapshot
-                        && theme::chip(ui, self.show_largest, text::en(text::Msg::Largest))
-                            .clicked()
-                    {
-                        self.show_largest = !self.show_largest;
-                    }
-                    if has_snapshot
-                        && theme::chip(ui, self.show_statistics, text::en(text::Msg::Statistics))
-                            .clicked()
-                    {
-                        self.show_statistics = !self.show_statistics;
-                    }
-                    if theme::chip(ui, self.show_catalog, text::en(text::Msg::Catalog)).clicked() {
-                        self.show_catalog = !self.show_catalog;
-                    }
-
-                    theme::divider(ui);
-                    theme::caption(ui, text::en(text::Msg::Theme));
-                    let mut next_theme = theme;
-                    egui::ComboBox::from_id_salt("theme")
-                        .selected_text(text::theme(theme))
-                        .show_ui(ui, |ui| {
-                            for option in THEMES {
-                                ui.selectable_value(&mut next_theme, option, text::theme(option));
-                            }
-                        });
-                    if next_theme != theme {
-                        self.app.handle(Command::SetTheme(next_theme));
-                    }
-                });
-            });
-    }
-
-    /// Makes the chosen-but-unscanned state explicit (T10.1).
-    ///
-    /// Before this banner the only feedback was the Scan button becoming
-    /// enabled, which the review could not see.
-    fn pre_scan_banner(&mut self, ui: &mut egui::Ui) {
-        let (root, idle) = {
-            let state = self.app.state();
-            (
-                state.root.clone(),
-                state.snapshot.is_none() && matches!(state.scan, ScanStatus::Idle),
-            )
-        };
-        let Some(root) = root.filter(|_| idle) else {
-            return;
-        };
-        let tokens = theme::Tokens::of(ui.visuals());
-        Panel::top("pre-scan")
-            .frame(theme::notice_frame(tokens))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    theme::dot(ui, tokens.accent);
-                    ui.strong(text::en(text::Msg::ReadyToScan));
-                    ui.label(egui::RichText::new(root.display().to_string()).color(tokens.muted));
-                    ui.label(
-                        egui::RichText::new(text::en(text::Msg::ReadyToScanHint))
-                            .color(tokens.muted),
-                    );
-                    if theme::primary_button(ui, true, text::en(text::Msg::ScanNow)).clicked() {
-                        self.app.handle(Command::StartScan);
-                    }
-                });
-            });
-    }
-
-    fn breadcrumbs(&mut self, ui: &mut egui::Ui) {
-        let crumbs = self.app.breadcrumbs();
-        if crumbs.is_empty() {
-            ui.label(text::en(text::Msg::NoSnapshot));
-            return;
-        }
-        let last = crumbs.len().saturating_sub(1);
-        for (index, (id, label)) in crumbs.iter().enumerate() {
-            if index > 0 {
-                ui.label("›");
-            }
-            if index == last {
-                ui.strong(label);
-            } else if ui.link(label).clicked() {
-                self.app.handle(Command::ZoomTo(*id));
-            }
-        }
-    }
-
-    fn status_bar(&self, ui: &mut egui::Ui) {
-        let tokens = theme::Tokens::of(ui.visuals());
-        Panel::bottom("status")
-            .frame(theme::status_frame(tokens))
-            .show(ui, |ui| {
-                let state = self.app.state();
-                ui.horizontal(|ui| match &state.scan {
-                    ScanStatus::Idle => {
-                        theme::status(ui, tokens.muted, text::en(text::Msg::Idle));
-                    }
-                    ScanStatus::Running { progress } => {
-                        ui.spinner();
-                        if let Some(progress) = progress {
-                            ui.label(text::counts(progress.files, progress.dirs, progress.errors));
-                            ui.label(text::sizes(
-                                &format::bytes(progress.apparent_bytes),
-                                &format::bytes(progress.allocated_bytes),
-                            ));
-                            ui.label(format::duration(progress.elapsed));
-                        } else {
-                            ui.label(text::en(text::Msg::Starting));
-                        }
-                    }
-                    ScanStatus::Failed(message) => {
-                        ui.colored_label(ui.visuals().error_fg_color, text::scan_failed(message));
-                    }
-                });
-                if self.search_deadline.is_some() {
-                    ui.spinner();
-                    ui.label(text::en(text::Msg::Searching));
-                }
-                if let Some(search_matches) = &state.search.matches {
-                    ui.separator();
-                    ui.label(text::matches(search_matches.len()));
-                }
-                if let Some(snapshot) = &state.snapshot {
-                    let summary = snapshot.summary();
-                    ui.separator();
-                    ui.label(text::counts(summary.files, summary.dirs, summary.errors));
-                    if summary.incomplete {
-                        ui.label(text::en(text::Msg::Incomplete));
-                    }
-                }
-                if let Some(space) = &state.fs.space {
-                    ui.separator();
-                    if let Some(info) = &state.fs.info {
-                        ui.label(text::mount(
-                            &info.fs_type.to_string_lossy(),
-                            &info.mount_point.display().to_string(),
-                        ));
-                    }
-                    let distinguishes_available = state.fs.distinguishes_available();
-                    ui.label(text::space(
-                        &format::bytes(space.used),
-                        &format::bytes(space.total),
-                        &format::bytes(if distinguishes_available {
-                            space.available
-                        } else {
-                            space.free
-                        }),
-                        distinguishes_available,
-                    ));
-                }
-                if let Some(error) = &state.fs.error {
-                    ui.separator();
-                    ui.label(text::fs_error(error));
-                }
-                if let Some(notice) = state.messages.last() {
-                    ui.separator();
-                    let text = text::en(notice.msg);
-                    match &notice.detail {
-                        Some(detail) => ui.label(text::with_detail(text, detail)),
-                        None => ui.label(text),
-                    };
-                }
-            });
-    }
-
-    /// Renders the Details pane docked at `side` (T12.2).
-    fn details_panel(&mut self, ui: &mut egui::Ui, side: Dock) {
-        let tokens = theme::Tokens::of(ui.visuals());
-        let ctx = ui.ctx().clone();
-        let heading = text::en(text::Msg::Details);
-        let min_size = details_panel_min_size(
-            details_label_width(&ctx),
-            DETAILS_VALUE_WIDTH,
-            COLUMN_SPACING,
-            theme::pane_inset(),
-            text_width(&ctx, heading) + COLUMN_SPACING + TITLE_BAR_HEIGHT,
-            TITLE_BAR_HEIGHT,
-        );
-        // Leave room for the tree pane's own minimum when it is the left
-        // column and the details pane is docked right, so the two minima
-        // always fit and the details pane can still be shrunk after it grew
-        // over the tree (T12.3, review #12). Any other tree position either
-        // was rendered first or does not share the row.
-        let tree_min = tree_min_width(
-            &ctx,
-            &table_columns(&self.app.state().settings.tree_columns),
-        );
-        let tree_reserves =
-            self.tree.shown() && self.details.dock == Dock::Right && self.tree.dock == Dock::Left;
-        let max_width = if tree_reserves {
-            (ui.available_width() - tree_min).max(min_size.x)
-        } else {
-            ui.available_width().max(min_size.x)
-        };
-        let mut next = None;
-        let panel = match side {
-            Dock::Left => Panel::left("details"),
-            Dock::Right => Panel::right("details"),
-            Dock::Bottom => Panel::bottom("details"),
-            Dock::Hidden | Dock::Floating => return,
-        };
-        let panel = match side {
-            Dock::Bottom => panel
-                .resizable(true)
-                .default_size(DOCK_BOTTOM_HEIGHT)
-                .min_size(DOCK_MIN_HEIGHT),
-            _ => panel
-                .resizable(true)
-                .default_size(320.0)
-                .min_size(min_size.x)
-                .max_size(max_width),
-        };
-        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
-            next = self.details_contents(ui, true);
-        });
-        if let Some(dock) = next {
-            self.details.set(dock);
-        }
-    }
-
-    /// Renders the floating Details window (T12.2).
-    fn details_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let mut next = None;
-        egui::Window::new(text::en(text::Msg::Details))
-            .open(&mut open)
-            .resizable(true)
-            .default_size([320.0, 360.0])
-            .min_size([200.0, 120.0])
-            .show(ctx, |ui| {
-                next = self.details_contents(ui, false);
-            });
-        if let Some(dock) = next {
-            self.details.set(dock);
-        } else if !open {
-            self.details.set(Dock::Hidden);
-        }
-    }
-
-    fn details_contents(&self, ui: &mut egui::Ui, show_heading: bool) -> Option<Dock> {
-        let mut next = None;
-        ui.horizontal(|ui| {
-            if show_heading {
-                ui.heading(text::en(text::Msg::Details));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(dock) = dock_menu(ui, self.details.dock) {
-                    next = Some(dock);
-                }
-                if ui
-                    .small_button("×")
-                    .on_hover_text(text::en(text::Msg::DockClose))
-                    .clicked()
-                {
-                    next = Some(Dock::Hidden);
-                }
-            });
-        });
-        let state = self.app.state();
-        let Some(node) = state.details.node else {
-            ui.label(text::en(text::Msg::NoSelectionDetails));
-            return next;
-        };
-        if let Some(snapshot) = &state.snapshot
-            && let Some(path) = snapshot.path(node)
-        {
-            let path = path.display().to_string();
-            ui.add_sized(
-                [ui.available_width(), ui.spacing().interact_size.y],
-                egui::Label::new(path.as_str())
-                    .truncate()
-                    .show_tooltip_when_elided(false),
-            )
-            .on_hover_text(path.as_str());
-        }
-        if state.details.loading {
-            ui.spinner();
-        }
-        if state.details.stale {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                text::en(text::Msg::StaleDetails),
-            );
-        }
-        if let Some(error) = &state.details.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
-        }
-        if let Some(details) = &state.details.details {
-            egui::Grid::new("details-grid")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    row(
-                        ui,
-                        text::en(text::Msg::Kind),
-                        text::entry_kind(details.kind).to_owned(),
-                    );
-                    if self.app.is_package(node) {
-                        row(
-                            ui,
-                            text::en(text::Msg::Package),
-                            text::en(text::Msg::Yes).to_owned(),
-                        );
-                    }
-                    row(
-                        ui,
-                        text::en(text::Msg::Apparent),
-                        format::bytes(details.apparent),
-                    );
-                    if let Some(allocated) = details.allocated {
-                        row(ui, text::en(text::Msg::Allocated), format::bytes(allocated));
-                    }
-                    if let Some(mode) = details.mode {
-                        row(ui, text::en(text::Msg::Mode), format!("{mode:o}"));
-                    }
-                    if let (Some(uid), Some(gid)) = (details.uid, details.gid) {
-                        row(ui, text::en(text::Msg::Owner), format!("{uid}:{gid}"));
-                    }
-                    if let Some(count) = details.link_count {
-                        row(ui, text::en(text::Msg::Links), count.to_string());
-                    }
-                    row_time(ui, text::Msg::Modified, details.mtime);
-                    row_time(ui, text::Msg::Created, details.birth);
-                    row_time(ui, text::Msg::Changed, details.ctime);
-                    if let Some(file_id) = details.file_id {
-                        row(ui, text::en(text::Msg::Identity), format!("{file_id:?}"));
-                    }
-                    if let Some(target) = &details.symlink_target {
-                        row(
-                            ui,
-                            text::en(text::Msg::Target),
-                            target.display().to_string(),
-                        );
-                    }
-                });
-        }
-        next
-    }
 
     fn request_details(&mut self) {
         let selected = self.app.state().selection.primary();
@@ -2904,365 +1764,6 @@ impl Gui {
         self.last_details = selected;
         if let Some(id) = selected {
             self.app.handle(Command::RequestDetails(id));
-        }
-    }
-
-    /// Renders the movable panes in dock order around the central treemap
-    /// (T12.2).
-    ///
-    /// Right docks come first so a left or right tree reserves its minimum
-    /// before the details pane caps its own width (T12.3). Bottom panes then
-    /// sit between the columns and above the status bar.
-    fn dock_panels(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Right) {
-            self.docked_pane(pane, ui, Dock::Right);
-        }
-        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Left) {
-            self.docked_pane(pane, ui, Dock::Left);
-        }
-        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Bottom) {
-            self.docked_pane(pane, ui, Dock::Bottom);
-        }
-        self.map_panel(ui);
-        for pane in docked_on(self.tree.dock, self.details.dock, Dock::Floating) {
-            self.floating_pane(pane, ctx);
-        }
-        if self.details.shown() {
-            self.request_details();
-        }
-    }
-
-    fn docked_pane(&mut self, pane: DockPane, ui: &mut egui::Ui, side: Dock) {
-        match pane {
-            DockPane::Tree => self.tree_panel(ui, side),
-            DockPane::Details => self.details_panel(ui, side),
-        }
-    }
-
-    fn floating_pane(&mut self, pane: DockPane, ctx: &egui::Context) {
-        match pane {
-            DockPane::Tree => self.tree_window(ctx),
-            DockPane::Details => self.details_window(ctx),
-        }
-    }
-
-    /// Renders the Tree View pane docked at `side` (T12.2).
-    fn tree_panel(&mut self, ui: &mut egui::Ui, side: Dock) {
-        let mut commands = Vec::new();
-        let tokens = theme::Tokens::of(ui.visuals());
-        let ctx = ui.ctx().clone();
-        let tree_columns = table_columns(&self.app.state().settings.tree_columns);
-        let min_width = tree_min_width(&ctx, &tree_columns);
-        let mut next = None;
-        let panel = match side {
-            Dock::Left => Panel::left("tree"),
-            Dock::Right => Panel::right("tree"),
-            Dock::Bottom => Panel::bottom("tree"),
-            Dock::Hidden | Dock::Floating => return,
-        };
-        let panel = match side {
-            Dock::Bottom => panel
-                .resizable(true)
-                .default_size(DOCK_BOTTOM_HEIGHT)
-                .min_size(DOCK_MIN_HEIGHT),
-            _ => panel
-                .resizable(true)
-                .default_size(420.0)
-                .min_size(min_width),
-        };
-        quiet_panel(ui, panel.frame(theme::pane_frame(tokens)), |ui| {
-            next = self.tree_contents(ui, &mut commands, true);
-        });
-        if let Some(dock) = next {
-            self.tree.set(dock);
-        }
-        for command in commands {
-            self.app.handle(command);
-        }
-    }
-
-    /// Renders the floating Tree View window (T12.2).
-    fn tree_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let mut commands = Vec::new();
-        let mut next = None;
-        egui::Window::new(text::en(text::Msg::TreeView))
-            .open(&mut open)
-            .resizable(true)
-            .default_size([420.0, 420.0])
-            .min_size([160.0, 120.0])
-            .show(ctx, |ui| {
-                next = self.tree_contents(ui, &mut commands, false);
-            });
-        if let Some(dock) = next {
-            self.tree.set(dock);
-        } else if !open {
-            self.tree.set(Dock::Hidden);
-        }
-        for command in commands {
-            self.app.handle(command);
-        }
-    }
-
-    fn tree_contents(
-        &mut self,
-        ui: &mut egui::Ui,
-        commands: &mut Vec<Command>,
-        show_heading: bool,
-    ) -> Option<Dock> {
-        let mut next = None;
-        ui.horizontal(|ui| {
-            if show_heading {
-                ui.heading(text::en(text::Msg::TreeView));
-            }
-            if let Some(root) = self.app.state().view_root
-                && ui
-                    .button(text::en(text::Msg::ExpandAll))
-                    .on_hover_text(text::en(text::Msg::ExpandAllHint))
-                    .clicked()
-            {
-                commands.push(Command::ExpandAll(root));
-            }
-            let columns = self.app.state().settings.tree_columns.clone();
-            let order = columns.order();
-            ui.menu_button(text::en(text::Msg::Columns), |ui| {
-                for (index, &column) in order.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let mut visible = columns.is_visible(column);
-                        if ui.checkbox(&mut visible, column_meta(column).0).changed() {
-                            commands.push(Command::SetColumnVisible { column, visible });
-                        }
-                        if ui
-                            .add_enabled(
-                                index > 0,
-                                egui::Button::new(text::en(text::Msg::MoveColumnLeft)),
-                            )
-                            .clicked()
-                        {
-                            commands.push(Command::MoveColumn { column, left: true });
-                        }
-                        if ui
-                            .add_enabled(
-                                index + 1 < order.len(),
-                                egui::Button::new(text::en(text::Msg::MoveColumnRight)),
-                            )
-                            .clicked()
-                        {
-                            commands.push(Command::MoveColumn {
-                                column,
-                                left: false,
-                            });
-                        }
-                    });
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(dock) = dock_menu(ui, self.tree.dock) {
-                    next = Some(dock);
-                }
-                if ui
-                    .small_button("×")
-                    .on_hover_text(text::en(text::Msg::DockClose))
-                    .clicked()
-                {
-                    next = Some(Dock::Hidden);
-                }
-                ui.label(text::rows(self.app.state().tree.rows().len()));
-            });
-        });
-        if self.app.state().snapshot.is_none() {
-            ui.label(text::en(text::Msg::NoSnapshotHint));
-            return next;
-        }
-        self.tree_table(ui, commands);
-        next
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one row closure per visible row; a split would repeat the column setup"
-    )]
-    fn tree_table(&mut self, ui: &mut egui::Ui, commands: &mut Vec<Command>) {
-        let state = self.app.state();
-        let (sort_column, sort_order) = state.tree.sort();
-        let row_count = state.tree.rows().len();
-        let primary = state.selection.primary();
-        let accent = ui.visuals().selection.bg_fill;
-        let cleanup = self.app.cleanup_available();
-        let scroll_to = primary
-            .filter(|id| Some(*id) != self.last_tree_scroll)
-            .and_then(|id| state.tree.row_of(id));
-
-        let columns = table_columns(&state.settings.tree_columns);
-        let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
-        let spacing = ui.spacing().item_spacing.x;
-        let ctx = ui.ctx().clone();
-        let order: Vec<TreeColumn> = columns.iter().map(|&(column, _, _)| column).collect();
-        let snapshot = state.snapshot.clone();
-        let widths = if let Some(snapshot) = &snapshot {
-            let widths_stale = self.tree_widths.as_ref().is_none_or(|cache| {
-                !Arc::ptr_eq(&cache.snapshot, snapshot)
-                    || cache.row_count != row_count
-                    || cache.columns != order
-            });
-            if widths_stale {
-                let (desired, at_least) = tree_widths(&ctx, &self.app, &columns);
-                self.tree_widths = Some(WidthCache {
-                    snapshot: Arc::clone(snapshot),
-                    row_count,
-                    columns: order,
-                    desired,
-                    at_least,
-                });
-            }
-            self.tree_widths.as_ref().map_or_else(
-                || columns.iter().map(|&(_, _, width)| width).collect(),
-                |cache| column_widths(available_width, spacing, &cache.desired, &cache.at_least),
-            )
-        } else {
-            columns.iter().map(|&(_, _, width)| width).collect()
-        };
-        let available_height = ui.available_height();
-        let pane_rect = ui.max_rect();
-        // The focus strip starts below the table header, so it can never draw
-        // over the column titles (T10.6).
-        let header_bottom = ui.cursor().top() + HEADER_HEIGHT;
-        let modifiers = ui.input(|input| input.modifiers);
-        let mut table = TableBuilder::new(ui)
-            .id_salt("tree-table")
-            .sense(Sense::click())
-            .animate_scrolling(false)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-        for width in widths {
-            table = table.column(ExtraColumn::exact(width).clip(true));
-        }
-        let mut table = table.max_scroll_height(available_height);
-        if let Some(row) = scroll_to {
-            table = table.scroll_to_row(row, None);
-        }
-
-        table
-            .header(HEADER_HEIGHT, |mut header| {
-                for &(column, title, _) in &columns {
-                    header.col(|ui| {
-                        let active = column == sort_column;
-                        let response = ui.add(egui::Button::new(title).frame(false).truncate());
-                        if active {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                            let up = sort_order == Order::Ascending;
-                            paint_triangle(
-                                ui.painter(),
-                                rect.center(),
-                                up,
-                                ui.visuals().text_color(),
-                            );
-                        }
-                        if response.clicked() {
-                            let order = if active {
-                                match sort_order {
-                                    Order::Ascending => Order::Descending,
-                                    Order::Descending => Order::Ascending,
-                                }
-                            } else {
-                                default_order(column)
-                            };
-                            commands.push(Command::SortBy(column, order));
-                        }
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(ROW_HEIGHT, row_count, |mut row| {
-                    let index = row.index();
-                    let Some(row_data) = self
-                        .app
-                        .state()
-                        .tree
-                        .rows_in(index..index + 1)
-                        .first()
-                        .copied()
-                    else {
-                        return;
-                    };
-                    let state = self.app.state();
-                    let Some(snapshot) = state.snapshot.as_deref() else {
-                        return;
-                    };
-                    let id = row_data.id;
-                    let Some(node) = snapshot.node(id) else {
-                        return;
-                    };
-                    let is_dir = node.kind() == NodeKind::Dir;
-                    let is_package = is_dir && self.app.is_package(id);
-                    row.set_selected(state.selection.contains(id));
-                    let highlight = if state.search.is_match(id) {
-                        Some(with_alpha(accent, 60))
-                    } else if state.search.is_ancestor_of_match(id) {
-                        Some(with_alpha(accent, 22))
-                    } else {
-                        None
-                    };
-                    let mut toggled = false;
-                    for &(column, _, _) in &columns {
-                        row.col(|ui| {
-                            toggled |= tree_cell(
-                                ui,
-                                &state.tree,
-                                snapshot,
-                                row_data,
-                                is_package,
-                                column,
-                                highlight,
-                                commands,
-                            );
-                        });
-                    }
-
-                    let response = row.response();
-                    let path = snapshot.node_path(id);
-                    let marked = path.as_ref().is_some_and(|path| self.app.is_marked(path));
-                    entry_context_menu(&response, Some(id), path, marked, cleanup, false, commands);
-                    if response.clicked() && !toggled {
-                        commands.push(Command::SetFocus(Pane::Tree));
-                        commands.push(Command::SelectId(id, select_mode(modifiers)));
-                    }
-                    if response.double_clicked() && is_dir {
-                        commands.push(Command::ZoomTo(id));
-                    }
-                });
-            });
-
-        if self.app.state().focus == Pane::Tree {
-            let strip = egui::Rect::from_min_max(
-                egui::pos2(pane_rect.left(), header_bottom),
-                pane_rect.max,
-            );
-            theme::focus_strip(ui, strip, 0.0);
-        }
-        self.last_tree_scroll = primary;
-    }
-
-    fn map_panel(&mut self, ui: &mut egui::Ui) {
-        let mut commands = Vec::new();
-        let tokens = theme::Tokens::of(ui.visuals());
-        egui::CentralPanel::default()
-            .frame(theme::pane_frame(tokens))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading(text::en(text::Msg::Treemap));
-                });
-                ui.separator();
-                self.map_contents(ui, &mut commands);
-            });
-        for command in commands {
-            // The primary selection may not have changed, so the tree table
-            // would skip its scroll; a reveal must always bring the row into
-            // view (TREE-002, MAP-006).
-            if matches!(command, Command::RevealInTree(_)) {
-                self.last_tree_scroll = None;
-            }
-            self.app.handle(command);
         }
     }
 
@@ -3280,6 +1781,10 @@ impl Gui {
         let rect = response.rect;
         let bounds = LayoutRect::from_xywh(0.0, 0.0, rect.width(), rect.height());
         self.last_map_bounds = Some(bounds);
+        #[cfg(test)]
+        {
+            self.last_map_rect = Some(rect);
+        }
         let Some(layout) = self.app.map_layout(bounds) else {
             painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
             painter.text(
@@ -3422,24 +1927,22 @@ impl Gui {
             hover_tooltip(&self.app, cell).show(&response);
         }
 
-        let context_target = hovered
+        // The menu belongs to the entry that was under the pointer when it was
+        // opened, not to whatever is under it while the menu is showing.
+        let under_pointer = hovered
             .and_then(|index| layout.cell(index).and_then(|cell| cell.node))
             .or_else(|| self.app.state().selection.primary());
-        let context_path = context_target.and_then(|id| {
-            self.app
-                .state()
-                .snapshot
-                .as_deref()
-                .and_then(|snapshot| snapshot.node_path(id))
-        });
-        let context_marked = context_path
-            .as_ref()
-            .is_some_and(|path| self.app.is_marked(path));
+        if response.secondary_clicked() {
+            self.map_context = under_pointer;
+        } else if !response.context_menu_opened() {
+            self.map_context = None;
+        }
+        let context_target = self.map_context.or(under_pointer);
+        let scope = self.mark_scope(context_target);
         entry_context_menu(
             &response,
             context_target,
-            context_path,
-            context_marked,
+            scope,
             self.app.cleanup_available(),
             true,
             commands,
@@ -3477,7 +1980,7 @@ impl Gui {
                 run.observe(cells, self.app.state().tree.rows().len());
                 let size = ctx.content_rect().size();
                 if let Err(error) = run.write_report([size.x, size.y]) {
-                    eprintln!("disk-analyzer: cannot write the benchmark report: {error}");
+                    eprintln!("oxidisk: cannot write the benchmark report: {error}");
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
@@ -3622,6 +2125,7 @@ fn review_contents(
     ui: &mut egui::Ui,
     review: &Review,
     unmark_paths: &[Option<NodePath>],
+    marked_total: usize,
     commands: &mut Vec<Command>,
 ) {
     let running = review.progress.is_some();
@@ -3634,6 +2138,12 @@ fn review_contents(
     }
     ui.horizontal(|ui| {
         ui.label(text::marked(review.permanent.len()));
+        if marked_total > review.permanent.len() {
+            ui.label(
+                egui::RichText::new(text::covered(marked_total - review.permanent.len()))
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
         if let Some(trash) = &review.trash
             && !plan_has_allowed(trash)
         {
@@ -3645,8 +2155,12 @@ fn review_contents(
     });
     ui.separator();
 
+    // The table takes what the window has left after the buttons below it, so
+    // the buttons are always in view however small the window is.
+    let table_height = (ui.available_height() - 52.0).max(80.0);
+    let path_width = (ui.available_width() - 560.0).max(180.0);
     egui::ScrollArea::vertical()
-        .max_height(380.0)
+        .max_height(table_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Grid::new("review-plan")
@@ -3669,7 +2183,7 @@ fn review_contents(
                         });
                         let path = item.path.display().to_string();
                         ui.add_sized(
-                            [260.0, ui.spacing().interact_size.y],
+                            [path_width, ui.spacing().interact_size.y],
                             egui::Label::new(path.as_str())
                                 .truncate()
                                 .show_tooltip_when_elided(false),
@@ -3892,36 +2406,33 @@ fn size_distribution_histogram(ui: &mut egui::Ui, distribution: &SizeDistributio
         .map(|bin| bin.apparent)
         .max()
         .unwrap_or(0);
-    egui::Grid::new("size-distribution-bins")
-        .num_columns(5)
-        .striped(true)
-        .show(ui, |ui| {
-            for heading in [
-                text::Msg::Size,
-                text::Msg::Count,
-                text::Msg::Apparent,
-                text::Msg::Allocated,
-                text::Msg::Share,
-            ] {
-                ui.strong(text::en(heading));
-            }
+    fill_grid(ui, "size-distribution-bins", 5).show(ui, |ui| {
+        for heading in [
+            text::Msg::Size,
+            text::Msg::Count,
+            text::Msg::Apparent,
+            text::Msg::Allocated,
+            text::Msg::Share,
+        ] {
+            ui.strong(text::en(heading));
+        }
+        ui.end_row();
+        for bin in &distribution.bins {
+            ui.label(text::size_range(
+                &format::bytes(bin.lower),
+                &format::bytes(bin.upper),
+            ));
+            ui.label(bin.count.to_string());
+            ui.label(format::bytes(bin.apparent));
+            ui.label(format::bytes(bin.allocated));
+            let share = Stats::percentage(bin.apparent, distribution.apparent);
+            ui.horizontal(|ui| {
+                histogram_bar(ui, bin.apparent, max_apparent);
+                ui.label(format::percentage(share));
+            });
             ui.end_row();
-            for bin in &distribution.bins {
-                ui.label(text::size_range(
-                    &format::bytes(bin.lower),
-                    &format::bytes(bin.upper),
-                ));
-                ui.label(bin.count.to_string());
-                ui.label(format::bytes(bin.apparent));
-                ui.label(format::bytes(bin.allocated));
-                let share = Stats::percentage(bin.apparent, distribution.apparent);
-                ui.horizontal(|ui| {
-                    histogram_bar(ui, bin.apparent, max_apparent);
-                    ui.label(format::percentage(share));
-                });
-                ui.end_row();
-            }
-        });
+        }
+    });
 }
 
 /// Age statistics of the view root by fixed bucket (STAT-004, METR-032/033).
@@ -3938,37 +2449,34 @@ fn age_section(ui: &mut egui::Ui, stats: &AgeStats) {
     };
     let known = histogram.known_alloc();
     let total = known.saturating_add(histogram.unknown_alloc);
-    egui::Grid::new("age-bucket-table")
-        .num_columns(4)
-        .striped(true)
-        .show(ui, |ui| {
-            for heading in [
-                text::Msg::Age,
-                text::Msg::Count,
-                text::Msg::Allocated,
-                text::Msg::Share,
-            ] {
-                ui.strong(text::en(heading));
-            }
+    fill_grid(ui, "age-bucket-table", 4).show(ui, |ui| {
+        for heading in [
+            text::Msg::Age,
+            text::Msg::Count,
+            text::Msg::Allocated,
+            text::Msg::Share,
+        ] {
+            ui.strong(text::en(heading));
+        }
+        ui.end_row();
+        for index in 0..BUCKET_COUNT {
+            let allocated = histogram.alloc.get(index).copied().unwrap_or(0);
+            let files = histogram.files.get(index).copied().unwrap_or(0);
+            ui.label(text::age_bucket(index));
+            ui.label(files.to_string());
+            ui.label(format::bytes(allocated));
+            ui.label(format::percentage(Stats::percentage(allocated, total)));
             ui.end_row();
-            for index in 0..BUCKET_COUNT {
-                let allocated = histogram.alloc.get(index).copied().unwrap_or(0);
-                let files = histogram.files.get(index).copied().unwrap_or(0);
-                ui.label(text::age_bucket(index));
-                ui.label(files.to_string());
-                ui.label(format::bytes(allocated));
-                ui.label(format::percentage(Stats::percentage(allocated, total)));
-                ui.end_row();
-            }
-            ui.label(text::en(text::Msg::UnknownAge));
-            ui.label(histogram.unknown_files.to_string());
-            ui.label(format::bytes(histogram.unknown_alloc));
-            ui.label(format::percentage(Stats::percentage(
-                histogram.unknown_alloc,
-                total,
-            )));
-            ui.end_row();
-        });
+        }
+        ui.label(text::en(text::Msg::UnknownAge));
+        ui.label(histogram.unknown_files.to_string());
+        ui.label(format::bytes(histogram.unknown_alloc));
+        ui.label(format::percentage(Stats::percentage(
+            histogram.unknown_alloc,
+            total,
+        )));
+        ui.end_row();
+    });
     ui.add_space(4.0);
     let mean = stats
         .mean
@@ -4183,17 +2691,13 @@ fn catalog_table(
     commands: &mut Vec<Command>,
 ) {
     let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
-    let spacing = ui.spacing().item_spacing.x;
-    let widths = column_widths(available_width, spacing, desired, at_least);
     let available_height = ui.available_height();
-    let mut table = TableBuilder::new(ui)
+    let table = TableBuilder::new(ui)
         .id_salt("catalog-table")
         .striped(true)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
-    for width in widths {
-        table = table.column(ExtraColumn::exact(width).clip(true));
-    }
-    let table = table.max_scroll_height(available_height);
+    let table = with_columns(table, &catalog_specs(desired, at_least, available_width))
+        .max_scroll_height(available_height);
     table
         .header(HEADER_HEIGHT, |mut header| {
             for (title, _) in catalog_columns() {
@@ -4320,24 +2824,21 @@ fn statistics_table(
         text::en(text::Msg::ColumnPercentage),
     ];
     let ctx = ui.ctx().clone();
-    let available_width = ui.available_width() - ui.spacing().scroll.allocated_width();
-    let spacing = ui.spacing().item_spacing.x;
-    let desired = [220.0, 80.0, 100.0, 100.0, 80.0];
-    let at_least = titles
-        .iter()
-        .map(|title| header_width(&ctx, title).max(MIN_COLUMN_WIDTH))
-        .collect::<Vec<_>>();
-    let widths = column_widths(available_width, spacing, &desired, &at_least);
-    let mut table = TableBuilder::new(ui)
+    let desired: [f32; 4] = [80.0, 100.0, 100.0, 80.0];
+    // The label column takes whatever the number columns leave.
+    let mut specs = vec![ColSpec::Rest {
+        min: header_width(&ctx, titles[0]).max(120.0),
+    }];
+    specs.extend(titles[1..].iter().zip(desired).map(|(title, width)| {
+        ColSpec::Fixed(width.max(header_width(&ctx, title).max(MIN_COLUMN_WIDTH)))
+    }));
+    let table = TableBuilder::new(ui)
         .id_salt(heading)
         .striped(true)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .max_scroll_height(body_height.max(ROW_HEIGHT));
-    for width in widths {
-        table = table.column(ExtraColumn::exact(width).clip(true));
-    }
-    table
+    with_columns(table, &specs)
         .header(HEADER_HEIGHT, |mut header| {
             for title in titles {
                 header.col(|ui| {
@@ -4390,174 +2891,237 @@ fn statistics_table(
 /// (DIFF-001).
 fn comparison_totals(ui: &mut egui::Ui, totals: &DiffTotals) {
     ui.heading(text::en(text::Msg::Totals));
-    egui::Grid::new("comparison-totals")
-        .num_columns(4)
+    fill_grid(ui, "comparison-totals", 4).show(ui, |ui| {
+        ui.strong("");
+        ui.strong(text::en(text::Msg::Old));
+        ui.strong(text::en(text::Msg::New));
+        ui.strong(text::en(text::Msg::Delta));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::Allocated));
+        ui.label(format::bytes(totals.old.alloc_total));
+        ui.label(format::bytes(totals.new.alloc_total));
+        ui.label(format::signed_difference(totals.alloc_delta));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::Apparent));
+        ui.label(format::bytes(totals.old.apparent_total));
+        ui.label(format::bytes(totals.new.apparent_total));
+        ui.label(format::signed_difference(totals.apparent_delta));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::ColumnFiles));
+        ui.label(totals.old.files.to_string());
+        ui.label(totals.new.files.to_string());
+        ui.label(signed_count(totals.files_delta));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::ColumnDirectories));
+        ui.label(totals.old.dirs.to_string());
+        ui.label(totals.new.dirs.to_string());
+        ui.label(signed_count(totals.dirs_delta));
+        ui.end_row();
+    });
+    fill_grid(ui, "comparison-totals-added", 3).show(ui, |ui| {
+        ui.strong("");
+        ui.strong(text::en(text::Msg::Allocated));
+        ui.strong(text::en(text::Msg::Apparent));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::Added));
+        ui.label(format::bytes(totals.added_alloc_total));
+        ui.label(format::bytes(totals.added_apparent_total));
+        ui.end_row();
+
+        ui.label(text::en(text::Msg::Removed));
+        ui.label(format::bytes(totals.removed_alloc_total));
+        ui.label(format::bytes(totals.removed_apparent_total));
+        ui.end_row();
+    });
+}
+
+/// Tab of the comparison window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ComparisonTab {
+    #[default]
+    Added,
+    Removed,
+    Changed,
+    Directories,
+}
+
+/// Number of columns and rows of the table of `tab`.
+const fn comparison_shape(diff: &Diff, tab: ComparisonTab) -> (usize, usize) {
+    match tab {
+        ComparisonTab::Added => (6, diff.added.len()),
+        ComparisonTab::Removed => (6, diff.removed.len()),
+        ComparisonTab::Changed => (8, diff.changed.len()),
+        ComparisonTab::Directories => (7, diff.directories.len()),
+    }
+}
+
+/// Width the path column of `tab` needs for its longest path, from a bounded
+/// sample.
+fn comparison_path_width(ctx: &egui::Context, diff: &Diff, tab: ComparisonTab) -> f32 {
+    let (_, count) = comparison_shape(diff, tab);
+    let stride = count.div_ceil(WIDTH_SAMPLE).max(1);
+    (0..count)
+        .step_by(stride)
+        .map(|index| {
+            let path = match tab {
+                ComparisonTab::Added => comparison_path(&diff.added[index].path),
+                ComparisonTab::Removed => comparison_path(&diff.removed[index].path),
+                ComparisonTab::Changed => comparison_path(&diff.changed[index].path),
+                ComparisonTab::Directories => comparison_path(&diff.directories[index].path),
+            };
+            cell_width(ctx, &path)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// Narrowest the path column of a comparison table may become.
+const DIFF_PATH_MIN: f32 = 160.0;
+
+/// Width of a number column of a comparison table.
+const DIFF_NUMBER_WIDTH: f32 = 96.0;
+
+/// Column specs of a comparison table: the path takes the rest.
+fn diff_specs(columns: usize) -> Vec<ColSpec> {
+    let mut specs = vec![ColSpec::Rest { min: DIFF_PATH_MIN }];
+    specs.extend((1..columns).map(|_| ColSpec::Fixed(DIFF_NUMBER_WIDTH)));
+    specs
+}
+
+/// One virtualised table filling the rest of the window: only the visible rows
+/// are turned into text, so a comparison of millions of entries stays smooth.
+fn diff_table(
+    ui: &mut egui::Ui,
+    id: &str,
+    headers: &[String],
+    count: usize,
+    cell: &dyn Fn(usize, usize) -> String,
+) {
+    if count == 0 {
+        ui.label(text::en(text::Msg::NoChanges));
+        return;
+    }
+    let height = ui.available_height();
+    let table = TableBuilder::new(ui)
+        .id_salt(id)
         .striped(true)
-        .show(ui, |ui| {
-            ui.strong("");
-            ui.strong(text::en(text::Msg::Old));
-            ui.strong(text::en(text::Msg::New));
-            ui.strong(text::en(text::Msg::Delta));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::Allocated));
-            ui.label(format::bytes(totals.old.alloc_total));
-            ui.label(format::bytes(totals.new.alloc_total));
-            ui.label(format::signed_difference(totals.alloc_delta));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::Apparent));
-            ui.label(format::bytes(totals.old.apparent_total));
-            ui.label(format::bytes(totals.new.apparent_total));
-            ui.label(format::signed_difference(totals.apparent_delta));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::ColumnFiles));
-            ui.label(totals.old.files.to_string());
-            ui.label(totals.new.files.to_string());
-            ui.label(signed_count(totals.files_delta));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::ColumnDirectories));
-            ui.label(totals.old.dirs.to_string());
-            ui.label(totals.new.dirs.to_string());
-            ui.label(signed_count(totals.dirs_delta));
-            ui.end_row();
-        });
-    egui::Grid::new("comparison-totals-added")
-        .num_columns(3)
-        .striped(true)
-        .show(ui, |ui| {
-            ui.strong("");
-            ui.strong(text::en(text::Msg::Allocated));
-            ui.strong(text::en(text::Msg::Apparent));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::Added));
-            ui.label(format::bytes(totals.added_alloc_total));
-            ui.label(format::bytes(totals.added_apparent_total));
-            ui.end_row();
-
-            ui.label(text::en(text::Msg::Removed));
-            ui.label(format::bytes(totals.removed_alloc_total));
-            ui.label(format::bytes(totals.removed_apparent_total));
-            ui.end_row();
+        .max_scroll_height(height);
+    with_columns(table, &diff_specs(headers.len()))
+        .header(HEADER_HEIGHT, |mut header| {
+            for title in headers {
+                header.col(|ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(title).strong()).truncate());
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, count, |mut row| {
+                let index = row.index();
+                for column in 0..headers.len() {
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(cell(index, column)).truncate());
+                    });
+                }
+            });
         });
 }
 
-/// Topmost added or removed entries of the comparison (DIFF-001).
-fn comparison_entries(ui: &mut egui::Ui, heading: &str, entries: &[DiffEntry]) {
-    ui.heading(heading);
-    if entries.is_empty() {
-        ui.label(text::en(text::Msg::NoChanges));
-        return;
-    }
-    egui::ScrollArea::vertical()
-        .id_salt(heading)
-        .max_height(180.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new(heading)
-                .num_columns(6)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(text::en(text::Msg::Path));
-                    ui.strong(text::en(text::Msg::Kind));
-                    ui.strong(text::en(text::Msg::Allocated));
-                    ui.strong(text::en(text::Msg::Apparent));
-                    ui.strong(text::en(text::Msg::ColumnFiles));
-                    ui.strong(text::en(text::Msg::ColumnDirectories));
-                    ui.end_row();
-                    for entry in entries {
-                        ui.label(comparison_path(&entry.path));
-                        ui.label(text::node_kind(entry.kind));
-                        ui.label(format::bytes(entry.alloc_total));
-                        ui.label(format::bytes(entry.apparent_total));
-                        ui.label(entry.files.to_string());
-                        ui.label(entry.dirs.to_string());
-                        ui.end_row();
+/// The table of the selected comparison tab.
+fn comparison_tab_table(ui: &mut egui::Ui, tab: ComparisonTab, diff: &Diff) {
+    let t = |msg| text::en(msg).to_owned();
+    let delta = |msg| format!("{} Δ", text::en(msg));
+    match tab {
+        ComparisonTab::Added | ComparisonTab::Removed => {
+            let (id, entries) = if tab == ComparisonTab::Added {
+                ("comparison-added", &diff.added)
+            } else {
+                ("comparison-removed", &diff.removed)
+            };
+            let headers = [
+                t(text::Msg::Path),
+                t(text::Msg::Kind),
+                t(text::Msg::Allocated),
+                t(text::Msg::Apparent),
+                t(text::Msg::ColumnFiles),
+                t(text::Msg::ColumnDirectories),
+            ];
+            diff_table(ui, id, &headers, entries.len(), &|row, column| {
+                let entry = &entries[row];
+                match column {
+                    0 => comparison_path(&entry.path),
+                    1 => text::node_kind(entry.kind).to_owned(),
+                    2 => format::bytes(entry.alloc_total),
+                    3 => format::bytes(entry.apparent_total),
+                    4 => entry.files.to_string(),
+                    _ => entry.dirs.to_string(),
+                }
+            });
+        }
+        ComparisonTab::Changed => {
+            let headers = [
+                t(text::Msg::Path),
+                t(text::Msg::Kind),
+                t(text::Msg::Old),
+                t(text::Msg::New),
+                t(text::Msg::Delta),
+                delta(text::Msg::Apparent),
+                delta(text::Msg::ColumnFiles),
+                delta(text::Msg::ColumnDirectories),
+            ];
+            diff_table(
+                ui,
+                "comparison-changed",
+                &headers,
+                diff.changed.len(),
+                &|row, column| {
+                    let entry = &diff.changed[row];
+                    match column {
+                        0 => comparison_path(&entry.path),
+                        1 => text::node_kind(entry.kind).to_owned(),
+                        2 => format::bytes(entry.old.alloc_total),
+                        3 => format::bytes(entry.new.alloc_total),
+                        4 => format::signed_difference(entry.alloc_delta),
+                        5 => format::signed_difference(entry.apparent_delta),
+                        6 => signed_count(entry.files_delta),
+                        _ => signed_count(entry.dirs_delta),
                     }
-                });
-        });
-}
-
-/// Nodes whose subtree values changed in both snapshots (DIFF-001).
-fn comparison_changed(ui: &mut egui::Ui, entries: &[DiffEntryValues]) {
-    ui.heading(text::en(text::Msg::Changed));
-    if entries.is_empty() {
-        ui.label(text::en(text::Msg::NoChanges));
-        return;
-    }
-    egui::ScrollArea::vertical()
-        .id_salt("comparison-changed")
-        .max_height(180.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("comparison-changed-grid")
-                .num_columns(8)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(text::en(text::Msg::Path));
-                    ui.strong(text::en(text::Msg::Kind));
-                    ui.strong(text::en(text::Msg::Old));
-                    ui.strong(text::en(text::Msg::New));
-                    ui.strong(text::en(text::Msg::Delta));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::Apparent)));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnFiles)));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnDirectories)));
-                    ui.end_row();
-                    for entry in entries {
-                        ui.label(comparison_path(&entry.path));
-                        ui.label(text::node_kind(entry.kind));
-                        ui.label(format::bytes(entry.old.alloc_total));
-                        ui.label(format::bytes(entry.new.alloc_total));
-                        ui.label(format::signed_difference(entry.alloc_delta));
-                        ui.label(format::signed_difference(entry.apparent_delta));
-                        ui.label(signed_count(entry.files_delta));
-                        ui.label(signed_count(entry.dirs_delta));
-                        ui.end_row();
+                },
+            );
+        }
+        ComparisonTab::Directories => {
+            let headers = [
+                t(text::Msg::Path),
+                t(text::Msg::Old),
+                t(text::Msg::New),
+                t(text::Msg::Delta),
+                delta(text::Msg::Apparent),
+                delta(text::Msg::ColumnFiles),
+                delta(text::Msg::ColumnDirectories),
+            ];
+            diff_table(
+                ui,
+                "comparison-directories",
+                &headers,
+                diff.directories.len(),
+                &|row, column| {
+                    let entry = &diff.directories[row];
+                    match column {
+                        0 => comparison_path(&entry.path),
+                        1 => format::bytes(entry.old.alloc_total),
+                        2 => format::bytes(entry.new.alloc_total),
+                        3 => format::signed_difference(entry.alloc_delta),
+                        4 => format::signed_difference(entry.apparent_delta),
+                        5 => signed_count(entry.files_delta),
+                        _ => signed_count(entry.dirs_delta),
                     }
-                });
-        });
-}
-
-/// Directories present in both snapshots with old, new and delta values
-/// (DIFF-001).
-fn comparison_directories(ui: &mut egui::Ui, entries: &[DirectoryDelta]) {
-    ui.heading(text::en(text::Msg::Directories));
-    if entries.is_empty() {
-        ui.label(text::en(text::Msg::NoChanges));
-        return;
+                },
+            );
+        }
     }
-    egui::ScrollArea::vertical()
-        .id_salt("comparison-directories")
-        .max_height(220.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("comparison-directories-grid")
-                .num_columns(7)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.strong(text::en(text::Msg::Path));
-                    ui.strong(text::en(text::Msg::Old));
-                    ui.strong(text::en(text::Msg::New));
-                    ui.strong(text::en(text::Msg::Delta));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::Apparent)));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnFiles)));
-                    ui.strong(format!("{} Δ", text::en(text::Msg::ColumnDirectories)));
-                    ui.end_row();
-                    for entry in entries {
-                        ui.label(comparison_path(&entry.path));
-                        ui.label(format::bytes(entry.old.alloc_total));
-                        ui.label(format::bytes(entry.new.alloc_total));
-                        ui.label(format::signed_difference(entry.alloc_delta));
-                        ui.label(format::signed_difference(entry.apparent_delta));
-                        ui.label(signed_count(entry.files_delta));
-                        ui.label(signed_count(entry.dirs_delta));
-                        ui.end_row();
-                    }
-                });
-        });
 }
 
 /// A relative path as slash-separated display text; the root is `/`
@@ -4681,6 +3245,7 @@ fn report_contents(
         .max_height(240.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let path_width = (ui.available_width() - 240.0).max(160.0);
             egui::Grid::new("cleanup-report")
                 .num_columns(3)
                 .striped(true)
@@ -4690,7 +3255,14 @@ fn report_contents(
                     ui.strong(text::en(text::Msg::Outcome));
                     ui.end_row();
                     for item in &report.items {
-                        ui.label(item.path.display().to_string());
+                        let path = item.path.display().to_string();
+                        ui.add_sized(
+                            [path_width, ui.spacing().interact_size.y],
+                            egui::Label::new(path.as_str())
+                                .truncate()
+                                .show_tooltip_when_elided(false),
+                        )
+                        .on_hover_text(path.as_str());
                         ui.label(text::method(item.method));
                         let (label, detail, error) = match &item.outcome {
                             Outcome::Done => (text::en(text::Msg::Succeeded), None, false),
@@ -4777,6 +3349,14 @@ fn progress_fraction(completed: usize, total: usize) -> f32 {
     f32::from(completed) / f32::from(total)
 }
 
+/// What a mark action in a context menu applies to (CLEAN-010).
+struct MarkScope {
+    /// Paths to mark or unmark; empty when the entry cannot be marked.
+    paths: Vec<NodePath>,
+    /// Whether all of them are marked, so the action unmarks.
+    marked: bool,
+}
+
 /// Adds the reveal, reveal-in-tree and mark actions to a context menu
 /// (MAC-007, CLEAN-010).
 ///
@@ -4785,8 +3365,7 @@ fn progress_fraction(completed: usize, total: usize) -> f32 {
 fn entry_context_menu(
     response: &egui::Response,
     target: Option<NodeId>,
-    path: Option<NodePath>,
-    marked: bool,
+    scope: MarkScope,
     cleanup: bool,
     show_reveal_in_tree: bool,
     commands: &mut Vec<Command>,
@@ -4817,20 +3396,24 @@ fn entry_context_menu(
             }
             ui.close();
         }
-        if cleanup && let Some(path) = path {
+        if cleanup && !scope.paths.is_empty() {
             ui.separator();
-            let (label, hint, command) = if marked {
-                (
-                    text::en(text::Msg::Unmark),
-                    text::en(text::Msg::UnmarkHint),
-                    Command::Unmark(path),
-                )
+            let count = scope.paths.len();
+            let (label, hint) = if scope.marked {
+                (text::en(text::Msg::Unmark), text::en(text::Msg::UnmarkHint))
             } else {
-                (
-                    text::en(text::Msg::Mark),
-                    text::en(text::Msg::MarkHint),
-                    Command::Mark(path),
-                )
+                (text::en(text::Msg::Mark), text::en(text::Msg::MarkHint))
+            };
+            let label = if count > 1 {
+                format!("{label} ({count})")
+            } else {
+                label.to_owned()
+            };
+            let command = match (scope.marked, count) {
+                (true, 1) => Command::Unmark(scope.paths[0].clone()),
+                (true, _) => Command::UnmarkMany(scope.paths),
+                (false, 1) => Command::Mark(scope.paths[0].clone()),
+                (false, _) => Command::MarkMany(scope.paths),
             };
             if ui.button(label).on_hover_text(hint).clicked() {
                 commands.push(command);
@@ -4880,7 +3463,7 @@ fn build_mesh(
     mesh.reserve_vertices(layout.cells().len() * 4);
     mesh.reserve_triangles(layout.cells().len() * 2);
     for cell in layout.cells() {
-        let style = app.cell_style_with(palette, cell);
+        let style = app.cell_style_unselected_with(palette, cell);
         let base = cell
             .node
             .map_or(style.fill, |id| disk_app::map::tint(style.fill, id));
@@ -5105,7 +3688,7 @@ pub fn run(platform: Platform, bench: Option<bench::BenchOptions>) -> eframe::Re
         viewport: egui::ViewportBuilder::default()
             .with_title(text::APP_NAME)
             .with_inner_size(size)
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([480.0, 360.0]),
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
@@ -5113,442 +3696,4 @@ pub fn run(platform: Platform, bench: Option<bench::BenchOptions>) -> eframe::Re
         options,
         Box::new(move |cc| Ok(Box::new(Gui::new(cc, platform, bench)))),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::ffi::OsString;
-    use std::time::UNIX_EPOCH;
-
-    use disk_core::ports::Capabilities;
-    use disk_core::snapshot::{NodeSpec, SnapshotBuilder};
-
-    use super::*;
-
-    fn push(
-        builder: &mut SnapshotBuilder,
-        parent: Option<NodeId>,
-        name: &str,
-        mut spec: NodeSpec,
-    ) -> NodeId {
-        spec.parent = parent;
-        builder
-            .push_node(OsString::from(name).as_os_str(), spec)
-            .unwrap()
-    }
-
-    /// Gives every directory an inode identity, as a scan does (SCAN-031).
-    fn set_file_ids(builder: &mut SnapshotBuilder, ids: &[NodeId]) {
-        builder.set_file_ids(disk_core::snapshot::SideTable::from_rows(
-            ids.iter()
-                .copied()
-                .zip(1..)
-                .map(|(id, index)| (id, disk_core::ports::FileId::new(1, index)))
-                .collect(),
-        ));
-    }
-
-    /// `/scan/a/target` (marked by `rust-target`) and
-    /// `/scan/b/node_modules` (marked by `node-modules`), in snapshot preorder.
-    fn catalog_snapshot() -> Snapshot {
-        let mut builder =
-            SnapshotBuilder::new(PathBuf::from("/scan"), UNIX_EPOCH, Capabilities::default());
-        let root = push(
-            &mut builder,
-            None,
-            "scan",
-            NodeSpec {
-                subtree_len: 7,
-                kind: NodeKind::Dir,
-                dirs: 5,
-                files: 2,
-                inodes: 2,
-                alloc_total: 380,
-                apparent_total: 380,
-                ..NodeSpec::dir()
-            },
-        );
-        let a = push(
-            &mut builder,
-            Some(root),
-            "a",
-            NodeSpec {
-                subtree_len: 3,
-                kind: NodeKind::Dir,
-                dirs: 2,
-                files: 1,
-                inodes: 1,
-                alloc_total: 220,
-                apparent_total: 220,
-                ..NodeSpec::dir()
-            },
-        );
-        let _cargo = push(
-            &mut builder,
-            Some(a),
-            "Cargo.toml",
-            NodeSpec {
-                alloc_total: 10,
-                apparent_total: 10,
-                ..NodeSpec::file()
-            },
-        );
-        let target = push(
-            &mut builder,
-            Some(a),
-            "target",
-            NodeSpec {
-                kind: NodeKind::Dir,
-                dirs: 1,
-                files: 0,
-                inodes: 0,
-                alloc_total: 200,
-                apparent_total: 200,
-                ..NodeSpec::dir()
-            },
-        );
-        let b = push(
-            &mut builder,
-            Some(root),
-            "b",
-            NodeSpec {
-                subtree_len: 3,
-                kind: NodeKind::Dir,
-                dirs: 2,
-                files: 1,
-                inodes: 1,
-                alloc_total: 150,
-                apparent_total: 150,
-                ..NodeSpec::dir()
-            },
-        );
-        let _package = push(
-            &mut builder,
-            Some(b),
-            "package.json",
-            NodeSpec {
-                alloc_total: 5,
-                apparent_total: 5,
-                ..NodeSpec::file()
-            },
-        );
-        let node_modules = push(
-            &mut builder,
-            Some(b),
-            "node_modules",
-            NodeSpec {
-                kind: NodeKind::Dir,
-                dirs: 1,
-                files: 0,
-                inodes: 0,
-                alloc_total: 140,
-                apparent_total: 140,
-                ..NodeSpec::dir()
-            },
-        );
-        set_file_ids(&mut builder, &[root, a, target, b, node_modules]);
-        builder.build().unwrap()
-    }
-
-    // covers: CAT-001, CAT-002
-    #[test]
-    fn catalog_rows_follow_match_preorder_and_show_rule_size_risk_and_action() {
-        let snapshot = catalog_snapshot();
-        let catalog = disk_app::Catalog::builtin().unwrap();
-        let matches = catalog.matches(&snapshot);
-        let rows = catalog_rows(&matches, &snapshot);
-
-        assert_eq!(
-            rows.iter().map(|row| row.rule.as_str()).collect::<Vec<_>>(),
-            ["rust-target", "node-modules"],
-            "rows keep the preorder of the matches"
-        );
-        let target = &rows[0];
-        assert_eq!(target.path, PathBuf::from("/scan/a/target"));
-        assert_eq!(
-            target.relative,
-            NodePath::from_components([OsString::from("a"), OsString::from("target")])
-        );
-        assert_eq!(target.allocated, 200);
-        assert_eq!(target.apparent, 200);
-        assert_eq!(target.risk, Risk::Regenerable);
-        assert_eq!(target.action, Action::Mark);
-        assert_eq!(
-            text::rule(&target.rule, &target.description),
-            "rust-target — Cargo build output (regenerated by cargo build)"
-        );
-        assert_eq!(text::risk(target.risk), "Regenerable");
-        assert_eq!(
-            Stats::percentage(target.allocated, 380),
-            Stats::percentage(200, 380)
-        );
-    }
-
-    // covers: CAT-001, PKG-002
-    #[test]
-    fn catalog_rows_show_a_handoff_owner_and_its_argv_without_running_it() {
-        let snapshot = catalog_snapshot();
-        let catalog = disk_app::Catalog::parse(
-            concat!(
-                "[[rule]]\nid = \"node-modules\"\ndescription = \"Node packages\"\n",
-                "risk = \"cache\"\npath_glob = \"b/node_modules\"\n",
-                "action = { handoff = { owner = \"npm\", command = [\"npm\", \"cache\", \"{path}\"] } }\n",
-            ),
-            "catalog.toml",
-        )
-        .unwrap();
-        let matches = catalog.matches(&snapshot);
-        let rows = catalog_rows(&matches, &snapshot);
-
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        let Action::Handoff(handoff) = &row.action else {
-            panic!("the rule is a hand-off: {row:?}");
-        };
-        assert_eq!(handoff.owner(), "npm");
-        assert_eq!(
-            handoff.argv(&row.path),
-            [
-                OsString::from("npm"),
-                OsString::from("cache"),
-                OsString::from("/scan/b/node_modules"),
-            ]
-        );
-        assert_eq!(
-            text::handoff(handoff.owner(), &handoff.argv(&row.path)),
-            "Hand-off to npm: \"npm\" \"cache\" \"/scan/b/node_modules\""
-        );
-    }
-
-    // covers: MAP-002, MAP-006
-    #[test]
-    fn an_unnamed_scan_root_is_labelled_with_a_slash() {
-        let mut builder =
-            SnapshotBuilder::new(PathBuf::from("/"), UNIX_EPOCH, Capabilities::default());
-        let root = push(
-            &mut builder,
-            None,
-            "",
-            NodeSpec {
-                subtree_len: 1,
-                kind: NodeKind::Dir,
-                ..NodeSpec::dir()
-            },
-        );
-        set_file_ids(&mut builder, &[root]);
-        let snapshot = builder.build().unwrap();
-        assert_eq!(cell_label(&snapshot, root).as_deref(), Some("/"));
-    }
-
-    // covers: FIND-001, FIND-003
-    #[test]
-    fn search_highlight_marks_matches_and_their_ancestors() {
-        let snapshot = catalog_snapshot();
-        let query = disk_core::find::Query {
-            name_substring: Some("Cargo".to_owned()),
-            ..disk_core::find::Query::default()
-        };
-        let set = disk_core::find::matches(&snapshot, &query);
-        assert_eq!(set.len(), 1);
-        let tree = disk_app::map::SnapshotTree::with_older_than(
-            &snapshot,
-            Metric::Allocated,
-            MAX_OLDER_THAN,
-        );
-        let layout = disk_treemap::layout(
-            &tree,
-            snapshot.root(),
-            LayoutRect::from_xywh(0.0, 0.0, 400.0, 300.0),
-            &disk_treemap::Lod::default(),
-        );
-        let mut search = SearchState {
-            text: "Cargo".to_owned(),
-            target: SearchTarget::Name,
-            matches: Some(set),
-        };
-        let shapes = search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE);
-        assert_ne!(shapes.len(), 0);
-        search.matches = None;
-        assert_eq!(
-            search_highlight(&layout, Pos2::ZERO, &search, Color32::WHITE).len(),
-            0
-        );
-    }
-
-    // covers: TREE-004, UX-001
-    #[test]
-    fn column_widths_fill_the_space_and_keep_wide_columns_wide() {
-        let widths = column_widths(400.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
-        let used: f32 = widths.iter().sum::<f32>() + 8.0;
-        assert!((used - 400.0).abs() < 0.5, "{widths:?} uses {used}");
-        assert!(widths[0] > widths[1], "{widths:?}");
-
-        let shrunk = column_widths(200.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
-        assert!(shrunk[0] > shrunk[1], "{shrunk:?}");
-
-        let floored = column_widths(100.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
-        assert!(floored.iter().all(|width| *width >= 40.0), "{floored:?}");
-
-        assert_eq!(column_widths(400.0, 0.0, &[], &[]).len(), 0);
-        assert!(column_widths(0.0, 8.0, &[10.0], &[40.0])[0] >= 40.0);
-    }
-
-    // covers: STAT-002, STAT-003, UX-001
-    #[test]
-    fn section_heights_fill_the_window_and_clamp_to_one_row() {
-        let (heights, overflow) = section_heights(400.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
-        let used = heights.iter().sum::<f32>() + 8.0;
-        assert!((used - 400.0).abs() < 0.5, "{heights:?} uses {used}");
-        assert_eq!(overflow, 0.0);
-        assert!(heights[0] > heights[1], "{heights:?}");
-
-        let (floored, overflow) = section_heights(50.0, 8.0, &[200.0, 100.0], &[40.0, 40.0]);
-        assert!(floored.iter().all(|height| *height >= 40.0), "{floored:?}");
-        assert!(overflow > 0.0, "{overflow}");
-
-        let (empty, overflow) = section_heights(400.0, 8.0, &[], &[]);
-        assert_eq!(empty.len(), 0);
-        assert_eq!(overflow, 0.0);
-
-        assert!(table_section_height(5, 20.0) > table_section_height(1, 20.0));
-        assert!(block_section_height(5, 20.0) > block_section_height(2, 20.0));
-        assert!(table_section_height(1, 20.0) >= HEADER_HEIGHT + ROW_HEIGHT);
-    }
-
-    // covers: UX-001, STAT-002, CAT-001
-    #[test]
-    fn window_and_panel_minimums_follow_the_content() {
-        let inset = theme::window_inset();
-        let min = table_window_min_size(&[40.0, 60.0], 8.0, 8.0, inset, TITLE_BAR_HEIGHT);
-        assert!((min.x - (40.0 + 60.0 + 8.0 + 8.0 + inset.sum().x)).abs() < f32::EPSILON);
-        assert!(
-            (min.y - (inset.sum().y + TITLE_BAR_HEIGHT + HEADER_HEIGHT + ROW_HEIGHT)).abs()
-                < f32::EPSILON
-        );
-
-        let empty = table_window_min_size(&[], 8.0, 8.0, inset, TITLE_BAR_HEIGHT);
-        assert!(empty.x >= inset.sum().x);
-
-        let panel = theme::pane_inset();
-        let details = details_panel_min_size(80.0, 160.0, 8.0, panel, 300.0, 26.0);
-        assert!(
-            (details.x - (300.0 + panel.sum().x)).abs() < f32::EPSILON,
-            "{details:?}"
-        );
-        assert!(
-            (details.y - (panel.sum().y + 26.0 + ROW_HEIGHT + 8.0)).abs() < f32::EPSILON,
-            "{details:?}"
-        );
-        let narrow = details_panel_min_size(80.0, 160.0, 8.0, panel, 60.0, 26.0);
-        assert!(narrow.x < details.x, "{narrow:?} vs {details:?}");
-    }
-
-    // covers: STAT-003, UX-001
-    #[test]
-    fn histogram_bars_are_bounded_and_proportional() {
-        assert!(bar_fraction(0, 0) <= f32::EPSILON);
-        assert!(bar_fraction(0, 10) <= f32::EPSILON);
-        assert!((bar_fraction(10, 10) - 1.0).abs() <= f32::EPSILON);
-        let half = bar_fraction(5, 10);
-        assert!((0.49..=0.51).contains(&half), "{half}");
-        assert!(bar_fraction(20, 10) <= 1.0);
-    }
-
-    // covers: TREE-001, TREE-004
-    #[test]
-    fn table_columns_follow_the_configured_order_and_visibility() {
-        let mut columns = TreeColumns::default();
-        let shown = |columns: &TreeColumns| {
-            table_columns(columns)
-                .into_iter()
-                .map(|(column, _, _)| column)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(shown(&columns), TreeColumn::ALL.to_vec());
-        for (_, title, width) in table_columns(&columns) {
-            assert_ne!(title, "");
-            assert!(width > 0.0);
-        }
-
-        assert!(columns.set_visible(TreeColumn::Type, false));
-        assert!(columns.move_column(TreeColumn::Modified, true));
-        let visible = shown(&columns);
-        assert!(!visible.contains(&TreeColumn::Type));
-        assert_eq!(visible.len(), TreeColumn::ALL.len() - 1);
-        let modified = visible
-            .iter()
-            .position(|column| *column == TreeColumn::Modified);
-        let directories = visible
-            .iter()
-            .position(|column| *column == TreeColumn::Directories);
-        assert!(modified < directories, "{visible:?}");
-    }
-
-    // covers: UX-001, MAP-007
-    #[test]
-    fn shortcut_table_binds_each_key_once_and_labels_every_row() {
-        for (index, (shortcut, _, label)) in SHORTCUTS.iter().enumerate() {
-            assert_ne!(text::en(*label), "");
-            for (other, _, _) in &SHORTCUTS[index + 1..] {
-                assert_ne!(shortcut, other, "{shortcut:?} is bound twice");
-            }
-        }
-    }
-
-    // covers: TREE-004
-    #[test]
-    fn a_table_with_every_column_hidden_still_renders_the_name() {
-        let mut columns = TreeColumns::default();
-        for column in TreeColumn::ALL {
-            if column != TreeColumn::Name {
-                assert!(columns.set_visible(column, false));
-            }
-        }
-        assert!(!columns.set_visible(TreeColumn::Name, false));
-        let shown = table_columns(&columns);
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].0, TreeColumn::Name);
-    }
-
-    // covers: UX-001
-    #[test]
-    fn a_hidden_pane_reopens_where_it_was_docked() {
-        let mut slot = DockSlot::new(Dock::Right);
-        slot.set(Dock::Bottom);
-        slot.toggle();
-        assert!(!slot.shown());
-        slot.toggle();
-        assert_eq!(slot.dock, Dock::Bottom);
-        assert!(slot.shown());
-    }
-
-    // covers: UX-001
-    #[test]
-    fn closing_keeps_the_last_visible_position() {
-        let mut slot = DockSlot::new(Dock::Left);
-        slot.set(Dock::Floating);
-        slot.set(Dock::Hidden);
-        assert!(!slot.shown());
-        assert_eq!(slot.last, Dock::Floating);
-        slot.toggle();
-        assert_eq!(slot.dock, Dock::Floating);
-    }
-
-    // covers: UX-001
-    #[test]
-    fn panes_share_a_side_in_a_fixed_order() {
-        assert_eq!(
-            docked_on(Dock::Left, Dock::Left, Dock::Left).collect::<Vec<_>>(),
-            [DockPane::Tree, DockPane::Details]
-        );
-        assert_eq!(
-            docked_on(Dock::Bottom, Dock::Right, Dock::Right).collect::<Vec<_>>(),
-            [DockPane::Details]
-        );
-        assert_eq!(
-            docked_on(Dock::Floating, Dock::Right, Dock::Floating).collect::<Vec<_>>(),
-            [DockPane::Tree]
-        );
-        assert_eq!(docked_on(Dock::Hidden, Dock::Hidden, Dock::Left).count(), 0);
-    }
 }

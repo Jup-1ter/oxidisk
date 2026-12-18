@@ -1,4 +1,4 @@
-# Disk Analyzer — Architecture
+# oxidisk — Architecture
 
 Companion to [spec.md](spec.md). Code sketches are **indicative**; final shapes are fixed by ADRs and the code. macOS is suspended (ADR-0016): the macOS parts describe the intended design, not verified code.
 
@@ -70,7 +70,7 @@ pub struct RawMeta {
     pub mtime: Option<SystemTime>,
     pub birth: Option<SystemTime>,            // capability-dependent
     pub link_count: u32,
-    pub file_id: Option<FileId>,              // opaque; populated when link_count > 1
+    pub file_id: Option<FileId>,              // opaque; stored in the snapshot for every entry (CLEAN-041, CLEAN-012)
     pub mount: MountToken,                    // equality = "same mount" under the configured policy
 }
 
@@ -185,6 +185,8 @@ impl Layout { pub fn hit_test(&self, p: Point) -> Option<&Cell>; }
 ## 8. Cleanup engine
 
 Pipeline: `marks → normalize → plan → validate → confirm → execute → report → partial rescan`.
+
+Marks (CLEAN-012): `Marks` maps a root-relative `NodePath` to a `MarkStamp` (kind, optional `FileId`, apparent size, mtime) taken from the snapshot the user marked on. The snapshot stores a `FileId` only for directories and multi-link files, so plain files are identified by kind + size + mtime; a directory by its `FileId` alone (its size and mtime change with every write below it; a size change is only reported). `Marks::reconcile(old_root, new)` runs before every snapshot replacement (full scan, partial rescan): a mark is re-keyed to the new root, or removed if it lies outside it, no longer resolves, or no longer names the marked entry; the kept marks keep their original stamp. A loaded snapshot clears the marks. `Review` records the snapshot epoch it was built from; confirming a Review of another epoch, or one that already ran, is refused. Review stays unavailable while a scan, refresh or cleanup runs.
 
 1. **Normalize**: ancestors dominate descendants (O(1) per pair via preorder ranges).
 2. **Plan**: per item, a method (Trash / Permanent) and an estimate (METR-020/021).

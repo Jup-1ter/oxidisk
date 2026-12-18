@@ -1,4 +1,4 @@
-# Disk Analyzer — Testing Strategy
+# oxidisk — Testing Strategy
 
 Requirement IDs refer to [spec.md](spec.md). macOS verification is suspended (ADR-0016); the earlier manual procedure is kept in [macos/verification.md](macos/verification.md).
 

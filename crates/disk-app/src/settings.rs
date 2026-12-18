@@ -18,7 +18,7 @@ use crate::theme::Theme;
 use crate::tree::Column;
 
 /// Directory below the platform config directory.
-pub const APP_DIR: &str = "disk-analyzer";
+pub const APP_DIR: &str = "oxidisk";
 
 /// File name of the settings file.
 pub const FILE_NAME: &str = "settings.toml";

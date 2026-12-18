@@ -1,6 +1,6 @@
 # Installation
 
-Disk Analyzer currently targets Linux. There are two supported ways to run it:
+oxidisk currently targets Linux. There are two supported ways to run it:
 through the Nix flake (NixOS, Home Manager or any machine with Nix), or by
 building the source tree on a non-Nix distribution. There is no `.deb`, `.rpm`,
 AppImage or Flatpak yet.
@@ -17,7 +17,7 @@ Or build the local checkout and start the package (not the dev shell):
 
 ```sh
 nix build .#default
-./result/bin/disk-analyzer
+./result/bin/oxidisk
 ```
 
 For a permanent declarative install, add the flake as an input and enable the
@@ -33,7 +33,7 @@ NixOS module:
         ./hosts/d
         oxidisk.nixosModules.default
         ({ ... }: {
-          programs.disk-analyzer.enable = true;
+          programs.oxidisk.enable = true;
         })
       ];
     };
@@ -43,7 +43,7 @@ NixOS module:
 
 The module installs the package into `environment.systemPackages`; the desktop
 entry and icon come with the package, so the application appears in the
-launcher. `programs.disk-analyzer.package` overrides the package if needed.
+launcher. `programs.oxidisk.package` overrides the package if needed.
 
 The file chooser uses the XDG desktop portal. On NixOS it must be enabled and
 have a backend for the desktop:
@@ -67,7 +67,7 @@ module:
   home-manager.sharedModules = [ inputs.oxidisk.homeManagerModules.default ];
 
   home-manager.users.u = {
-    programs.disk-analyzer.enable = true;
+    programs.oxidisk.enable = true;
   };
 }
 ```
@@ -84,7 +84,7 @@ The only non-Nix path today is a source build:
 git clone https://github.com/Jup-1ter/oxidisk
 cd oxidisk
 cargo build --release -p disk-gui
-./target/release/disk-analyzer
+./target/release/oxidisk
 ```
 
 The repository pins Rust 1.100.1 in `rust-toolchain.toml`; rustup installs that
@@ -94,11 +94,11 @@ builds its bundled zstd unless the system provides it.
 Install the binary and desktop files manually:
 
 ```sh
-sudo install -Dm755 target/release/disk-analyzer /usr/local/bin/disk-analyzer
-sudo install -Dm644 packaging/disk-analyzer.desktop \
-  /usr/local/share/applications/disk-analyzer.desktop
-sudo install -Dm644 packaging/disk-analyzer.svg \
-  /usr/local/share/icons/hicolor/scalable/apps/disk-analyzer.svg
+sudo install -Dm755 target/release/oxidisk /usr/local/bin/oxidisk
+sudo install -Dm644 packaging/oxidisk.desktop \
+  /usr/local/share/applications/oxidisk.desktop
+sudo install -Dm644 packaging/oxidisk.svg \
+  /usr/local/share/icons/hicolor/scalable/apps/oxidisk.svg
 ```
 
 The runtime needs the usual desktop stack: Wayland or X11 client libraries,

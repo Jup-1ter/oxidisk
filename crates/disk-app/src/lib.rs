@@ -6,6 +6,7 @@
 
 pub mod map;
 pub mod package;
+pub mod scan_report;
 pub mod settings;
 pub mod text;
 pub mod theme;
@@ -16,8 +17,8 @@ pub use disk_catalog::{
     RuleKind, RuleMatch,
 };
 pub use disk_cleanup::{
-    Estimate, FailReason, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report, SkipReason,
-    Warning,
+    Estimate, FailReason, MarkStamp, Marks, Method, Outcome, Plan, PlanItem, Refusal, Report,
+    SkipReason, Warning,
 };
 pub use disk_core::age::{AgeEstimate, AgeHist, BUCKET_COUNT, BUCKET_LABELS};
 pub use disk_core::find::HiddenFilter;
@@ -30,14 +31,17 @@ pub use map::{
     DEFAULT_OLDER_THAN, MAX_OLDER_THAN, MapSettings, Metric, Overlay, Rgb, SnapshotTree,
 };
 pub use package::PackageTable;
+pub use scan_report::{ERROR_KINDS, ErrorGroup, ScanReport, Skipped};
 pub use settings::{Settings, SettingsError, TreeColumns};
 pub use theme::Theme;
 pub use tree::{Column, ExpandAll, Order, Row, TreeModel};
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
@@ -52,7 +56,7 @@ use disk_core::ports::{
 };
 use disk_core::snapshot::{FsInfo, NodeId, NodeKind, NodePath, Snapshot};
 use disk_core::stats::{self, Largest};
-use disk_scan::{CancelToken, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
+use disk_scan::{CancelToken, MountPolicy, ScanConfig, ScanEvent, ScanOutcome, ScanProgress};
 use disk_treemap::{Cell, Layout, LayoutCache, Rect};
 
 /// A callback that asks the GUI to repaint.
@@ -380,6 +384,108 @@ pub trait ScanBackend: Send + Sync {
     ) -> ScanOutcome;
 }
 
+/// Snapshot size from which a search runs in the background.
+///
+/// A search of fewer nodes finishes within a frame, so a thread would only add
+/// latency and a flicker of the "searching" indicator.
+pub const SEARCH_ASYNC_NODES: usize = 100_000;
+
+/// Largest number of scan worker threads the interface offers.
+pub const MAX_SCAN_WORKERS: usize = 64;
+
+/// Scan settings beyond the mount policy: the interface's counterpart of the
+/// CLI flags `--threads`, `--include-pseudo`, `--exclude` and `--exclude-path`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScanOptions {
+    /// Worker threads; `None` picks the default (ADR-0002).
+    pub workers: Option<NonZeroUsize>,
+    /// Enter pseudo filesystems the mount policy allows (SCAN-014).
+    pub include_pseudo: bool,
+    /// Patterns matched against entry names (SCAN-015).
+    pub exclude_names: Vec<String>,
+    /// Patterns matched against paths relative to the root (SCAN-015).
+    pub exclude_paths: Vec<String>,
+}
+
+impl ScanOptions {
+    /// Whether every option has its default value.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Number of options that differ from the default; patterns count one each.
+    #[must_use]
+    pub fn changed(&self) -> usize {
+        usize::from(self.workers.is_some())
+            + usize::from(self.include_pseudo)
+            + self.exclude_names.len()
+            + self.exclude_paths.len()
+    }
+
+    /// Trims patterns, drops empty and repeated ones and caps the workers.
+    #[must_use]
+    pub fn normalised(mut self) -> Self {
+        fn clean(patterns: &mut Vec<String>) {
+            let mut seen = Vec::new();
+            for pattern in patterns.drain(..) {
+                let pattern = pattern.trim().to_owned();
+                if !pattern.is_empty() && !seen.contains(&pattern) {
+                    seen.push(pattern);
+                }
+            }
+            *patterns = seen;
+        }
+        clean(&mut self.exclude_names);
+        clean(&mut self.exclude_paths);
+        self.workers = self
+            .workers
+            .map(|n| n.min(NonZeroUsize::new(MAX_SCAN_WORKERS).unwrap_or(NonZeroUsize::MIN)));
+        self
+    }
+
+    /// `config` with these options applied.
+    #[must_use]
+    pub fn apply(&self, mut config: ScanConfig) -> ScanConfig {
+        if let Some(workers) = self.workers {
+            config.workers = workers;
+        }
+        config.include_pseudo = self.include_pseudo;
+        for pattern in &self.exclude_names {
+            config.exclusions.add_name_pattern(pattern);
+        }
+        for pattern in &self.exclude_paths {
+            config.exclusions.add_path_pattern(pattern);
+        }
+        config
+    }
+}
+
+/// Where a scan can start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Short name for display.
+    pub label: String,
+    /// Directory to scan.
+    pub path: PathBuf,
+    /// What kind of place it is.
+    pub kind: PlaceKind,
+}
+
+/// Kind of a [`Place`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// The user's home directory (SCAN-001's default).
+    Home,
+    /// A mounted filesystem.
+    Filesystem {
+        /// Filesystem type name.
+        fs_type: String,
+        /// Reached over a network.
+        network: bool,
+    },
+}
+
 /// User input handled by [`App`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -459,16 +565,19 @@ pub enum Command {
     /// Sets or clears the entry-kind filter (FIND-002). Files, directories and
     /// symlinks are the values of this one filter.
     SetKind(Option<NodeKind>),
-    /// Sets the inclusive modification-time range; `None` bounds are open
-    /// (FIND-002).
-    SetMtimeRange {
-        /// Inclusive lower bound.
-        after: Option<SystemTime>,
-        /// Inclusive upper bound.
-        before: Option<SystemTime>,
-    },
+    /// Sets or clears the inclusive lower modification-time bound; `None` is
+    /// open (FIND-002). Raising it above an upper bound moves that bound up.
+    SetMtimeAfter(Option<SystemTime>),
+    /// Sets or clears the inclusive upper modification-time bound; `None` is
+    /// open (FIND-002). Lowering it below a lower bound moves that bound down.
+    SetMtimeBefore(Option<SystemTime>),
     /// Includes all, only hidden or only visible entries (FIND-002).
     SetHiddenFilter(HiddenFilter),
+    /// Sets the mount-boundary policy for the next scan (SCAN-014).
+    SetMountPolicy(MountPolicy),
+    /// Sets the other scan options for the next scan: worker threads, pseudo
+    /// filesystems and exclusions (SCAN-014, SCAN-015, SCAN-020).
+    SetScanOptions(ScanOptions),
     /// Sets the number of entries of the largest files and directories lists
     /// (STAT-001); the value is clamped to
     /// [`settings::MIN_TOP_N`]..=[`settings::MAX_TOP_N`].
@@ -493,18 +602,18 @@ pub enum Command {
     RevealInFileManager(NodeId),
     /// Writes the settings file (CFG-001).
     SaveSettings,
-    /// Writes the current snapshot to `path` as a `.dascan` file (SAVE-001).
+    /// Writes the current snapshot to `path` as a `.oxscn` file (SAVE-001).
     ///
     /// The save runs on a background thread; a failed save leaves the state
     /// untouched and only reports a notice.
     SaveSnapshot(PathBuf),
-    /// Loads `path` as a `.dascan` file and installs it like a completed scan
+    /// Loads `path` as a `.oxscn` file and installs it like a completed scan
     /// (SAVE-001).
     ///
     /// The load runs on a background thread. A failed load leaves the current
     /// state untouched and only reports a notice.
     LoadSnapshot(PathBuf),
-    /// Compares the current snapshot with the `.dascan` baseline at `path` and
+    /// Compares the current snapshot with the `.oxscn` baseline at `path` and
     /// opens the comparison view (DIFF-001).
     ///
     /// The file is the old baseline; the current snapshot is the new side. The
@@ -537,8 +646,16 @@ pub enum Command {
     /// The path is resolved against the current snapshot; unresolved paths and
     /// managed regions are refused with an explanation (CLEAN-043).
     Mark(NodePath),
+    /// Marks every path in one step (CLEAN-010); refused paths are reported
+    /// together and do not stop the others.
+    MarkMany(Vec<NodePath>),
+    /// Marks the whole selection, or unmarks it when every selected item is
+    /// already marked (CLEAN-010).
+    ToggleMarkSelection,
     /// Removes one mark (CLEAN-010).
     Unmark(NodePath),
+    /// Removes the marks of every path in one step (CLEAN-010).
+    UnmarkMany(Vec<NodePath>),
     /// Opens the Review screen for the current marks (CLEAN-002, CLEAN-011).
     OpenReview,
     /// Confirms and executes the Move-to-Trash plan (CLEAN-030).
@@ -788,7 +905,7 @@ pub struct Notice {
 /// A stored snapshot comparison (DIFF-001).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comparison {
-    /// `.dascan` file the old baseline was loaded from.
+    /// `.oxscn` file the old baseline was loaded from.
     pub baseline: PathBuf,
     /// Difference between the baseline (old) and the current snapshot (new).
     pub diff: Diff,
@@ -840,6 +957,20 @@ pub struct Filter {
     pub hidden: HiddenFilter,
 }
 
+impl Filter {
+    /// Number of conditions that constrain the result.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        usize::from(self.min_size.is_some())
+            + usize::from(self.max_size.is_some())
+            + usize::from(self.extension.is_some())
+            + usize::from(self.kind.is_some())
+            + usize::from(self.mtime_after.is_some())
+            + usize::from(self.mtime_before.is_some())
+            + usize::from(self.hidden != HiddenFilter::Any)
+    }
+}
+
 /// Search text and its current result (FIND-001, FIND-003).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchState {
@@ -848,7 +979,12 @@ pub struct SearchState {
     /// Field the text is matched against.
     pub target: SearchTarget,
     /// Matches of the current text and filters, or `None` when nothing is set.
+    ///
+    /// While [`Self::pending`] they still belong to the previous query.
     pub matches: Option<MatchSet>,
+    /// A search of a large snapshot is running in the background and its result
+    /// has not arrived yet (FIND-001).
+    pub pending: bool,
 }
 
 impl SearchState {
@@ -1004,6 +1140,9 @@ pub struct Review {
     /// resolves still carries its relative path so the Review screen can
     /// unmark it.
     pub unmark_paths: Vec<Option<NodePath>>,
+    /// Snapshot epoch the plans were built from; a Review of an older
+    /// snapshot is never executed (CLEAN-012).
+    pub epoch: u64,
     /// Method chosen for the confirmed run.
     pub method: Method,
     /// Paths listed by the permanent-deletion confirmation (CLEAN-032);
@@ -1079,7 +1218,7 @@ pub struct AppState {
     ///
     /// Stored only by [`Command::CompareSnapshot`]; a new snapshot, a scan
     /// start or [`Command::ClearComparison`] removes it.
-    pub comparison: Option<Comparison>,
+    pub comparison: Option<Arc<Comparison>>,
     /// Age statistics of the current view root (STAT-004, METR-032/033).
     ///
     /// Recomputed only when a new snapshot is installed or the view root
@@ -1094,6 +1233,17 @@ pub struct AppState {
     pub view_root: Option<NodeId>,
     /// Directory chosen for the next scan.
     pub root: Option<PathBuf>,
+    /// How the scanner treats mount boundaries (SCAN-014, T12.7).
+    ///
+    /// The value applies to the next scan; changing it does not rescan on its
+    /// own. It mirrors the CLI `--mounts` selector rather than choosing a
+    /// mount point.
+    pub mount_policy: MountPolicy,
+    /// Worker threads, pseudo filesystems and exclusions of the next scan.
+    ///
+    /// Like the mount policy they apply to the next scan only and mirror the
+    /// CLI `--threads`, `--include-pseudo`, `--exclude` and `--exclude-path`.
+    pub scan_options: ScanOptions,
     /// Current selection, shared by both panes (TREE-005).
     pub selection: Selection,
     /// Navigation history of the view root.
@@ -1157,6 +1307,12 @@ pub struct App {
     packages: PackageTable,
     /// Where settings are loaded from and saved to (CFG-001).
     settings_path: Option<PathBuf>,
+    /// Generation of the last search; a result of an older one is dropped.
+    search_generation: u64,
+    /// Cancellation flag of the search that is running, if any.
+    search_cancel: Option<Arc<AtomicBool>>,
+    /// Snapshots with at least this many nodes are searched in the background.
+    search_async_nodes: usize,
     /// Generation of the last details request; older results are dropped.
     details_generation: u64,
     /// Generation of the last filesystem-statistics request.
@@ -1305,6 +1461,10 @@ enum Internal {
         node: NodeId,
         result: Box<io::Result<Details>>,
     },
+    Search {
+        generation: u64,
+        matches: Box<MatchSet>,
+    },
     FsStats {
         generation: u64,
         result: io::Result<FsSpace>,
@@ -1452,6 +1612,9 @@ impl App {
             categories,
             packages,
             settings_path,
+            search_generation: 0,
+            search_cancel: None,
+            search_async_nodes: SEARCH_ASYNC_NODES,
             details_generation: 0,
             fs_generation: 0,
             size_generation: 0,
@@ -1515,6 +1678,34 @@ impl App {
         entries.sort_by(|left, right| left.mount_point.cmp(&right.mount_point));
         entries.dedup_by(|left, right| left.mount_point == right.mount_point);
         Ok(entries)
+    }
+
+    /// Places a scan can start from: the home directory first, then the
+    /// mounted filesystems (SCAN-001, T12.7).
+    #[must_use]
+    pub fn places(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        if let Some(home) = std::env::home_dir().filter(|path| path.is_dir()) {
+            places.push(Place {
+                label: home.file_name().map_or_else(
+                    || "Home".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                path: home,
+                kind: PlaceKind::Home,
+            });
+        }
+        for mount in self.filesystems().unwrap_or_default() {
+            places.push(Place {
+                label: mount.mount_point.display().to_string(),
+                kind: PlaceKind::Filesystem {
+                    fs_type: mount.fs_type.to_string_lossy().into_owned(),
+                    network: mount.class == MountClass::Network,
+                },
+                path: mount.mount_point,
+            });
+        }
+        places
     }
 
     /// The effective known-locations catalog in matching order (CAT-001,
@@ -1597,7 +1788,7 @@ impl App {
     /// the diff. A new snapshot, a scan start, a loaded snapshot or
     /// [`Command::ClearComparison`] removes it.
     #[must_use]
-    pub const fn comparison(&self) -> Option<&Comparison> {
+    pub const fn comparison(&self) -> Option<&Arc<Comparison>> {
         self.state.comparison.as_ref()
     }
 
@@ -1760,6 +1951,29 @@ impl App {
     /// the layout or the scheme (MAP-002).
     #[must_use]
     pub fn cell_style_with(&self, palette: map::MapPalette, cell: &Cell<NodeId>) -> CellStyle {
+        self.style_of(palette, cell, self.state.selection.ids())
+    }
+
+    /// The style of `cell` as if nothing were selected.
+    ///
+    /// The cached treemap mesh uses this: it must not depend on the selection
+    /// (PERF-003), so a marked or incomplete cell keeps its tint whether or not
+    /// it is selected. The selection is painted over the mesh separately.
+    #[must_use]
+    pub fn cell_style_unselected_with(
+        &self,
+        palette: map::MapPalette,
+        cell: &Cell<NodeId>,
+    ) -> CellStyle {
+        self.style_of(palette, cell, &[])
+    }
+
+    fn style_of(
+        &self,
+        palette: map::MapPalette,
+        cell: &Cell<NodeId>,
+        selected: &[NodeId],
+    ) -> CellStyle {
         let Some(snapshot) = self.state.snapshot.as_deref() else {
             return CellStyle {
                 fill: palette.other,
@@ -1774,12 +1988,7 @@ impl App {
                 snapshot,
                 cell,
             ),
-            overlay: map::overlay(
-                snapshot,
-                self.state.selection.ids(),
-                &self.state.marks,
-                cell,
-            ),
+            overlay: map::overlay(snapshot, selected, &self.state.marks, cell),
         }
     }
 
@@ -1948,10 +2157,33 @@ impl App {
                 self.state.filter.hidden = hidden;
                 self.refresh_matches();
             }
-            Command::SetMtimeRange { after, before } => {
+            Command::SetMtimeAfter(after) => {
                 self.state.filter.mtime_after = after;
-                self.state.filter.mtime_before = before;
+                if let (Some(after), Some(before)) = (
+                    self.state.filter.mtime_after,
+                    self.state.filter.mtime_before,
+                ) && after > before
+                {
+                    self.state.filter.mtime_before = Some(after);
+                }
                 self.refresh_matches();
+            }
+            Command::SetMtimeBefore(before) => {
+                self.state.filter.mtime_before = before;
+                if let (Some(after), Some(before)) = (
+                    self.state.filter.mtime_after,
+                    self.state.filter.mtime_before,
+                ) && after > before
+                {
+                    self.state.filter.mtime_after = Some(before);
+                }
+                self.refresh_matches();
+            }
+            Command::SetMountPolicy(policy) => {
+                self.state.mount_policy = policy;
+            }
+            Command::SetScanOptions(options) => {
+                self.state.scan_options = options.normalised();
             }
             Command::SetTopN(top_n) => self.set_top_n(top_n),
             Command::SetSizeBinWidth(width) => self.set_size_bin_width(width),
@@ -1967,8 +2199,11 @@ impl App {
             Command::ExportSnapshotJson(path) => self.export_snapshot_json(&path),
             Command::ExportSnapshotCsv(path) => self.export_snapshot_csv(&path),
             Command::RefreshAfterCleanup(paths) => self.start_refresh(&paths),
-            Command::Mark(path) => self.mark(path),
-            Command::Unmark(path) => self.unmark(&path),
+            Command::Mark(path) => self.mark_many(vec![path]),
+            Command::MarkMany(paths) => self.mark_many(paths),
+            Command::ToggleMarkSelection => self.toggle_mark_selection(),
+            Command::Unmark(path) => self.unmark_many(&[path]),
+            Command::UnmarkMany(paths) => self.unmark_many(&paths),
             Command::OpenReview => self.open_review(),
             Command::ConfirmTrash => self.confirm_trash(),
             Command::ConfirmPermanent => self.confirm_permanent(),
@@ -1999,6 +2234,10 @@ impl App {
                     node,
                     result,
                 }) => self.apply_details(generation, node, *result),
+                Ok(Internal::Search {
+                    generation,
+                    matches,
+                }) => self.apply_search(generation, *matches),
                 Ok(Internal::FsStats { generation, result }) => {
                     self.apply_fs_stats(generation, result);
                 }
@@ -2065,8 +2304,15 @@ impl App {
         }
     }
 
-    /// Marks `path` for deletion (CLEAN-010, CLEAN-043).
-    fn mark(&mut self, path: NodePath) {
+    /// Marks every path for deletion (CLEAN-010, CLEAN-043).
+    ///
+    /// Paths that cannot be marked (unknown, or inside a managed region) are
+    /// reported in one notice each and do not stop the others. An open Review
+    /// is rebuilt once.
+    fn mark_many(&mut self, paths: Vec<NodePath>) {
+        if paths.is_empty() {
+            return;
+        }
         if !self.platform.cleanup_enabled {
             self.push_notice(text::Msg::CleanupUnavailable, None);
             return;
@@ -2081,38 +2327,77 @@ impl App {
             self.push_notice(text::Msg::NoSnapshot, None);
             return;
         };
-        let Some(id) = snapshot.resolve(&path) else {
-            let detail = path
-                .as_os_strings()
-                .iter()
-                .map(|component| component.to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            self.push_notice(text::Msg::MarkUnresolved, Some(detail));
-            return;
-        };
-        let absolute = snapshot.path(id).unwrap_or_default();
-        if let Some(region) = self.platform.managed_regions.owner_of(&absolute) {
-            let refusal = Refusal::ManagedRegion {
-                owner: region.owner.clone(),
-                hint: region.hint.clone(),
+        let mut changed = false;
+        let mut unresolved: Vec<String> = Vec::new();
+        let mut refused: Vec<String> = Vec::new();
+        for path in paths {
+            let Some(id) = snapshot.resolve(&path) else {
+                unresolved.push(
+                    path.as_os_strings()
+                        .iter()
+                        .map(|component| component.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+                continue;
             };
-            self.push_notice(text::Msg::CannotMark, Some(refusal.to_string()));
-            return;
+            let absolute = snapshot.path(id).unwrap_or_default();
+            if let Some(region) = self.platform.managed_regions.owner_of(&absolute) {
+                refused.push(
+                    Refusal::ManagedRegion {
+                        owner: region.owner.clone(),
+                        hint: region.hint.clone(),
+                    }
+                    .to_string(),
+                );
+                continue;
+            }
+            changed |= self
+                .state
+                .marks
+                .insert_stamped(path, MarkStamp::of(&snapshot, id));
         }
-        if self.state.marks.insert(path) {
+        if let Some(first) = unresolved.first() {
+            self.push_notice(text::Msg::MarkUnresolved, Some(first.clone()));
+        }
+        if let Some(first) = refused.first() {
+            let detail = if refused.len() > 1 {
+                format!("{first} (+{} more)", refused.len() - 1)
+            } else {
+                first.clone()
+            };
+            self.push_notice(text::Msg::CannotMark, Some(detail));
+        }
+        if changed {
             self.review_changed();
         }
     }
 
-    /// Removes one mark (CLEAN-010).
-    fn unmark(&mut self, path: &NodePath) {
+    /// Marks the selection, or unmarks it when all of it is marked.
+    fn toggle_mark_selection(&mut self) {
+        let paths = self.state.selection.paths().to_vec();
+        if paths.is_empty() {
+            return;
+        }
+        if paths.iter().all(|path| self.state.marks.contains(path)) {
+            self.unmark_many(&paths);
+        } else {
+            self.mark_many(paths);
+        }
+    }
+
+    /// Removes the marks of `paths` (CLEAN-010).
+    fn unmark_many(&mut self, paths: &[NodePath]) {
         if self.cleanup.is_some() {
-            // See `mark`: the running plan cannot react to this change.
+            // See `mark_many`: the running plan cannot react to this change.
             self.push_notice(text::Msg::CleanupRunning, None);
             return;
         }
-        if self.state.marks.remove(path) {
+        let mut changed = false;
+        for path in paths {
+            changed |= self.state.marks.remove(path);
+        }
+        if changed {
             self.review_changed();
         }
     }
@@ -2228,11 +2513,41 @@ impl App {
             permanent,
             filesystems,
             unmark_paths,
+            epoch: self.snapshot_epoch,
             method,
             confirming: Vec::new(),
             progress: None,
             report: None,
         })
+    }
+
+    /// Whether the open Review no longer describes what would be removed: it
+    /// was built from an older snapshot, or its plans were already run
+    /// (CLEAN-012).
+    fn review_is_stale(&self) -> bool {
+        self.state
+            .review
+            .as_ref()
+            .is_some_and(|review| review.epoch != self.snapshot_epoch || review.report.is_some())
+    }
+
+    /// Moves the marks to `new` and tells the user what was dropped
+    /// (CLEAN-012). Call before `new` replaces the current snapshot.
+    fn reconcile_marks(&mut self, new: &Snapshot) {
+        if self.state.marks.is_empty() {
+            return;
+        }
+        let Some(old) = self.state.snapshot.as_deref() else {
+            self.state.marks.clear();
+            return;
+        };
+        let result = self.state.marks.reconcile(old.root_path(), new);
+        if result.removed() > 0 || result.changed > 0 {
+            self.push_notice(
+                text::Msg::MarksReconciled,
+                Some(text::marks_report(&result)),
+            );
+        }
     }
 
     /// Confirms and executes the Move-to-Trash plan (CLEAN-030).
@@ -2242,6 +2557,10 @@ impl App {
         };
         if review.progress.is_some() {
             self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        if self.review_is_stale() {
+            self.push_notice(text::Msg::ReviewStale, None);
             return;
         }
         let Some(plan) = review.trash.clone() else {
@@ -2263,6 +2582,10 @@ impl App {
         };
         if review.progress.is_some() {
             self.push_notice(text::Msg::CleanupRunning, None);
+            return;
+        }
+        if self.review_is_stale() {
+            self.push_notice(text::Msg::ReviewStale, None);
             return;
         }
 
@@ -2613,7 +2936,8 @@ impl App {
             return;
         }
         // A Review screen and a comparison describe the current snapshot; a
-        // new scan would make both stale. Marks survive.
+        // new scan would make both stale. Marks are reconciled when the new
+        // snapshot is installed (CLEAN-012).
         self.state.review = None;
         self.state.comparison = None;
         if let Some(running) = &mut self.running {
@@ -2643,6 +2967,10 @@ impl App {
             return;
         };
         let config = ScanConfig::new(root);
+        let config = self.state.scan_options.apply(ScanConfig {
+            mount_policy: self.state.mount_policy,
+            ..config
+        });
         self.scan_config = Some(config.clone());
         self.state.observed_space = None;
         self.space_before.clear();
@@ -2798,6 +3126,7 @@ impl App {
                     .map(|(path, snapshot)| (path, Some(snapshot)))
                     .collect();
                 let snapshot = Arc::new(old.with_subtrees_replaced(replacements));
+                self.reconcile_marks(&snapshot);
                 let dropped = self.state.selection.retain_resolved(&snapshot);
                 let view_root = self
                     .state
@@ -2820,6 +3149,8 @@ impl App {
                 self.invalidate_unaccounted();
                 self.state.details = DetailsState::default();
                 self.details_generation = self.details_generation.wrapping_add(1);
+                // Matches of the old snapshot name nodes of another tree.
+                self.state.search.matches = None;
                 self.refresh_matches();
                 self.refresh_fs_stats();
                 if dropped > 0 {
@@ -2885,6 +3216,7 @@ impl App {
     fn apply_outcome(&mut self, outcome: ScanOutcome) {
         match outcome {
             ScanOutcome::Completed(snapshot) => {
+                self.reconcile_marks(&snapshot);
                 let dropped = self.install_snapshot(snapshot);
                 self.state.scan = ScanStatus::Idle;
                 self.push_notice(text::Msg::ScanComplete, None);
@@ -2931,6 +3263,7 @@ impl App {
         self.details_generation = self.details_generation.wrapping_add(1);
         self.state.fs = FsState::default();
         self.fs_generation = self.fs_generation.wrapping_add(1);
+        self.state.search.matches = None;
         self.refresh_matches();
         self.refresh_fs_stats();
         dropped
@@ -3136,9 +3469,14 @@ impl App {
 
     /// Recomputes the match set for the current text and filters.
     ///
-    /// Runs the query over the whole snapshot and stores the result; it never
-    /// mutates the snapshot (FIND-003).
+    /// Never mutates the snapshot (FIND-003). A small snapshot is searched on
+    /// the spot. A large one is searched on a background thread: the previous
+    /// matches stay in place and [`SearchState::pending`] is set until the
+    /// result arrives in [`Self::poll`]. Whatever search was running is
+    /// cancelled first, and its result, should it still arrive, is dropped by
+    /// its generation.
     fn refresh_matches(&mut self) {
+        self.cancel_search();
         let Some(snapshot) = self.state.snapshot.clone() else {
             self.state.search.matches = None;
             return;
@@ -3162,11 +3500,66 @@ impl App {
             hidden: self.state.filter.hidden,
             case_sensitive: false,
         };
-        self.state.search.matches = if query.is_empty() {
-            None
+        if query.is_empty() {
+            self.state.search.matches = None;
+            return;
+        }
+        if snapshot.len() < self.search_async_nodes {
+            self.state.search.matches = Some(find::matches(&snapshot, &query));
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let generation = self.search_generation;
+        let tx = self.tx.clone();
+        let waker = Arc::clone(&self.waker);
+        let flag = Arc::clone(&cancel);
+        let worker_snapshot = Arc::clone(&snapshot);
+        let worker_query = query.clone();
+        let spawned = std::thread::Builder::new()
+            .name("disk-search".into())
+            .spawn(move || {
+                // A cancelled search has nobody waiting for it.
+                if let Some(matches) =
+                    find::matches_cancellable(&worker_snapshot, &worker_query, &flag)
+                {
+                    let _ = tx.send(Internal::Search {
+                        generation,
+                        matches: Box::new(matches),
+                    });
+                    waker();
+                }
+            });
+        if spawned.is_ok() {
+            self.search_cancel = Some(cancel);
+            self.state.search.pending = true;
         } else {
-            Some(find::matches(&snapshot, &query))
-        };
+            self.state.search.matches = Some(find::matches(&snapshot, &query));
+        }
+    }
+
+    /// Stops the running search, if any, and makes its result obsolete.
+    fn cancel_search(&mut self) {
+        if let Some(flag) = self.search_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.state.search.pending = false;
+    }
+
+    /// Installs the result of a background search if it is still the current one.
+    fn apply_search(&mut self, generation: u64, matches: MatchSet) {
+        if generation != self.search_generation {
+            return;
+        }
+        self.search_cancel = None;
+        self.state.search.pending = false;
+        self.state.search.matches = Some(matches);
+    }
+
+    /// Sets the snapshot size from which searches run in the background
+    /// (tests and tuning; the default is [`SEARCH_ASYNC_NODES`]).
+    pub const fn set_search_async_nodes(&mut self, nodes: usize) {
+        self.search_async_nodes = nodes;
     }
 
     /// Starts a background read of the details of `id` (INFO-002).
@@ -3652,7 +4045,7 @@ impl App {
         }
     }
 
-    /// Compares the current snapshot with the `.dascan` baseline at `path` on
+    /// Compares the current snapshot with the `.oxscn` baseline at `path` on
     /// a background thread (DIFF-001).
     ///
     /// The baseline is the old side and the current snapshot the new side.
@@ -3805,6 +4198,11 @@ impl App {
                 self.scan_config = None;
                 self.space_before.clear();
                 self.state.review = None;
+                // Marks belong to the tree they were made on (CLEAN-012).
+                if !self.state.marks.is_empty() {
+                    self.state.marks.clear();
+                    self.push_notice(text::Msg::MarksCleared, None);
+                }
                 let dropped = self.install_snapshot(snapshot);
                 self.state.scan = ScanStatus::Idle;
                 self.push_notice(text::Msg::SnapshotLoaded, Some(path.display().to_string()));
@@ -3830,10 +4228,10 @@ impl App {
         }
         match result {
             Ok(diff) => {
-                self.state.comparison = Some(Comparison {
+                self.state.comparison = Some(Arc::new(Comparison {
                     baseline: path.to_path_buf(),
                     diff,
-                });
+                }));
                 self.push_notice(text::Msg::ComparisonReady, Some(path.display().to_string()));
             }
             Err(error) => {
@@ -4165,6 +4563,44 @@ mod tests {
     use disk_scan::fake::{FakeFs, FakeFsBuilder};
 
     use super::*;
+
+    // covers: FIND-001
+    #[test]
+    fn only_the_result_of_the_current_search_generation_is_installed() {
+        let mut builder = FakeFsBuilder::new();
+        builder.dir("/a");
+        builder.file("/a/f", 1, Some(1));
+        let mut app = app_with(builder.build().unwrap());
+        app.set_search_async_nodes(0);
+        app.handle(Command::ChooseRoot(PathBuf::from("/")));
+        app.handle(Command::StartScan);
+        wait_for(&mut app, |state| state.snapshot.is_some());
+
+        app.handle(Command::SetSearch("f".to_owned()));
+        assert!(app.state().search.pending);
+        let stale = app.search_generation.wrapping_sub(1);
+        app.apply_search(stale, MatchSet::default());
+        assert!(
+            app.state().search.pending && app.state().search.matches.is_none(),
+            "a result of an older search is dropped"
+        );
+        app.apply_search(app.search_generation, MatchSet::default());
+        assert!(!app.state().search.pending);
+        assert!(app.state().search.matches.is_some());
+    }
+
+    // covers: FIND-002
+    #[test]
+    fn active_filter_count_counts_each_condition() {
+        assert_eq!(Filter::default().active_count(), 0);
+        let filter = Filter {
+            min_size: Some(1),
+            extension: Some("rs".into()),
+            hidden: HiddenFilter::Hidden,
+            ..Filter::default()
+        };
+        assert_eq!(filter.active_count(), 3);
+    }
 
     struct FakeBackend {
         fs: FakeFs,

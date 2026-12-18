@@ -1,4 +1,4 @@
-//! Versioned `.dascan` snapshot save and load (ADR-0012).
+//! Versioned `.oxscn` snapshot save and load (ADR-0012).
 //!
 //! A file is a 16-byte header followed by a zstd-compressed (level 3)
 //! `postcard` encoding of [`SavedSnapshotV1`]. The DTO is separate from the
@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod export;
 
-/// Magic bytes at the start of every `.dascan` file.
-pub const MAGIC: [u8; 8] = *b"DASCAN\0\0";
+/// Magic bytes at the start of every `.oxscn` file.
+pub const MAGIC: [u8; 8] = *b"OXSCN\0\0\0";
 
 /// Format version written by this crate.
 pub const FORMAT_VERSION: u32 = 1;
@@ -52,7 +52,7 @@ pub enum PersistError {
     UnsupportedVersion(u32),
 }
 
-/// Writes `snapshot` to `path` as a `.dascan` file (SAVE-001, ADR-0012).
+/// Writes `snapshot` to `path` as a `.oxscn` file (SAVE-001, ADR-0012).
 ///
 /// # Errors
 /// [`PersistError::Io`] if the file or the compressed payload cannot be
@@ -63,7 +63,7 @@ pub fn save(path: &Path, snapshot: &Snapshot) -> Result<(), PersistError> {
     Ok(())
 }
 
-/// Loads and validates a `.dascan` file (SAVE-001, ADR-0012).
+/// Loads and validates a `.oxscn` file (SAVE-001, ADR-0012).
 ///
 /// # Errors
 /// [`PersistError::Io`] if the file cannot be read,
@@ -74,7 +74,7 @@ pub fn load(path: &Path) -> Result<Snapshot, PersistError> {
     decode(&bytes)
 }
 
-/// Encodes `snapshot` into a complete `.dascan` byte string (ADR-0012).
+/// Encodes `snapshot` into a complete `.oxscn` byte string (ADR-0012).
 ///
 /// # Errors
 /// [`PersistError::Io`] if the payload cannot be compressed, or
@@ -95,7 +95,7 @@ pub fn encode(snapshot: &Snapshot) -> Result<Vec<u8>, PersistError> {
     Ok(bytes)
 }
 
-/// Decodes and validates a complete `.dascan` byte string (ADR-0012).
+/// Decodes and validates a complete `.oxscn` byte string (ADR-0012).
 ///
 /// # Errors
 /// [`PersistError::UnsupportedVersion`] for a newer format and
@@ -106,7 +106,7 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, PersistError> {
         return Err(corrupt("the file is truncated before the header"));
     };
     if magic != MAGIC {
-        return Err(corrupt("the file does not start with the DASCAN magic"));
+        return Err(corrupt("the file does not start with the OXSCN magic"));
     }
     let version = header_u32(bytes, 8).ok_or_else(|| corrupt("the header is truncated"))?;
     let flags = header_u32(bytes, 12).ok_or_else(|| corrupt("the header is truncated"))?;

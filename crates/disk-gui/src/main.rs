@@ -15,8 +15,8 @@ fn main() -> ExitCode {
     let bench = match BenchOptions::parse(std::env::args().skip(1)) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("disk-analyzer: {message}");
-            eprintln!("usage: disk-analyzer [--bench [--frames N] [--nodes N] [--out FILE]]");
+            eprintln!("oxidisk: {message}");
+            eprintln!("usage: oxidisk [--bench [--frames N] [--nodes N] [--out FILE]]");
             return ExitCode::from(2);
         }
     };
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         disk_gui::bench::platform(options.nodes)
     } else {
         let Some(platform) = disk_gui::platform() else {
-            eprintln!("disk-analyzer: scanning is not supported on this platform yet");
+            eprintln!("oxidisk: scanning is not supported on this platform yet");
             return ExitCode::from(2);
         };
         platform
@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     match disk_gui::run(platform, bench) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("disk-analyzer: {error}");
+            eprintln!("oxidisk: {error}");
             ExitCode::FAILURE
         }
     }

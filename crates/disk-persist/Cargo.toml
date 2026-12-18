@@ -1,6 +1,6 @@
 [package]
 name = "disk-persist"
-description = "Versioned .dascan snapshot save and load (ADR-0012)"
+description = "Versioned .oxscn snapshot save and load (ADR-0012)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -79,7 +79,7 @@ fn scan_snapshot(app: &mut App) {
 fn save_then_load_installs_the_snapshot_like_a_scan() {
     // covers: SAVE-001
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("saved.dascan");
+    let file = dir.path().join("saved.oxscn");
 
     let mut source = test_app();
     scan_snapshot(&mut source);
@@ -94,7 +94,7 @@ fn save_then_load_installs_the_snapshot_like_a_scan() {
     assert!(has_notice(&source, Msg::SnapshotSaved));
 
     let saved = std::fs::read(&file).unwrap();
-    assert_eq!(&saved[..8], b"DASCAN\0\0");
+    assert_eq!(&saved[..8], b"OXSCN\0\0\0");
 
     let mut target = test_app();
     target.handle(Command::LoadSnapshot(file.clone()));
@@ -119,9 +119,9 @@ fn save_then_load_installs_the_snapshot_like_a_scan() {
 fn failed_load_keeps_the_previous_snapshot() {
     // covers: SAVE-001
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("newer.dascan");
+    let file = dir.path().join("newer.oxscn");
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"DASCAN\0\0");
+    bytes.extend_from_slice(b"OXSCN\0\0\0");
     bytes.extend_from_slice(&99_u32.to_le_bytes());
     bytes.extend_from_slice(&0_u32.to_le_bytes());
     bytes.push(0);
@@ -150,7 +150,7 @@ fn failed_load_keeps_the_previous_snapshot() {
 fn failed_save_keeps_the_snapshot() {
     // covers: SAVE-001
     let dir = TempDir::new().unwrap();
-    let missing = dir.path().join("missing").join("saved.dascan");
+    let missing = dir.path().join("missing").join("saved.oxscn");
 
     let mut app = test_app();
     scan_snapshot(&mut app);
@@ -173,7 +173,7 @@ fn failed_save_keeps_the_snapshot() {
 fn save_without_a_snapshot_is_refused() {
     // covers: SAVE-001
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("none.dascan");
+    let file = dir.path().join("none.oxscn");
     let mut app = test_app();
     app.handle(Command::SaveSnapshot(file.clone()));
     assert!(has_notice(&app, Msg::NoSnapshot));
@@ -240,7 +240,7 @@ fn export_csv_uses_the_current_snapshot() {
 fn export_after_a_load_uses_the_loaded_snapshot() {
     // covers: SAVE-002
     let dir = TempDir::new().unwrap();
-    let saved_file = dir.path().join("saved.dascan");
+    let saved_file = dir.path().join("saved.oxscn");
     let json_file = dir.path().join("loaded.json");
 
     let mut source = test_app();

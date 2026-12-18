@@ -658,8 +658,8 @@ fn infeasible_trash_rows_are_not_estimated() {
 }
 
 #[test]
-fn a_dropped_mark_can_still_be_unmarked_from_review() {
-    // covers: CLEAN-011
+fn a_mark_dropped_by_a_rescan_is_gone_before_review_opens() {
+    // covers: CLEAN-011, CLEAN-012
     let second_phase = Arc::new(AtomicBool::new(false));
     let mut builder = FakeFsBuilder::new();
     builder.dir("/b").file("/b/f", 2000, Some(2000));
@@ -689,28 +689,47 @@ fn a_dropped_mark_can_still_be_unmarked_from_review() {
             .is_none(),
         "the second scan dropped /a"
     );
+    assert!(
+        app.marks().is_empty(),
+        "the mark of a vanished path is removed"
+    );
+    assert!(
+        app.state()
+            .messages
+            .iter()
+            .any(|notice| notice.msg == Msg::MarksReconciled)
+    );
 
     app.handle(Command::OpenReview);
-    let review = app.review().expect("review opens for the dropped mark");
-    assert_eq!(review.permanent.items.len(), 1);
-    assert!(review.permanent.items[0].node.is_none());
-    assert_eq!(
-        review.unmark_paths,
-        [Some(path(&["a"]))],
-        "the original relative mark is recovered"
-    );
-    app.handle(Command::Unmark(
-        review.unmark_paths[0].clone().expect("unmark path"),
-    ));
-    assert!(app.marks().is_empty());
+    assert!(app.review().is_none());
+    assert_eq!(app.state().messages.last().unwrap().msg, Msg::NoMarks);
 }
 
 #[test]
-fn nested_marks_below_a_done_ancestor_are_removed() {
-    // covers: CLEAN-010, CLEAN-030, CLEAN-050
+fn a_managed_path_among_many_is_refused_once_and_the_rest_is_marked() {
+    // covers: CLEAN-010, CLEAN-043
+    let (mut app, _services) = setup(true);
+    let before = app.state().messages.len();
+    app.handle(Command::MarkMany(vec![
+        path(&["a"]),
+        path(&["managed"]),
+        path(&["b"]),
+    ]));
+    assert!(app.is_marked(&path(&["a"])));
+    assert!(app.is_marked(&path(&["b"])));
+    assert!(!app.is_marked(&path(&["managed"])));
+    let refused = app.state().messages[before..]
+        .iter()
+        .filter(|notice| notice.msg == Msg::CannotMark)
+        .count();
+    assert_eq!(refused, 1);
+}
+
+#[test]
+fn a_review_that_was_run_cannot_be_confirmed_again() {
+    // covers: CLEAN-012
     let (mut app, services) = setup(true);
     app.handle(Command::Mark(path(&["a"])));
-    app.handle(Command::Mark(path(&["a", "f"])));
     app.handle(Command::OpenReview);
     app.handle(Command::ConfirmTrash);
     wait_for(&mut app, |state| {
@@ -719,19 +738,13 @@ fn nested_marks_below_a_done_ancestor_are_removed() {
             .as_ref()
             .is_some_and(|review| review.report.is_some())
     });
+    let trashed = services.trash.trashed.lock().unwrap().len();
 
-    let report = app.review().unwrap().report.as_ref().unwrap();
-    assert_eq!(
-        report.items.len(),
-        1,
-        "the ancestor dominates the descendant"
-    );
-    assert!(matches!(report.items[0].outcome, Outcome::Done));
-    assert_eq!(services.trash.trashed.lock().unwrap().len(), 1);
-    assert!(
-        app.marks().is_empty(),
-        "both the ancestor mark and the nested descendant mark are gone"
-    );
+    app.handle(Command::ConfirmTrash);
+    app.handle(Command::ConfirmPermanent);
+    assert_eq!(app.state().messages.last().unwrap().msg, Msg::ReviewStale);
+    assert_eq!(services.trash.trashed.lock().unwrap().len(), trashed);
+    assert!(services.remover.removed.lock().unwrap().is_empty());
 }
 
 #[test]

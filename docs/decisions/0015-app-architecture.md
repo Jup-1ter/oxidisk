@@ -37,10 +37,10 @@
 ### Strings, settings, logging
 
 - UI strings: `disk_app::text::Msg` enum + `fn en(msg) -> &'static str` (UX-003). No i18n framework until a second language exists.
-- Settings: TOML at `<config_dir>/disk-analyzer/settings.toml` via `serde` + `toml`, `#[serde(default)]` on every field, unknown keys ignored with a notice; written atomically (temp file + rename).
+- Settings: TOML at `<config_dir>/oxidisk/settings.toml` via `serde` + `toml`, `#[serde(default)]` on every field, unknown keys ignored with a notice; written atomically (temp file + rename).
 - Logging: `tracing` in libraries; `tracing-subscriber` with `RUST_LOG` filter in the binaries only. Never log file contents (CFG-002).
 
-### GUI crate (`disk-gui`, binary `disk-analyzer`)
+### GUI crate (`disk-gui`, binary `oxidisk`)
 
 - `eframe` with the wgpu renderer; window title, `rfd` for the directory chooser, `muda` for the macOS application menu (Cmd+Q, Cmd+O, Cmd+F; on Linux the same actions on Ctrl). These three dependencies are approved.
 - Treemap painting as in the spike round 2: one cached `Mesh` rebuilt only when the layout changes, cached label galleys (≤ 250), overlays painted per frame. Tree view with `egui_extras::TableBuilder` rows over `rows_in`. Row height 16 px (f32 precision at 1M rows).

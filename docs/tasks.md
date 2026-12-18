@@ -1,4 +1,4 @@
-# Disk Analyzer — Task cards
+# oxidisk — Task cards
 
 The **only** place where task state lives. `docs/plan.md` is the roadmap (goals, exit criteria); this file says what is done, running, blocked and next. `scripts/status.sh` reads it; `scripts/check-docs.sh` validates it.
 
@@ -21,7 +21,7 @@ Needs: -
 Gate: G4 (developer, non-blocking)
 Crates: docs/plan.md, disk-gui (bench only)
 
-Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#gui -c xvfb-run …` run `disk-analyzer --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
+Do: (1) full `nix develop -c scripts/check.sh` green on `main`. (2) Under `nix develop .#gui -c xvfb-run …` run `oxidisk --bench` and record the PERF-002/003 numbers with `/proc/loadavg` in `docs/measurements.md` (software rendering: say so, the numbers prove nothing about real hardware). (3) Write the **G4 request** into `docs/plan.md` M4: the developer runs `cargo run --release -p disk-gui` on a real Linux desktop (Wayland or X11, real GPU) over a large tree (for example `/nix/store`), runs `--bench`, and records the numbers and a verdict on feel and text quality; this also picks the renderer (wgpu vs glow, ADR-0008). (4) Set M4 to "complete on Linux; G4 pending" in `plan.md`. Do not wait for G4: later cards may proceed. Stop if: the full check is red for a reason outside M4 code. (PERF-002, PERF-003)
 
 ### T9.1 Nix package and desktop entry (Linux)
 Status: done — merged from work/T9.1 (dc9d123)
@@ -29,9 +29,9 @@ Needs: T4.10
 Gate: G5 (flake.nix edit; merge needs developer approval)
 Crates: flake.nix
 
-Do on branch `work/T9.1`: replace the `packages.default` stub with a real build of `disk-gui` (binary `disk-analyzer`) and `disk-cli`, with the runtime libraries wgpu/winit need on Wayland and X11 wrapped in; add `apps.default`, a `share/applications/disk-analyzer.desktop` entry and a placeholder icon. First read `flake.nix` and check which build helper it already uses before adding an input. Verify with `nix build` and `result/bin/disk-analyzer --bench` under xvfb. The devShell named `spike` provides Xvfb and Mesa for GUI checks; its name is historical, renaming is part of this card. Then set `Status: blocked — awaiting G5: developer approves merging the flake.nix change` and continue with other ready cards. Stop if: a dependency outside nixpkgs is needed.
+Do on branch `work/T9.1`: replace the `packages.default` stub with a real build of `disk-gui` (binary `oxidisk`) and `disk-cli`, with the runtime libraries wgpu/winit need on Wayland and X11 wrapped in; add `apps.default`, a `share/applications/oxidisk.desktop` entry and a placeholder icon. First read `flake.nix` and check which build helper it already uses before adding an input. Verify with `nix build` and `result/bin/oxidisk --bench` under xvfb. The devShell named `spike` provides Xvfb and Mesa for GUI checks; its name is historical, renaming is part of this card. Then set `Status: blocked — awaiting G5: developer approves merging the flake.nix change` and continue with other ready cards. Stop if: a dependency outside nixpkgs is needed.
 
-Note (coordinator, 2026-12-03): merged with the developer's G5 approval. The package builds and wraps the wgpu/winit runtime libraries, `apps.default` points at `disk-analyzer`, the desktop entry and icon install under `share/`, and `meta.mainProgram` is `disk-analyzer`. The GUI devShell was renamed from `spike` to `gui`; all live references were updated when the merge landed.
+Note (coordinator, 2026-12-03): merged with the developer's G5 approval. The package builds and wraps the wgpu/winit runtime libraries, `apps.default` points at `oxidisk`, the desktop entry and icon install under `share/`, and `meta.mainProgram` is `oxidisk`. The GUI devShell was renamed from `spike` to `gui`; all live references were updated when the merge landed.
 
 ## M5 — cleanup (safety-critical, Linux)
 
@@ -93,7 +93,7 @@ Crates: flake.nix
 the package derivation only; do not weaken the dev shell or the cross clippy.
 
 ### T9.4 NixOS and Home Manager modules
-Status: done — 2026-12-04: `nix/nixos.nix` and `nix/home-manager.nix` expose `nixosModules.default`/`homeManagerModules.default` with `programs.disk-analyzer.enable`/`.package`; `docs/install.md` documents both; both modules checked with `lib.evalModules` (enabled adds the package, disabled adds nothing; `builtins.getFlake` hangs in the agent sandbox, so a full `nixosSystem` evaluation was not run); G5 approved by the developer's request
+Status: done — 2026-12-04: `nix/nixos.nix` and `nix/home-manager.nix` expose `nixosModules.default`/`homeManagerModules.default` with `programs.oxidisk.enable`/`.package`; `docs/install.md` documents both; both modules checked with `lib.evalModules` (enabled adds the package, disabled adds nothing; `builtins.getFlake` hangs in the agent sandbox, so a full `nixosSystem` evaluation was not run); G5 approved by the developer's request
 Needs: T9.1, T9.3
 Gate: G5
 Crates: flake.nix, nix/, docs/install.md
@@ -101,7 +101,7 @@ Crates: flake.nix, nix/, docs/install.md
 The package is runnable, but a NixOS or Home Manager user has to wire the flake
 input and `environment.systemPackages`/`home.packages` by hand. Add a
 `nixosModules.default` and a `homeManagerModules.default` with one option
-namespace, `programs.disk-analyzer.enable` and `.package`, defaulting to the
+namespace, `programs.oxidisk.enable` and `.package`, defaulting to the
 flake's package for the current system. The modules only install the package;
 they do not enable portals or desktop services. Document both imports in
 `docs/install.md`.
@@ -261,6 +261,10 @@ Findings #6, #11.
   selection in a separate pass from `map_contents` over the selected ids,
   O(selected) per frame, and keep the primary cell distinguishable from the
   rest with a stronger stroke. Do not add the selection to the `MeshCache` key.
+  The mesh itself must be selection-free too: `build_mesh` styles cells with
+  `App::cell_style_unselected_with`, never `cell_style_with`, otherwise a mark
+  made while the cell is selected is not baked into the mesh (regression test
+  `a_selected_cell_shows_and_keeps_its_mark_tint`).
 
 Tests cite MAP-002, MAP-006, PERF-003; keep the existing assertion that a
 selection change does not invalidate the layout. Stop if: showing all selected
@@ -379,7 +383,7 @@ spec. The layout core comes first: the panel, table and window defects all
 reduce to it. Numbers in the cards are the finding numbers of that review.
 
 ### T12.1 Space-distribution core
-Status: done — 2026-12-04: `Demand`, the four-phase `distribute`, largest-remainder rounding and main/cross aggregation are in `crates/disk-gui/src/layout.rs` and drive `column_widths`, `details_panel_min_size` and the Statistics section heights. The docked panes are independent cross-axis columns, so the shell uses the independent cross policy; no shared stretch size is imposed, and a stretch-equal variant stays out until a container needs one.
+Status: done — 2026-12-04: `Demand`, the four-phase `distribute`, largest-remainder rounding and main/cross aggregation are in `crates/disk-gui/src/layout.rs` and drive `column_widths`, `details_panel_min_size` and the Statistics section heights. The docked panes are independent cross-axis columns, so the shell uses the independent cross policy; no shared stretch size is imposed, and a stretch-equal variant stays out until a container needs one. Superseded by the GUI redesign: panes are cut from an explicit rectangle, tables use `ColSpec` columns (fixed, shared, one remainder) and grids use `fill_grid`, so `layout.rs` and `column_widths` were removed.
 Needs: -
 Gate: -
 Crates: disk-gui
@@ -478,7 +482,7 @@ forward, zoom in/out, panes, clear filters) and a help window that lists them.
 Discoverable from the app bar. Existing mouse behavior stays.
 
 ### T12.7 Mount point navigation
-Status: done — 2026-12-04: `Platform` exposes the existing `MountTable` port to headless `App::filesystems`, which drops pseudo filesystems and automounts, sorts by path and collapses duplicate mount points; the app bar has a Mounts menu that refreshes on open and starts a scan from the chosen mount point
+Status: done — 2026-12-04: `Platform` exposes the existing `MountTable` port to headless `App::filesystems`, which drops pseudo filesystems and automounts, sorts by path and collapses duplicate mount points; the app bar has a Mounts menu that refreshes on open and starts a scan from the chosen mount point. 2026-12-05: the menu is superseded by the `MountPolicy` selector (T12.11); `App::filesystems` and its test stay until a caller needs them.
 Needs: -
 Gate: -
 Crates: disk-gui, disk-app
@@ -499,7 +503,7 @@ the theme tokens, so switching the theme recolours the map without changing the
 layout or the scheme selection.
 
 ### T12.9 Rename the application to oxidisk
-Status: todo
+Status: done — 2026-12-18: binary, Nix package and options (`programs.oxidisk`), desktop entry, icon, window title, settings directory, documentation and licence holder are `oxidisk`; the `disk-*` crate names, including the `disk-cli` binary, stay. Approved by the developer in the 0.1 request.
 Needs: -
 Gate: G5
 Crates: flake.nix, packaging/, disk-gui, docs/install.md, README.md
@@ -520,6 +524,32 @@ Finding 17. The location after the app name in the top-left is a read-only
 label. Make it an editable path field that accepts a typed path and starts a
 scan from it, as an alternative to the file dialog. Validate through the
 existing `ChooseRoot` path; do not add filesystem access to the GUI.
+
+### T12.11 M12 hands-on follow-ups
+Status: done — 2026-12-05: eight residual defects from the developer's hands-on pass. The chip colours are per interaction state, so Clear Filters hovers and presses again. The dock menu and close are both 26 pt square buttons with painted glyphs (the bundled fonts lack `⋮`). The Statistics sections share at most their natural height, so the auto-expanding window no longer drags itself to the screen height. A full-length accent edge shows the resize side, thicker while dragging. `SetMtimeAfter`/`SetMtimeBefore` clamp the opposite bound, so the time range stays ordered. The mount-point menu is replaced by the CLI-like `MountPolicy` selector in the filter bar, applied to the next scan. Every small label in the wrapped filter bar goes through `theme::glyph`, keeping the row gap. Tree columns resize from the header dividers (session-only) and a water-fill allocator grows only the columns that do not fit, giving the surplus to Name.
+Needs: -
+Gate: -
+Crates: disk-gui, disk-app
+
+The developer's second review of M12, after using the build:
+
+1. Clear Filters has no hover or press feedback: `Button::fill` overrides
+   egui's state visuals.
+2. The dock menu and the close button differ in size, and the menu's `⋮` is
+   missing from the bundled fonts.
+3. The Statistics window still grows to the screen height on its own.
+4. The panel resize highlight is gone after T12.5 removed egui's stroke.
+5. The time filter bounds can cross (`after > before`).
+6. The mount-boundary control should be a policy selector like the CLI
+   `--mounts`, not a list of mount points.
+7. A wrapped toolbar row that starts with a small `≥`/`≤` glyph still loses
+   its row spacing (the T12.5 fix only covered captions).
+8. Tree columns cannot be resized, and widening the pane grows columns that
+   already fit instead of the truncated ones.
+
+Tests cite FIND-002 (time bounds), SCAN-014 and GUI-002 (policy reaches the
+scan), TREE-001 and UX-001 (column widths); the hover, glyph and highlight
+rendering need the developer's eyes.
 
 ## Done
 

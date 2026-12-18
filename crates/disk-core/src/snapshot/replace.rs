@@ -418,8 +418,8 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
         let self_group = self_counts.get(&file_id).copied();
         // A group that was not external in `self` and whose only remaining
         // name came from a subtree that was not rescanned has lost its other
-        // names: the inode now has one link, so a full rescan would not store
-        // a file identity for it.
+        // names: the inode now has one link, so a full rescan would see a
+        // plain file (it still stores the file identity of such a file).
         let single_plain = group.len() == 1
             && self_group.is_some_and(|count| count > 1)
             && !self_external.get(&file_id).copied().unwrap_or(false)
@@ -453,7 +453,6 @@ fn choose_hardlinks(nodes: &mut [Part], sources: &[Source<'_>]) {
                     node.canonical = Some(canonical);
                 }
                 if single_plain {
-                    node.file_id = None;
                     node.canonical = None;
                     node.secondary = false;
                     node.flags = node.flags.without(NodeFlags::HARDLINK_SECONDARY);
@@ -1109,8 +1108,9 @@ mod tests {
         )
     }
 
-    /// Expected full rescan: `b/link` is a plain one-link file again, and
-    /// `a/bee2` is the canonical name of the second group.
+    /// Expected full rescan: `b/link` is a plain one-link file again (it keeps
+    /// its file identity), and `a/bee2` is the canonical name of the second
+    /// group.
     fn hardlink_expected() -> Snapshot {
         let mut b = tree_builder("/scan");
         let root = b
@@ -1138,6 +1138,7 @@ mod tests {
                 (root, FileId::new(2, 0)),
                 (bdir, FileId::new(2, 2)),
                 (a, FileId::new(2, 1)),
+                (blink, FileId::new(1, 42)),
                 (bee2, FileId::new(1, 43)),
                 (cee2, FileId::new(1, 43)),
             ],
@@ -1169,7 +1170,11 @@ mod tests {
                 .contains(NodeFlags::HARDLINK_SECONDARY)
         );
         assert_eq!(result.node(link).unwrap().alloc_total(), 60);
-        assert_eq!(result.file_id(link), None);
+        assert_eq!(
+            result.file_id(link),
+            Some(FileId::new(1, 42)),
+            "a plain file keeps its identity, as after a full scan"
+        );
 
         let bee2 = result.resolve(&path(&["a", "bee2"])).unwrap();
         let cee2 = result.resolve(&path(&["b", "cee2"])).unwrap();

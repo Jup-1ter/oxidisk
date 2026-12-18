@@ -182,6 +182,26 @@ fn unknown_file_id_with_links_warns_and_counts_normally() {
     );
 }
 
+// covers: SCAN-010, CLEAN-041
+#[test]
+fn every_entry_keeps_its_file_id_when_the_reader_reports_one() {
+    let fs = build(|b| {
+        b.file("/d/plain", 10, Some(4096));
+        b.file("/d/other", 20, Some(4096));
+        b.file("/d/unknown", 30, Some(4096));
+        b.unknown_file_id("/d/unknown");
+    });
+    let r = run(&fs, &config(2));
+    let plain = r.file_id(at(&r, "/d/plain")).expect("single-link file");
+    let other = r.file_id(at(&r, "/d/other")).expect("single-link file");
+    assert_ne!(plain, other);
+    assert!(r.file_id(at(&r, "/d")).is_some());
+    assert!(
+        r.file_id(at(&r, "/d/unknown")).is_none(),
+        "a reader without identity leaves the entry without one"
+    );
+}
+
 // covers: SCAN-011, SCAN-010
 #[test]
 fn symlinks_are_recorded_not_followed() {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use disk_scan::MountPolicy;
 
-/// Disk Analyzer command-line front end.
+/// oxidisk command-line front end.
 #[derive(Debug, Parser)]
 #[command(name = "disk-cli", version, about)]
 pub(crate) struct Cli {

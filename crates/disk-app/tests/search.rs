@@ -285,18 +285,12 @@ fn full_filters_update_matches_without_mutating_the_snapshot() {
     app.handle(Command::SetHiddenFilter(HiddenFilter::Any));
 
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
-    app.handle(Command::SetMtimeRange {
-        after: Some(cutoff),
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(Some(cutoff)));
     let search = &app.state().search;
     assert!(search.is_match(notes));
     assert!(!search.is_match(report), "mtime 1000 < 1500");
     assert!(!search.is_match(hidden), "unknown mtime is excluded");
-    app.handle(Command::SetMtimeRange {
-        after: None,
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(None));
     assert!(!app.state().search.is_active());
 
     let after: Vec<_> = {
@@ -350,10 +344,7 @@ fn clear_filters_resets_every_filter_but_keeps_the_search_text() {
     app.handle(Command::SetKind(Some(NodeKind::File)));
     app.handle(Command::SetHiddenFilter(HiddenFilter::Hidden));
     let cutoff = SystemTime::UNIX_EPOCH + Duration::from_mins(25);
-    app.handle(Command::SetMtimeRange {
-        after: Some(cutoff),
-        before: None,
-    });
+    app.handle(Command::SetMtimeAfter(Some(cutoff)));
 
     app.handle(Command::ClearFilters);
 
@@ -363,4 +354,165 @@ fn clear_filters_resets_every_filter_but_keeps_the_search_text() {
         app.state().search.is_active(),
         "the search text survives clearing the filters"
     );
+}
+
+#[test]
+fn mtime_bounds_stay_ordered_in_both_directions() {
+    // covers: FIND-002
+    let mut app = app_with(vec![first_fs()]);
+    scan(&mut app);
+
+    let early = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+    let late = SystemTime::UNIX_EPOCH + Duration::from_secs(2000);
+
+    app.handle(Command::SetMtimeBefore(Some(early)));
+    app.handle(Command::SetMtimeAfter(Some(late)));
+    assert_eq!(app.state().filter.mtime_after, Some(late));
+    assert_eq!(
+        app.state().filter.mtime_before,
+        Some(late),
+        "raising the lower bound pushes the upper bound up"
+    );
+
+    app.handle(Command::SetMtimeBefore(Some(early)));
+    assert_eq!(
+        app.state().filter.mtime_after,
+        Some(early),
+        "lowering the upper bound pulls the lower bound down"
+    );
+    assert_eq!(app.state().filter.mtime_before, Some(early));
+
+    app.handle(Command::SetMtimeAfter(None));
+    app.handle(Command::SetMtimeBefore(None));
+    assert_eq!(app.state().filter.mtime_after, None);
+    assert_eq!(app.state().filter.mtime_before, None);
+}
+
+/// An app whose searches always run in the background.
+fn async_app(filesystems: Vec<FakeFs>) -> App {
+    let mut app = app_with(filesystems);
+    app.set_search_async_nodes(0);
+    app
+}
+
+fn wait_for_search(app: &mut App) {
+    wait_for(app, |state| !state.search.pending);
+}
+
+#[test]
+fn a_background_search_gives_the_result_of_the_synchronous_one() {
+    // covers: FIND-001, FIND-003
+    let mut sync = app_with(vec![filter_fs()]);
+    scan(&mut sync);
+    let mut background = async_app(vec![filter_fs()]);
+    scan(&mut background);
+
+    for command in [
+        Command::SetSearch("TXT".to_owned()),
+        Command::SetMinSize(Some(400)),
+        Command::SetHiddenFilter(HiddenFilter::Visible),
+        Command::SetSearchTarget(SearchTarget::Path),
+    ] {
+        sync.handle(command.clone());
+        background.handle(command);
+        assert!(
+            background.state().search.pending,
+            "a background search is waiting for its result"
+        );
+        wait_for_search(&mut background);
+        assert_eq!(
+            background.state().search.matches,
+            sync.state().search.matches
+        );
+    }
+    assert!(background.state().search.matches.is_some());
+}
+
+#[test]
+fn the_previous_matches_stay_until_the_new_result_arrives() {
+    // covers: FIND-001
+    let mut app = async_app(vec![first_fs()]);
+    scan(&mut app);
+    let alpha = id(&app, &["a", "alpha"]);
+    let other = id(&app, &["a", "other"]);
+
+    app.handle(Command::SetSearch("alpha".to_owned()));
+    wait_for_search(&mut app);
+    assert!(app.state().search.is_match(alpha));
+
+    app.handle(Command::SetSearch("other".to_owned()));
+    assert!(app.state().search.pending);
+    assert!(
+        app.state().search.is_match(alpha) && !app.state().search.is_match(other),
+        "still the matches of the previous text"
+    );
+    wait_for_search(&mut app);
+    assert!(app.state().search.is_match(other));
+    assert!(!app.state().search.is_match(alpha));
+}
+
+#[test]
+fn a_result_of_a_superseded_search_is_discarded() {
+    // covers: FIND-001
+    let mut app = async_app(vec![first_fs()]);
+    scan(&mut app);
+    let alpha = id(&app, &["a", "alpha"]);
+    let other = id(&app, &["a", "other"]);
+    for round in 0..40 {
+        // Both searches are sent before any result is applied, so the first
+        // result, whenever it arrives, is for a text that is no longer current.
+        app.handle(Command::SetSearch("alpha".to_owned()));
+        app.handle(Command::SetSearch("other".to_owned()));
+        wait_for_search(&mut app);
+        std::thread::sleep(Duration::from_millis(1));
+        app.poll();
+        let search = &app.state().search;
+        assert!(
+            search.is_match(other) && !search.is_match(alpha) && !search.pending,
+            "round {round}: a stale result replaced the current one"
+        );
+        app.handle(Command::SetSearch(String::new()));
+    }
+}
+
+#[test]
+fn clearing_the_search_cancels_the_running_one() {
+    // covers: FIND-001
+    let mut app = async_app(vec![first_fs()]);
+    scan(&mut app);
+    app.handle(Command::SetSearch("alpha".to_owned()));
+    assert!(app.state().search.pending);
+    app.handle(Command::SetSearch(String::new()));
+    assert!(!app.state().search.pending);
+    assert!(!app.state().search.is_active());
+    // The worker may still deliver; the answer must not come back to life.
+    let until = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < until {
+        app.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!app.state().search.is_active());
+    assert!(!app.state().search.pending);
+}
+
+#[test]
+fn a_new_snapshot_drops_the_matches_of_the_old_one_at_once() {
+    // covers: FIND-003
+    let mut app = async_app(vec![first_fs(), second_fs()]);
+    scan(&mut app);
+    app.handle(Command::SetSearch("alpha".to_owned()));
+    wait_for_search(&mut app);
+    assert_eq!(app.state().search.matches.as_ref().unwrap().len(), 1);
+
+    let generation = app.state().layout_generation;
+    app.handle(Command::StartScan);
+    wait_for(&mut app, |state| state.layout_generation > generation);
+    // Node ids of the old snapshot mean nothing in the new one.
+    assert!(
+        app.state().search.matches.is_none(),
+        "no stale matches next to the new snapshot"
+    );
+    assert!(app.state().search.pending);
+    wait_for_search(&mut app);
+    assert!(app.state().search.matches.as_ref().unwrap().is_empty());
 }

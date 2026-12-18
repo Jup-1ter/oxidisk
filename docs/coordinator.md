@@ -1,4 +1,4 @@
-# Disk Analyzer — Coordinator guide
+# oxidisk — Coordinator guide
 
 For the agent in the main session that was told "continue" or got no specific task. The design is decided (spec, architecture, ADRs); your job is to keep the work moving through the cards in `docs/tasks.md`, to verify what gets built, and to use subagents where that makes it faster. Rules that bind every agent are in `AGENTS.md`; this file adds only what the coordinator does.
 
@@ -85,7 +85,7 @@ A reviewer starts in a fresh context and never reviews its own work. For gate G3
 **Brief template.** A subagent knows nothing but this text:
 
 ```
-Role: Worker for card T<n>.<m> of the Disk Analyzer repo.
+Role: Worker for card T<n>.<m> of the oxidisk repo.
 Work only in <worktree path> on branch work/T<n>.<m>. First read AGENTS.md, then the card in docs/tasks.md
 (T<n>.<m>), then: <Read list>. Do exactly the card: no extra features, no refactors.
 Allowed paths: <Crates:>. Forbidden: docs/tasks.md, docs/plan.md, flake.nix, .envrc, .cargo/, ports and ADRs

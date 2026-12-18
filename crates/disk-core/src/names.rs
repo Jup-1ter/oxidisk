@@ -161,7 +161,7 @@ impl NameArena {
 ///
 /// The caller must only pass whole name or path bytes that originally came
 /// from `as_encoded_bytes`; arbitrary bytes may not be valid for the platform.
-/// `disk-persist` uses this for the names and paths of a validated `.dascan`
+/// `disk-persist` uses this for the names and paths of a validated `.oxscn`
 /// file (ADR-0012).
 #[must_use]
 pub fn os_string_from_encoded(bytes: &[u8]) -> OsString {

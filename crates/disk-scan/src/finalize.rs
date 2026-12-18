@@ -360,7 +360,6 @@ fn emit(
     mut pre: Vec<Pre>,
     order: &[u32],
     dir_age: &HashMap<u32, AgeHist>,
-    links: &[LinkEntry],
     secondaries: &[(u32, u32)],
     mounts: &[MountInfo],
     capabilities: Capabilities,
@@ -418,9 +417,9 @@ fn emit(
         if let Some(error) = p.rec.error.take() {
             errors.push((id, error));
         }
-        if p.rec.kind == EntryKind::Dir
-            && let Some(file_id) = p.rec.file_id
-        {
+        // Every entry keeps its identity, so a later cleanup can check that the
+        // path still names the entry that was scanned (CLEAN-041).
+        if let Some(file_id) = p.rec.file_id {
             file_ids.push((id, file_id));
         }
         if let Some(age) = dir_age.get(&old) {
@@ -445,11 +444,6 @@ fn emit(
         }
     }
 
-    for &(file_id, _, old) in links {
-        if let Some(id) = new_of_old.get(old as usize) {
-            file_ids.push((*id, file_id));
-        }
-    }
     let mut hardlinks: Vec<(NodeId, NodeId)> = secondaries
         .iter()
         .map(|&(secondary, canonical)| {
@@ -504,7 +498,6 @@ pub(crate) fn finalize(
         pre,
         &order,
         &dir_age,
-        &links,
         &secondaries,
         mounts,
         capabilities,

@@ -96,7 +96,7 @@ nix develop -c cargo run -p disk-gui
    the Details panel. They are still directories, so expanding one lists its
    contents. To check the configurable list, add
    `mybundle = true` under `[package_extensions]` in
-   `~/Library/Application Support/disk-analyzer/settings.toml`, restart, and
+   `~/Library/Application Support/oxidisk/settings.toml`, restart, and
    scan a tree containing `foo.mybundle`; it must show `Package`. Setting
    `app = false` turns the `.app` indicator off.
 3. **Reveal in Finder (MAC-007).** Select a file and use the toolbar
@@ -104,7 +104,7 @@ nix develop -c cargo run -p disk-gui
    right-click menu on the tree and the treemap. Expected: Finder opens with
    the item selected every time. With no selection the toolbar button is
    disabled and the menu item does nothing.
-4. **Application menu (MAC-007).** Expected menu bar: the Disk Analyzer app
+4. **Application menu (MAC-007).** Expected menu bar: the oxidisk app
    menu (About, Services, Hide, Hide Others, Show All, Quit), File (Open
    Directory… Cmd+O, Reveal in Finder Cmd+Shift+R, Close Window Cmd+W) and View
    (Search Cmd+F). Cmd+O opens the directory chooser, Cmd+F focuses the search
@@ -122,7 +122,7 @@ code on the Mac.
 
 The theme is checked on Linux: the light and the dark theme render, the picker
 is in the toolbar, and a `theme = "light"` line in
-`<config>/disk-analyzer/settings.toml` survives a restart. The 2x scale was
+`<config>/oxidisk/settings.toml` survives a restart. The 2x scale was
 checked under Xvfb with `WINIT_X11_SCALE_FACTOR=2`. The Mac is the only place
 where the system appearance and a Retina display exist:
 

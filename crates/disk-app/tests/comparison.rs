@@ -1,6 +1,6 @@
 //! Snapshot comparison in the app (DIFF-001, ADR-0012 §5).
 //!
-//! A scan produces the current snapshot, a saved `.dascan` file is the old
+//! A scan produces the current snapshot, a saved `.oxscn` file is the old
 //! baseline, and the comparison is stored on `AppState`.
 
 #![expect(clippy::unwrap_used, reason = "test fixtures unwrap known-good values")]
@@ -123,7 +123,7 @@ fn path(parts: &[&str]) -> NodePath {
 #[test]
 fn comparison_matches_the_current_snapshot_against_a_saved_baseline() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
+    let file = dir.path().join("baseline.oxscn");
 
     let mut app = test_app();
     scan(&mut app);
@@ -177,7 +177,7 @@ fn comparison_matches_the_current_snapshot_against_a_saved_baseline() {
 #[test]
 fn a_new_snapshot_clears_the_stored_comparison() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
+    let file = dir.path().join("baseline.oxscn");
 
     let mut app = test_app();
     scan(&mut app);
@@ -197,7 +197,7 @@ fn a_new_snapshot_clears_the_stored_comparison() {
 #[test]
 fn clear_comparison_drops_the_stored_diff() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
+    let file = dir.path().join("baseline.oxscn");
 
     let mut app = test_app();
     scan(&mut app);
@@ -214,7 +214,7 @@ fn clear_comparison_drops_the_stored_diff() {
 #[test]
 fn comparison_without_a_snapshot_is_refused() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
+    let file = dir.path().join("baseline.oxscn");
 
     let mut app = test_app();
     app.handle(Command::CompareSnapshot(file));
@@ -226,7 +226,7 @@ fn comparison_without_a_snapshot_is_refused() {
 #[test]
 fn comparison_is_refused_while_a_scan_runs() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
+    let file = dir.path().join("baseline.oxscn");
 
     let mut app = test_app();
     scan(&mut app);
@@ -242,8 +242,8 @@ fn comparison_is_refused_while_a_scan_runs() {
 #[test]
 fn failed_comparison_keeps_the_previous_snapshot_and_comparison() {
     let dir = TempDir::new().unwrap();
-    let file = dir.path().join("baseline.dascan");
-    let invalid = dir.path().join("invalid.dascan");
+    let file = dir.path().join("baseline.oxscn");
+    let invalid = dir.path().join("invalid.oxscn");
     std::fs::write(&invalid, b"not a snapshot").unwrap();
 
     let mut app = test_app();

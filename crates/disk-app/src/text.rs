@@ -12,6 +12,7 @@ use disk_core::age::BUCKET_LABELS;
 use disk_core::ports::EntryKind;
 use disk_core::snapshot::NodeKind;
 use disk_core::stats::Explanation;
+use disk_scan::MountPolicy;
 
 use crate::Method;
 use crate::map::{ColourScheme, Metric};
@@ -19,11 +20,181 @@ use crate::theme::Theme;
 use crate::{HiddenFilter, Risk, SearchTarget};
 
 /// Product name: the window title and the macOS application menu.
-pub const APP_NAME: &str = "Disk Analyzer";
+pub const APP_NAME: &str = "oxidisk";
 
 /// A fixed user-facing message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Msg {
+    /// Main menu and treemap pane: toggle of the colour legend.
+    MapLegend,
+    /// Command bar: choose the directory to scan.
+    OpenFolder,
+    /// Tooltip of the open button.
+    OpenFolderHint,
+    /// Command bar: the scan options popover.
+    ScanOptions,
+    /// Tooltip of the scan options button.
+    ScanOptionsHint,
+    /// Scan options popover heading.
+    ScanOptionsHeading,
+    /// Scan options popover: when the options apply.
+    ScanOptionsNote,
+    /// Scan options: worker thread count.
+    Workers,
+    /// Scan options: use the default worker count.
+    WorkersAuto,
+    /// Scan options: enter pseudo filesystems.
+    IncludePseudo,
+    /// Scan options: name patterns to leave out.
+    ExcludeNames,
+    /// Scan options: hint of the name patterns box.
+    ExcludeNamesHint,
+    /// Scan options: path patterns to leave out.
+    ExcludePaths,
+    /// Scan options: hint of the path patterns box.
+    ExcludePathsHint,
+    /// Scan options: restore the defaults.
+    ResetOptions,
+    /// Command bar: the main menu button.
+    MenuLabel,
+    /// Main menu: panel visibility group.
+    MenuPanels,
+    /// Main menu: analysis windows group.
+    MenuTools,
+    /// Main menu and window title of the scan report.
+    ScanReportMenu,
+    /// Tooltip of the scan report entry.
+    ScanReportHint,
+    /// Context bar: zoom out one level.
+    GoUp,
+    /// Tooltip of the up button.
+    GoUpHint,
+    /// Context bar: the filters popover button.
+    FiltersButton,
+    /// Tooltip of the filters button.
+    FiltersHint,
+    /// Filters popover: size range row.
+    FilterSize,
+    /// Filters popover: age range row (days before the scan).
+    FilterModified,
+    /// Filters popover: type row.
+    FilterType,
+    /// Filters popover: hidden-entry row.
+    FilterVisibility,
+    /// Context bar: opens the search field in a narrow window.
+    SearchButton,
+    /// Treemap header: the area metric.
+    MapSizeBy,
+    /// Treemap header: the colour scheme.
+    MapColourBy,
+    /// Treemap legend: age unknown.
+    MapUnknownAge,
+    /// Treemap legend: directories.
+    MapDirectory,
+    /// Treemap legend: marked for cleanup.
+    MapMarked,
+    /// Treemap legend: partly unreadable.
+    MapIncomplete,
+    /// Treemap legend: the depth scheme.
+    MapDepthLegend,
+    /// Selection bar: nothing is selected.
+    SelectionNone,
+    /// Selection bar: share of the parent.
+    SelectionOfParent,
+    /// Selection bar: show the directory in the views.
+    ZoomInto,
+    /// Tooltip of the open-directory button.
+    ZoomIntoHint,
+    /// Show the entry in the tree.
+    ShowInTree,
+    /// Tab title of the tree pane.
+    TabTree,
+    /// Tab title of the details pane.
+    TabDetails,
+    /// Welcome screen: heading.
+    WelcomeTitle,
+    /// Welcome screen: sub heading.
+    WelcomeHint,
+    /// Welcome screen: the list of places.
+    WelcomePlaces,
+    /// Welcome screen: choose another directory.
+    WelcomeOther,
+    /// Welcome screen: no place is known.
+    WelcomeNoPlaces,
+    /// Welcome screen: open a saved snapshot.
+    WelcomeLoad,
+    /// Welcome screen: label of a network filesystem.
+    NetworkFilesystem,
+    /// Welcome screen: label of the home directory.
+    HomeLabel,
+    /// Progress view: heading while scanning.
+    ScanningHeading,
+    /// Progress view: the treemap appears when the scan ends.
+    ScanningHint,
+    /// Scan report: file names.
+    ReportFiles,
+    /// Scan report: unique inodes.
+    ReportInodes,
+    /// Scan report: directories.
+    ReportDirs,
+    /// Scan report: apparent size.
+    ReportApparent,
+    /// Scan report: allocated size.
+    ReportAllocated,
+    /// Scan report: the allocated size is a lower bound.
+    ReportLowerBound,
+    /// Scan report: duration.
+    ReportDuration,
+    /// Scan report: completeness row.
+    ReportCompleteness,
+    /// Scan report: nothing was left unread.
+    ReportCompleteYes,
+    /// Scan report: something was left unread.
+    ReportCompleteNo,
+    /// Scan report: hard link section.
+    ReportHardLinks,
+    /// Scan report: names counted once.
+    ReportExtraNames,
+    /// Scan report: apparent bytes not counted twice.
+    ReportSavedApparent,
+    /// Scan report: allocated bytes not counted twice.
+    ReportSavedAllocated,
+    /// Scan report: names with links outside the scan.
+    ReportExternalLinks,
+    /// Scan report: skipped entries section.
+    ReportSkippedHeading,
+    /// Scan report: other filesystems.
+    ReportMountBoundary,
+    /// Scan report: pseudo filesystems.
+    ReportPseudo,
+    /// Scan report: automounts.
+    ReportAutomount,
+    /// Scan report: excluded by pattern.
+    ReportExcluded,
+    /// Scan report: errors section.
+    ReportErrorsHeading,
+    /// Scan report: warnings section.
+    ReportWarningsHeading,
+    /// Scan report: nothing to report.
+    ReportNothing,
+    /// Scan report: no scan yet.
+    ReportNoSnapshot,
+    /// Scan report: reveal the node in the views.
+    ReportShow,
+    /// Scan error kind.
+    ErrorPermissionDenied,
+    /// Scan error kind.
+    ErrorNotFound,
+    /// Scan error kind.
+    ErrorIo,
+    /// Scan error kind.
+    ErrorBrokenSymlink,
+    /// Scan error kind.
+    ErrorChanged,
+    /// Scan error kind.
+    ErrorMetadata,
+    /// Scan error kind.
+    ErrorFilesystem,
     /// No directory was chosen before a scan was requested.
     NoRootChosen,
     /// The scan failed.
@@ -39,6 +210,14 @@ pub enum Msg {
     RefreshCancelled,
     /// Some selected paths no longer exist after a snapshot replacement.
     SelectionDropped,
+    /// Marks were checked against a new snapshot and some were dropped
+    /// (CLEAN-012); the detail says how many.
+    MarksReconciled,
+    /// Marks were dropped because another snapshot was loaded (CLEAN-012).
+    MarksCleared,
+    /// The Review was built from an older snapshot or has been run already
+    /// (CLEAN-012).
+    ReviewStale,
     /// The observed free-space change may include unrelated activity
     /// (METR-020).
     FreeSpaceMayIncludeUnrelatedActivity,
@@ -50,9 +229,9 @@ pub enum Msg {
     SettingsSaveFailed,
     /// The settings file could not be read or parsed.
     SettingsLoadFailed,
-    /// A snapshot was written to a `.dascan` file (SAVE-001).
+    /// A snapshot was written to a `.oxscn` file (SAVE-001).
     SnapshotSaved,
-    /// A `.dascan` snapshot was loaded and installed (SAVE-001).
+    /// A `.oxscn` snapshot was loaded and installed (SAVE-001).
     SnapshotLoaded,
     /// A snapshot could not be written.
     SnapshotSaveFailed,
@@ -119,15 +298,15 @@ pub enum Msg {
     Scan,
     /// Toolbar: cancel the running scan.
     Cancel,
-    /// Toolbar: save the current snapshot to a `.dascan` file (SAVE-001).
+    /// Toolbar: save the current snapshot to a `.oxscn` file (SAVE-001).
     SaveSnapshot,
     /// Tooltip of the save-snapshot button.
     SaveSnapshotHint,
-    /// Toolbar: load a `.dascan` snapshot file (SAVE-001).
+    /// Toolbar: load a `.oxscn` snapshot file (SAVE-001).
     LoadSnapshot,
     /// Tooltip of the load-snapshot button.
     LoadSnapshotHint,
-    /// Toolbar: compare the current snapshot with a `.dascan` baseline
+    /// Toolbar: compare the current snapshot with a `.oxscn` baseline
     /// (DIFF-001).
     CompareSnapshot,
     /// Tooltip of the compare-snapshot button.
@@ -140,7 +319,7 @@ pub enum Msg {
     ExportSnapshotCsv,
     /// Tooltip of the export-CSV button.
     ExportSnapshotCsvHint,
-    /// File dialog: filter name for `.dascan` files.
+    /// File dialog: filter name for `.oxscn` files.
     SnapshotFileFilter,
     /// File dialog: suggested name of a new snapshot file.
     SnapshotFileName,
@@ -559,12 +738,14 @@ pub enum Msg {
     ShortcutQuit,
     /// Shortcut help: show the shortcut list.
     ShortcutHelp,
-    /// App bar: the mounted-filesystem menu (T12.7).
+    /// Filter bar: the mount-boundary policy group (T12.7).
     Mounts,
-    /// Mount menu: the mount table could not be read.
-    MountsUnavailable,
-    /// Mount menu: the platform reports no usable mounts.
-    NoMounts,
+    /// Mount policy: do not enter other mounts (like `du -x`).
+    MountStayOnMount,
+    /// Mount policy: enter other mounts of the same filesystem.
+    MountStayOnFilesystem,
+    /// Mount policy: enter every mount.
+    MountCrossAll,
     /// Editable root path: type a path and press Enter to scan (T12.10).
     RootPathHint,
     /// Pane header: dock control (T12.2).
@@ -584,11 +765,96 @@ pub enum Msg {
 /// Returns the English text of `msg`.
 #[must_use]
 #[expect(
-    clippy::too_many_lines,
-    reason = "one exhaustive lookup table for every user-facing string"
+    clippy::match_same_arms,
+    reason = "the same wording in two places must stay independently editable"
 )]
 pub const fn en(msg: Msg) -> &'static str {
     match msg {
+        Msg::MapLegend => "Colour legend",
+        Msg::OpenFolder => "Open…",
+        Msg::OpenFolderHint => "Choose a directory to scan (Ctrl+O)",
+        Msg::ScanOptions => "Options",
+        Msg::ScanOptionsHint => "Threads, pseudo filesystems and exclusions of the next scan",
+        Msg::ScanOptionsHeading => "Scan options",
+        Msg::ScanOptionsNote => "Applies to the next scan.",
+        Msg::Workers => "Worker threads",
+        Msg::WorkersAuto => "Automatic",
+        Msg::IncludePseudo => "Scan pseudo filesystems (proc, sysfs, …)",
+        Msg::ExcludeNames => "Exclude names",
+        Msg::ExcludeNamesHint => "one pattern per line, e.g. node_modules or *.tmp",
+        Msg::ExcludePaths => "Exclude paths",
+        Msg::ExcludePathsHint => "one pattern per line, relative to the root, e.g. src/*/target",
+        Msg::ResetOptions => "Reset",
+        Msg::MenuLabel => "Menu",
+        Msg::MenuPanels => "Panels",
+        Msg::MenuTools => "Analysis",
+        Msg::ScanReportMenu => "Scan report",
+        Msg::ScanReportHint => "Totals, skipped entries, errors and warnings of the last scan",
+        Msg::GoUp => "Up",
+        Msg::GoUpHint => "Show the parent directory",
+        Msg::FiltersButton => "Filters",
+        Msg::FiltersHint => "Narrow the tree and the treemap by size, type, age and visibility",
+        Msg::FilterSize => "Size",
+        Msg::FilterModified => "Age (days)",
+        Msg::FilterType => "Type",
+        Msg::FilterVisibility => "Visibility",
+        Msg::SearchButton => "Search",
+        Msg::MapSizeBy => "Size by",
+        Msg::MapColourBy => "Colour by",
+        Msg::MapUnknownAge => "unknown",
+        Msg::MapDirectory => "Directory",
+        Msg::MapMarked => "Marked",
+        Msg::MapIncomplete => "Unreadable parts",
+        Msg::MapDepthLegend => "from the root down; the colours repeat after eight levels",
+        Msg::SelectionNone => "Nothing selected. Click a file or folder.",
+        Msg::SelectionOfParent => "of parent",
+        Msg::ZoomInto => "Open",
+        Msg::ZoomIntoHint => "Make this directory the root of the views (Enter)",
+        Msg::ShowInTree => "Show in tree",
+        Msg::TabTree => "Tree",
+        Msg::TabDetails => "Details",
+        Msg::WelcomeTitle => "Find what is using your disk",
+        Msg::WelcomeHint => "Pick a place to scan. Nothing is changed or deleted by scanning.",
+        Msg::WelcomePlaces => "Places",
+        Msg::WelcomeOther => "Another directory…",
+        Msg::WelcomeNoPlaces => "Type a path in the bar above or choose a directory.",
+        Msg::WelcomeLoad => "Open a saved snapshot…",
+        Msg::NetworkFilesystem => "network",
+        Msg::HomeLabel => "Home",
+        Msg::ScanningHeading => "Scanning…",
+        Msg::ScanningHint => "The treemap appears when the scan finishes.",
+        Msg::ReportFiles => "Files",
+        Msg::ReportInodes => "Unique files (inodes)",
+        Msg::ReportDirs => "Directories",
+        Msg::ReportApparent => "Apparent size",
+        Msg::ReportAllocated => "Allocated size",
+        Msg::ReportLowerBound => "at least",
+        Msg::ReportDuration => "Duration",
+        Msg::ReportCompleteness => "Result",
+        Msg::ReportCompleteYes => "Complete",
+        Msg::ReportCompleteNo => "Incomplete: some entries could not be read",
+        Msg::ReportHardLinks => "Hard links",
+        Msg::ReportExtraNames => "Extra names counted once",
+        Msg::ReportSavedApparent => "Apparent size not counted twice",
+        Msg::ReportSavedAllocated => "Allocated size not counted twice",
+        Msg::ReportExternalLinks => "Names with links outside the scan",
+        Msg::ReportSkippedHeading => "Skipped entries",
+        Msg::ReportMountBoundary => "Other filesystems",
+        Msg::ReportPseudo => "Pseudo filesystems",
+        Msg::ReportAutomount => "Automounts",
+        Msg::ReportExcluded => "Excluded by pattern",
+        Msg::ReportErrorsHeading => "Errors",
+        Msg::ReportWarningsHeading => "Warnings",
+        Msg::ReportNothing => "Nothing was skipped and no errors occurred.",
+        Msg::ReportNoSnapshot => "Scan a directory to see its report.",
+        Msg::ReportShow => "Show",
+        Msg::ErrorPermissionDenied => "Permission denied",
+        Msg::ErrorNotFound => "Disappeared during the scan",
+        Msg::ErrorIo => "Input/output error",
+        Msg::ErrorBrokenSymlink => "Broken symbolic link",
+        Msg::ErrorChanged => "Changed during the scan",
+        Msg::ErrorMetadata => "Metadata unavailable",
+        Msg::ErrorFilesystem => "Filesystem unavailable",
         Msg::NoRootChosen => "Choose a directory to scan.",
         Msg::ScanFailed => "Scan failed.",
         Msg::ScanCancelled => "Scan cancelled.",
@@ -596,6 +862,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::RefreshFailed => "Refresh after cleanup failed; showing the previous data.",
         Msg::RefreshCancelled => "Refresh after cleanup cancelled; showing the previous data.",
         Msg::SelectionDropped => "Some selected items no longer exist.",
+        Msg::MarksReconciled => "Marks were checked against the new scan.",
+        Msg::MarksCleared => "Marks were cleared because another snapshot was loaded.",
+        Msg::ReviewStale => "The Review is out of date. Open it again.",
         Msg::FreeSpaceMayIncludeUnrelatedActivity => {
             "The observed free-space change may include unrelated activity."
         }
@@ -645,17 +914,17 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::Scan => "Scan",
         Msg::Cancel => "Cancel",
         Msg::SaveSnapshot => "Save snapshot…",
-        Msg::SaveSnapshotHint => "Save the current snapshot to a .dascan file",
+        Msg::SaveSnapshotHint => "Save the current snapshot to a .oxscn file",
         Msg::LoadSnapshot => "Load snapshot…",
-        Msg::LoadSnapshotHint => "Open a .dascan snapshot file",
+        Msg::LoadSnapshotHint => "Open a .oxscn snapshot file",
         Msg::CompareSnapshot => "Compare…",
-        Msg::CompareSnapshotHint => "Compare the current snapshot with a saved .dascan baseline",
+        Msg::CompareSnapshotHint => "Compare the current snapshot with a saved .oxscn baseline",
         Msg::ExportSnapshotJson => "Export JSON…",
         Msg::ExportSnapshotJsonHint => "Export the current snapshot to a JSON file",
         Msg::ExportSnapshotCsv => "Export CSV…",
         Msg::ExportSnapshotCsvHint => "Export the current snapshot to a CSV file",
-        Msg::SnapshotFileFilter => "Disk Analyzer snapshot",
-        Msg::SnapshotFileName => "scan.dascan",
+        Msg::SnapshotFileFilter => "oxidisk snapshot",
+        Msg::SnapshotFileName => "scan.oxscn",
         Msg::JsonFileFilter => "JSON",
         Msg::JsonFileName => "scan.json",
         Msg::CsvFileFilter => "CSV",
@@ -772,8 +1041,9 @@ pub const fn en(msg: Msg) -> &'static str {
         Msg::ShortcutQuit => "Quit",
         Msg::ShortcutHelp => "Show this help",
         Msg::Mounts => "Mounts",
-        Msg::MountsUnavailable => "Could not read the mount table.",
-        Msg::NoMounts => "No mounted filesystems are available.",
+        Msg::MountStayOnMount => "Do not cross mounts",
+        Msg::MountStayOnFilesystem => "Cross mounts of this filesystem",
+        Msg::MountCrossAll => "Cross every mount",
         Msg::RootPathHint => "Type a directory and press Enter to scan it",
         Msg::Dock => "Dock",
         Msg::DockLeft => "Left edge",
@@ -917,6 +1187,72 @@ pub const fn hidden_filter(filter: HiddenFilter) -> &'static str {
         HiddenFilter::Any => en(Msg::Any),
         HiddenFilter::Hidden => en(Msg::Hidden),
         HiddenFilter::Visible => en(Msg::Visible),
+    }
+}
+
+/// The label of the mount-boundary policy (SCAN-014).
+#[must_use]
+pub const fn mount_policy(policy: MountPolicy) -> &'static str {
+    match policy {
+        MountPolicy::StayOnMount => en(Msg::MountStayOnMount),
+        MountPolicy::StayOnFilesystem => en(Msg::MountStayOnFilesystem),
+        MountPolicy::CrossAll => en(Msg::MountCrossAll),
+    }
+}
+
+/// Pluralised count of active filters on the filters button.
+#[must_use]
+pub fn filters_active(count: usize) -> String {
+    if count == 0 {
+        en(Msg::FiltersButton).to_owned()
+    } else {
+        format!("{} ({count})", en(Msg::FiltersButton))
+    }
+}
+
+/// Count of non-default scan options on the options button.
+#[must_use]
+pub fn options_active(count: usize) -> String {
+    if count == 0 {
+        en(Msg::ScanOptions).to_owned()
+    } else {
+        format!("{} ({count})", en(Msg::ScanOptions))
+    }
+}
+
+/// The label of an entry error kind in the scan report.
+#[must_use]
+pub const fn error_kind(kind: disk_core::ports::EntryErrorKind) -> &'static str {
+    use disk_core::ports::EntryErrorKind as Kind;
+    match kind {
+        Kind::PermissionDenied(_) => en(Msg::ErrorPermissionDenied),
+        Kind::NotFound => en(Msg::ErrorNotFound),
+        Kind::Io => en(Msg::ErrorIo),
+        Kind::BrokenSymlink => en(Msg::ErrorBrokenSymlink),
+        Kind::ChangedDuringScan => en(Msg::ErrorChanged),
+        Kind::MetadataUnavailable => en(Msg::ErrorMetadata),
+        Kind::FilesystemUnavailable => en(Msg::ErrorFilesystem),
+    }
+}
+
+/// One scan warning as a line of text.
+#[must_use]
+pub fn scan_warning(warning: &disk_core::snapshot::ScanWarning) -> String {
+    use disk_core::snapshot::ScanWarning;
+    match warning {
+        ScanWarning::EntryVanished { path, .. } => {
+            format!("Disappeared or changed while scanning: {}", path.display())
+        }
+        ScanWarning::MissingFileId { path, link_count } => format!(
+            "No file identity, counted {link_count} times: {}",
+            path.display()
+        ),
+        ScanWarning::UnknownMount { path } => {
+            format!(
+                "Unknown mount, treated as another filesystem: {}",
+                path.display()
+            )
+        }
     }
 }
 
@@ -1164,6 +1500,16 @@ pub fn marked(count: usize) -> String {
     )
 }
 
+/// Note under the review count: marks that lie inside another marked
+/// directory and so are not listed on their own.
+#[must_use]
+pub fn covered(count: usize) -> String {
+    format!(
+        "{count} {} inside a marked directory, covered by it",
+        plural(count as u64, "item", "items")
+    )
+}
+
 /// The label of `method` (CLEAN-030, CLEAN-032).
 #[must_use]
 pub const fn method(method: Method) -> &'static str {
@@ -1192,6 +1538,35 @@ pub fn report(succeeded: usize, failed: usize, skipped: usize) -> String {
         en(Msg::Failed),
         en(Msg::Skipped)
     )
+}
+
+/// `Kept 3 marks, removed 2 (1 missing, 1 replaced) …`, for the notice after a
+/// rescan (CLEAN-012).
+#[must_use]
+pub fn marks_report(result: &disk_cleanup::Reconciled) -> String {
+    let mut text = format!(
+        "Kept {} {}, removed {}",
+        result.kept,
+        plural(result.kept as u64, "mark", "marks"),
+        result.removed()
+    );
+    let mut reasons = Vec::new();
+    for (count, label) in [
+        (result.missing, "no longer exist"),
+        (result.replaced, "replaced by another entry"),
+        (result.outside, "outside the new root"),
+    ] {
+        if count > 0 {
+            reasons.push(format!("{count} {label}"));
+        }
+    }
+    if !reasons.is_empty() {
+        let _ = write!(text, " ({})", reasons.join(", "));
+    }
+    if result.changed > 0 {
+        let _ = write!(text, "; {} changed in size since marking", result.changed);
+    }
+    text
 }
 
 /// `<count> files`, for a treemap cell weighted by file count.

@@ -15,6 +15,7 @@
 //! last dot ([`extension_bytes`]); dotfiles and names ending in a dot have no
 //! extension.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use unicode_normalization::UnicodeNormalization;
@@ -152,6 +153,33 @@ impl MatchSet {
 /// result (FIND-003).
 #[must_use]
 pub fn matches(snapshot: &Snapshot, query: &Query) -> MatchSet {
+    run(snapshot, query, None).unwrap_or_default()
+}
+
+/// Like [`matches`], but gives up when `cancel` is set.
+///
+/// The flag is read every [`CANCEL_CHECK_NODES`] nodes, so a cancelled search
+/// over tens of millions of nodes stops within a few microseconds of work.
+/// Returns `None` when it was cancelled; a result is never partial.
+#[must_use]
+pub fn matches_cancellable(
+    snapshot: &Snapshot,
+    query: &Query,
+    cancel: &AtomicBool,
+) -> Option<MatchSet> {
+    run(snapshot, query, Some(cancel))
+}
+
+/// Nodes between two reads of the cancellation flag; a power of two.
+pub const CANCEL_CHECK_NODES: usize = 4096;
+
+/// Scratch strings of the match loop, reused for every node.
+#[derive(Default)]
+struct Scratch {
+    text: String,
+}
+
+fn run(snapshot: &Snapshot, query: &Query, cancel: Option<&AtomicBool>) -> Option<MatchSet> {
     let len = snapshot.len();
     let words = len.div_ceil(64);
     let mut nodes = Vec::new();
@@ -174,7 +202,20 @@ pub fn matches(snapshot: &Snapshot, query: &Query) -> MatchSet {
         .as_deref()
         .map(|text| normalize_extension(text, case_sensitive));
 
-    for (id, node) in snapshot.nodes() {
+    // Normalised path of the node being visited, grown and cut along the
+    // preorder walk instead of being rebuilt from the root for every node.
+    let mut path = PathWalk::default();
+    let mut scratch = Scratch::default();
+
+    for (count, (id, node)) in snapshot.nodes().enumerate() {
+        if count & (CANCEL_CHECK_NODES - 1) == 0
+            && cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return None;
+        }
+        let path_matches = path_needle
+            .as_deref()
+            .map(|needle| path.advance(snapshot, id, case_sensitive, needle));
         if query.min_size.is_some_and(|min| node.alloc_total() < min) {
             continue;
         }
@@ -184,9 +225,8 @@ pub fn matches(snapshot: &Snapshot, query: &Query) -> MatchSet {
         if query.kind.is_some_and(|kind| node.kind() != kind) {
             continue;
         }
-        let hidden = snapshot
-            .name_bytes(id)
-            .is_some_and(|name| name.starts_with(b"."));
+        let name_bytes = snapshot.name_bytes(id);
+        let hidden = name_bytes.is_some_and(|name| name.starts_with(b"."));
         if !query.hidden.allows(hidden) {
             continue;
         }
@@ -202,36 +242,38 @@ pub fn matches(snapshot: &Snapshot, query: &Query) -> MatchSet {
             }
         }
         if let Some(filter) = &extension_filter {
-            let Some(extension) = snapshot.name_bytes(id).and_then(extension_bytes) else {
+            let Some(extension) = name_bytes.and_then(extension_bytes) else {
                 continue;
             };
             let extension = String::from_utf8_lossy(extension);
-            if normalize(&extension, case_sensitive) != *filter {
+            normalize_into(&extension, case_sensitive, &mut scratch.text);
+            if scratch.text != *filter {
                 continue;
             }
         }
         if let Some(needle) = &needle {
-            let Some(name) = snapshot.name(id) else {
+            let Some(name) = name_bytes else {
                 continue;
             };
-            if !normalize(&name.to_string_lossy(), case_sensitive).contains(needle.as_str()) {
+            normalize_into(
+                &String::from_utf8_lossy(name),
+                case_sensitive,
+                &mut scratch.text,
+            );
+            if !scratch.text.contains(needle.as_str()) {
                 continue;
             }
         }
-        if let Some(needle) = &path_needle {
-            let Some(path) = snapshot.path(id) else {
-                continue;
-            };
-            if !normalize(&path.to_string_lossy(), case_sensitive).contains(needle.as_str()) {
-                continue;
-            }
+        if path_matches == Some(false) {
+            continue;
         }
         if let Some(needle) = &extension_needle {
-            let Some(extension) = snapshot.name_bytes(id).and_then(extension_bytes) else {
+            let Some(extension) = name_bytes.and_then(extension_bytes) else {
                 continue;
             };
             let extension = String::from_utf8_lossy(extension);
-            if !normalize(&extension, case_sensitive).contains(needle.as_str()) {
+            normalize_into(&extension, case_sensitive, &mut scratch.text);
+            if !scratch.text.contains(needle.as_str()) {
                 continue;
             }
         }
@@ -239,9 +281,95 @@ pub fn matches(snapshot: &Snapshot, query: &Query) -> MatchSet {
         set_bit(&mut match_bits, id.index());
     }
 
-    MatchSet {
+    Some(MatchSet {
         nodes,
         ancestors: ancestors_of(snapshot, &match_bits),
+    })
+}
+
+/// One ancestor of the node being visited.
+struct PathFrame {
+    /// Index of the node.
+    index: usize,
+    /// Length of the path buffer with this node at its end.
+    length: usize,
+    /// Whether the needle occurs in the path of this node.
+    matched: bool,
+}
+
+/// The normalised path of the node being visited, kept along a preorder walk.
+#[derive(Default)]
+struct PathWalk {
+    buffer: String,
+    stack: Vec<PathFrame>,
+    name: String,
+}
+
+impl PathWalk {
+    /// Moves to the path of `id` and tells whether `needle` occurs in it.
+    ///
+    /// Nodes come in preorder, so the parent of `id` is on the stack: the
+    /// buffer is cut back to the parent and extended by one name. A path that
+    /// contains the needle makes every path below it contain it too, and a
+    /// parent without a match leaves only the end of the new path to look at:
+    /// an occurrence that is new must reach into the appended part, so it
+    /// starts less than a needle length before it.
+    fn advance(
+        &mut self,
+        snapshot: &Snapshot,
+        id: NodeId,
+        case_sensitive: bool,
+        needle: &str,
+    ) -> bool {
+        let parent = snapshot.parent(id);
+        if let Some(parent) = parent {
+            while self
+                .stack
+                .last()
+                .is_some_and(|frame| frame.index != parent.index())
+            {
+                self.stack.pop();
+            }
+        }
+        let matched = if let (Some(_), Some(frame)) = (parent, self.stack.last()) {
+            let (length, parent_matched) = (frame.length, frame.matched);
+            self.buffer.truncate(length);
+            if !self.buffer.ends_with(std::path::MAIN_SEPARATOR) {
+                self.buffer.push(std::path::MAIN_SEPARATOR);
+            }
+            if let Some(name) = snapshot.name_bytes(id) {
+                normalize_into(
+                    &String::from_utf8_lossy(name),
+                    case_sensitive,
+                    &mut self.name,
+                );
+                self.buffer.push_str(&self.name);
+            }
+            if parent_matched {
+                true
+            } else {
+                let mut start = length.saturating_sub(needle.len().saturating_sub(1));
+                while !self.buffer.is_char_boundary(start) {
+                    start -= 1;
+                }
+                self.buffer[start..].contains(needle)
+            }
+        } else {
+            // The root, or a node whose parent was not seen: start over.
+            self.stack.clear();
+            self.buffer.clear();
+            if let Some(path) = snapshot.path(id) {
+                normalize_into(&path.to_string_lossy(), case_sensitive, &mut self.name);
+                self.buffer.push_str(&self.name);
+            }
+            self.buffer.contains(needle)
+        };
+        self.stack.push(PathFrame {
+            index: id.index(),
+            length: self.buffer.len(),
+            matched,
+        });
+        matched
     }
 }
 
@@ -272,11 +400,28 @@ fn ancestors_of(snapshot: &Snapshot, match_bits: &[u64]) -> Vec<u64> {
 
 /// NFC-normalizes `text` and lowercases it unless `case_sensitive`.
 fn normalize(text: &str, case_sensitive: bool) -> String {
-    let normalized: String = text.nfc().collect();
-    if case_sensitive {
-        normalized
-    } else {
-        normalized.to_lowercase()
+    let mut out = String::with_capacity(text.len());
+    normalize_into(text, case_sensitive, &mut out);
+    out
+}
+
+/// [`normalize`] into a reusable buffer.
+///
+/// ASCII text is already in NFC and lowercases byte by byte, so the common
+/// case needs neither the normalization pass nor a new allocation. Lowercasing
+/// ASCII this way gives exactly what [`str::to_lowercase`] gives.
+fn normalize_into(text: &str, case_sensitive: bool, out: &mut String) {
+    out.clear();
+    if text.is_ascii() {
+        out.push_str(text);
+        if !case_sensitive {
+            out.make_ascii_lowercase();
+        }
+        return;
+    }
+    out.extend(text.nfc());
+    if !case_sensitive {
+        *out = out.to_lowercase();
     }
 }
 
@@ -342,6 +487,198 @@ mod tests {
         }
         builder.set_file_ids(SideTable::from_rows(vec![(root, FileId::new(1, 1))]));
         builder.build().unwrap()
+    }
+
+    /// `/scan/a/B/f1` and `/scan/c/f2`: nesting several levels deep.
+    fn nested() -> Snapshot {
+        let mut builder = builder();
+        let dir = |parent: Option<NodeId>, len: u32, dirs: u32, files: u32| NodeSpec {
+            parent,
+            subtree_len: len,
+            dirs,
+            files,
+            inodes: files,
+            alloc_total: u64::from(files),
+            apparent_total: u64::from(files),
+            ..NodeSpec::dir()
+        };
+        let file = |parent: NodeId| NodeSpec {
+            parent: Some(parent),
+            alloc_total: 1,
+            apparent_total: 1,
+            ..NodeSpec::file()
+        };
+        let root = builder
+            .push_node(OsStr::new("scan"), dir(None, 6, 4, 2))
+            .unwrap();
+        let a = builder
+            .push_node(OsStr::new("a"), dir(Some(root), 3, 2, 1))
+            .unwrap();
+        let b = builder
+            .push_node(OsStr::new("B"), dir(Some(a), 2, 1, 1))
+            .unwrap();
+        builder.push_node(OsStr::new("f1"), file(b)).unwrap();
+        let c = builder
+            .push_node(OsStr::new("c"), dir(Some(root), 2, 1, 1))
+            .unwrap();
+        builder.push_node(OsStr::new("f2"), file(c)).unwrap();
+        builder.set_file_ids(SideTable::from_rows(vec![
+            (root, FileId::new(1, 1)),
+            (a, FileId::new(1, 2)),
+            (b, FileId::new(1, 3)),
+            (c, FileId::new(1, 4)),
+        ]));
+        builder.build().unwrap()
+    }
+
+    // covers: FIND-001
+    #[test]
+    fn path_search_agrees_with_the_full_path_of_every_node() {
+        let snapshot = nested();
+        for needle in ["a/b", "/scan/c", "scan", "f2", "c/f", "/", "zzz", "b/f1"] {
+            let query = Query {
+                path_substring: Some(needle.to_owned()),
+                ..Query::default()
+            };
+            let found: Vec<NodeId> = matches(&snapshot, &query).nodes().to_vec();
+            let expected: Vec<NodeId> = snapshot
+                .nodes()
+                .filter(|(id, _)| {
+                    snapshot
+                        .path(*id)
+                        .is_some_and(|path| path.to_string_lossy().to_lowercase().contains(needle))
+                })
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(found, expected, "needle {needle:?}");
+        }
+    }
+
+    /// `/scan/Ünï/ДОМ/File.TXT` and `/scan/Ünï/x`: names outside ASCII.
+    fn non_ascii() -> Snapshot {
+        let mut builder = builder();
+        let dir = |parent: Option<NodeId>, len: u32, dirs: u32, files: u32| NodeSpec {
+            parent,
+            subtree_len: len,
+            dirs,
+            files,
+            inodes: files,
+            alloc_total: u64::from(files),
+            apparent_total: u64::from(files),
+            ..NodeSpec::dir()
+        };
+        let file = |parent: NodeId| NodeSpec {
+            parent: Some(parent),
+            alloc_total: 1,
+            apparent_total: 1,
+            ..NodeSpec::file()
+        };
+        let root = builder
+            .push_node(OsStr::new("scan"), dir(None, 5, 3, 2))
+            .unwrap();
+        // "Ünï" written with combining marks: NFC must make it match.
+        let u = builder
+            .push_node(OsStr::new("U\u{308}ni\u{308}"), dir(Some(root), 4, 2, 2))
+            .unwrap();
+        let d = builder
+            .push_node(OsStr::new("ДОМ"), dir(Some(u), 2, 1, 1))
+            .unwrap();
+        builder.push_node(OsStr::new("File.TXT"), file(d)).unwrap();
+        builder.push_node(OsStr::new("x"), file(u)).unwrap();
+        builder.set_file_ids(SideTable::from_rows(vec![
+            (root, FileId::new(1, 1)),
+            (u, FileId::new(1, 2)),
+            (d, FileId::new(1, 3)),
+        ]));
+        builder.build().unwrap()
+    }
+
+    // covers: FIND-001
+    #[test]
+    fn path_search_handles_names_outside_ascii() {
+        let snapshot = non_ascii();
+        for needle in [
+            "ünï",
+            "ünï/дом",
+            "дом/file",
+            "e.txt",
+            "ï/",
+            "/scan/ü",
+            "ом/f",
+            "zz",
+        ] {
+            let query = Query {
+                path_substring: Some(needle.to_owned()),
+                ..Query::default()
+            };
+            let found: Vec<NodeId> = matches(&snapshot, &query).nodes().to_vec();
+            let expected: Vec<NodeId> = snapshot
+                .nodes()
+                .filter(|(id, _)| {
+                    snapshot.path(*id).is_some_and(|path| {
+                        normalize(&path.to_string_lossy(), false)
+                            .contains(&normalize(needle, false))
+                    })
+                })
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(found, expected, "needle {needle:?}");
+        }
+    }
+
+    // covers: FIND-001
+    #[test]
+    fn name_and_extension_search_ignore_case_and_normalization_form() {
+        let snapshot = non_ascii();
+        let by_name = |text: &str| {
+            let query = Query {
+                name_substring: Some(text.to_owned()),
+                ..Query::default()
+            };
+            matches(&snapshot, &query).len()
+        };
+        assert_eq!(by_name("ÜNÏ"), 1);
+        assert_eq!(by_name("file.txt"), 1);
+        assert_eq!(by_name("дом"), 1);
+        let query = Query {
+            extension: Some(".Txt".to_owned()),
+            ..Query::default()
+        };
+        assert_eq!(matches(&snapshot, &query).len(), 1);
+    }
+
+    #[test]
+    fn ascii_fast_path_equals_the_general_one() {
+        for text in ["", "Plain.TXT", "MiXeD-123_/x", "ünï", "ÜNÏ ДОМ"] {
+            for case_sensitive in [false, true] {
+                let mut fast = String::new();
+                normalize_into(text, case_sensitive, &mut fast);
+                let general: String = text.nfc().collect();
+                let general = if case_sensitive {
+                    general
+                } else {
+                    general.to_lowercase()
+                };
+                assert_eq!(fast, general, "{text:?} {case_sensitive}");
+            }
+        }
+    }
+
+    // covers: FIND-003
+    #[test]
+    fn a_cancelled_search_returns_nothing_and_an_uncancelled_one_the_same_result() {
+        let snapshot = nested();
+        let query = Query {
+            path_substring: Some("a/b".to_owned()),
+            ..Query::default()
+        };
+        let cancelled = AtomicBool::new(true);
+        assert_eq!(matches_cancellable(&snapshot, &query, &cancelled), None);
+        let free = AtomicBool::new(false);
+        assert_eq!(
+            matches_cancellable(&snapshot, &query, &free),
+            Some(matches(&snapshot, &query))
+        );
     }
 
     /// `/scan` with flat children of the given kind, size and mtime.

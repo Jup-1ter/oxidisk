@@ -661,7 +661,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "disk-app"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "disk-catalog",
@@ -683,7 +683,7 @@ dependencies = [
 
 [[package]]
 name = "disk-catalog"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-core",
  "globset",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "disk-cleanup"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-core",
  "tempfile",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "disk-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "disk-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proptest",
  "thiserror 2.0.21",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "disk-gui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-app",
  "disk-core",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "disk-persist"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "csv",
  "disk-core",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "disk-platform-linux"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-core",
  "disk-platform-unix",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "disk-platform-macos"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-core",
  "disk-platform-unix",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "disk-platform-unix"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "disk-core",
  "rustix 1.1.6",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "disk-scan"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "disk-core",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "disk-treemap"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",

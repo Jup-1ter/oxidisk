@@ -1,4 +1,4 @@
-# Disk Analyzer — Specification
+# oxidisk — Specification
 
 Living document; macOS is suspended (ADR-0016). See also: [architecture](architecture.md), [plan](plan.md), [testing](testing.md), [decisions](decisions/README.md)
 
@@ -12,7 +12,7 @@ Living document; macOS is suspended (ADR-0016). See also: [architecture](archite
 
 ## 1. Purpose
 
-Disk Analyzer is a desktop application for understanding where disk space goes and for freeing it safely. It has three pillars:
+oxidisk is a desktop application for understanding where disk space goes and for freeing it safely. It has three pillars:
 
 1. **Explore** — structure of a file tree through a Treemap and a hierarchical Tree View over one shared data model.
 2. **Analyze** — distribution of data by directory, type, size and age.
@@ -163,6 +163,8 @@ Facts behind these requirements are from memory and MUST be verified on a Mac be
 
 - **CLEAN-010** [M5] Marks are stored separately from the snapshot and keyed by path identity. A marked directory dominates marked descendants; descendants MUST NOT be counted twice.
 - **CLEAN-011** [M5] The Review screen MUST show: marked paths, size of each, filesystem of each, the estimate per method (METR-020/021), warnings, per-item unmark, and cancel for the whole operation.
+- **CLEAN-012** [M5] A mark records what was marked (kind, file identity where the snapshot has one, size and modification time) and MUST NOT silently act on another entry. Every new snapshot (full scan, partial rescan) reconciles the marks: a mark is kept only if its path lies below the new scan root, resolves there, and still names the marked entry (file identity when both snapshots have one; otherwise kind, size and modification time; a directory is identified by its file identity only, a size change is reported). Other marks are removed and the user is told how many were kept and removed. Loading a saved snapshot clears the marks. A Review MUST NOT be executed against a snapshot other than the one it was built from, nor twice.
+- **CLEAN-013** [M5] A mark action applies to the whole selection: with several items selected, the mark shortcut, the selection bar and the context menu of a selected item mark all of them, or unmark all of them when every one is already marked. Items that cannot be marked (CLEAN-043) are reported once and do not stop the others.
 
 ### 7.3 Methods
 

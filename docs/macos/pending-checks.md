@@ -201,14 +201,14 @@ nix develop -c cargo run -p disk-gui
 2. Scan `/Applications`. `.app` rows must show `Package` in Type and
    `Package: yes` in Details; expanding one still lists its contents. Add
    `mybundle = true` under `[package_extensions]` in
-   `~/Library/Application Support/disk-analyzer/settings.toml`, restart and
+   `~/Library/Application Support/oxidisk/settings.toml`, restart and
    scan a `foo.mybundle` directory: `Package`. `app = false` must remove the
    `.app` indicator.
 3. Select a file and reveal it from the toolbar, `File > Reveal in Finder`
    (Cmd+Shift+R) and the tree/treemap context menu. Finder must open with the
    item selected; with no selection the toolbar button is disabled and the
    menu item does nothing.
-4. Check the menu bar: Disk Analyzer app menu (About, Services, Hide, Hide
+4. Check the menu bar: oxidisk app menu (About, Services, Hide, Hide
    Others, Show All, Quit), File (Open Directory… Cmd+O, Reveal in Finder
    Cmd+Shift+R, Close Window Cmd+W), View (Search Cmd+F). Cmd+O opens the
    chooser, Cmd+F focuses search, Cmd+Q quits, and no action fires twice.
@@ -235,7 +235,7 @@ nix develop -c cargo run -p disk-gui
 ```
 
 1. With `theme = "system"` in
-   `~/Library/Application Support/disk-analyzer/settings.toml`, switch macOS
+   `~/Library/Application Support/oxidisk/settings.toml`, switch macOS
    between Light and Dark. The window, its title bar and the popups follow
    without a restart.
 2. Choose `Light`, then `Dark` in the toolbar picker: both apply immediately

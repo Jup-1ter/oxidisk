@@ -1,4 +1,4 @@
-# AGENTS.md — Disk Analyzer
+# AGENTS.md — oxidisk
 
 Project rules for AI coding agents and human contributors. Keep this file short; details live in `docs/`.
 
@@ -10,7 +10,7 @@ You are the **coordinator**. Do not ask what to do; the repository knows. Read `
 
 ## Project
 
-Disk Analyzer: a Rust desktop app to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. **Current target: a Linux MVP** (FHS and NixOS). macOS is suspended (see below); the design keeps macOS, Windows and FreeBSD possible.
+oxidisk: a Rust desktop app to explore disk usage (Treemap, Tree View), analyze it, and clean up safely. **Current target: a Linux MVP** (FHS and NixOS). macOS is suspended (see below); the design keeps macOS, Windows and FreeBSD possible.
 
 | Read | Mandatory | When |
 |---|---|---|

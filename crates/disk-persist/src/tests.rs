@@ -116,7 +116,7 @@ fn non_utf8_names_and_paths_round_trip_byte_exactly() {
     let snapshot = build(&input, 7, Capabilities::default());
 
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("non-utf8.dascan");
+    let path = dir.path().join("non-utf8.oxscn");
     save(&path, &snapshot).unwrap();
     let loaded = load(&path).unwrap();
 
@@ -281,7 +281,7 @@ fn invalid_invariants_are_corrupt() {
 #[test]
 fn missing_file_is_an_io_error() {
     let dir = TempDir::new().unwrap();
-    let missing = dir.path().join("missing.dascan");
+    let missing = dir.path().join("missing.oxscn");
     assert!(matches!(load(&missing), Err(PersistError::Io(_))));
     assert!(!Path::new(&missing).exists());
 }
